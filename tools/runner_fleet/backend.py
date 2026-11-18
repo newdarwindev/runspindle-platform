@@ -234,11 +234,15 @@ class Backend:
         *,
         preparation_source_sha: str | None = None,
         discard_ci_guest_disk: bool = False,
+        image_manifest: str | os.PathLike[str] | None = None,
     ) -> None:
         self.state = state
         self.image = Path(image or ROOT / "images/qualified.qcow2")
         self.preparation_source_sha = preparation_source_sha
         self.discard_ci_guest_disk = discard_ci_guest_disk
+        self.image_manifest = (
+            Path(image_manifest) if image_manifest is not None else None
+        )
 
     def directory(self, resource: dict[str, Any]) -> Path:
         path = self.state.directory / "resources" / resource["id"]
@@ -415,6 +419,10 @@ class Backend:
         directory = self.directory(resource)
         slot = self.slot(resource)
         image_sha = digest(self.image)
+        if resource.get("details", {}).get(
+            "automatic_fleet_v1"
+        ) is True and image_sha != resource["details"].get("image_sha256"):
+            raise RuntimeError("Automatic image differs from reserved qualification")
         instance = {
             "resource": resource["id"],
             "slot": resource["slot"],
@@ -435,6 +443,7 @@ class Backend:
                 if self.image == qualified
                 else self.state.directory / "candidate.json"
             )
+            path = getattr(self, "image_manifest", None) or path
             instance.update(
                 image_binding(
                     self.image, path, image_sha, candidate=self.image != qualified
@@ -627,7 +636,10 @@ GUEST
             checks["guest_docker_builder"] = True
         self.state.update(resource, "isolated", isolation=checks)
 
-    def register(self, resource, repository, token, labels):
+    def register(self, resource, repository, token, labels, *, no_default_labels=False):
+        if type(no_default_labels) is not bool:
+            raise ValueError("Invalid default-label policy")
+        label_mode = " --no-default-labels" if no_default_labels else ""
         # Host account token stays in gh. Only repository registration token
         # crosses SSH stdin; neither command arguments nor diagnostic logs carry it.
         script = f"""set -e
@@ -636,7 +648,7 @@ set -a
 . /etc/environment
 set +a
 export PATH=/opt/runspindle-quality/bin:$PATH
-./config.sh --unattended --ephemeral --disableupdate --url https://github.com/{repository} --token {shlex.quote(token)} --name {resource["runner_name"]} --labels {shlex.quote(",".join(labels))} --work _work
+./config.sh --unattended --ephemeral --disableupdate --url https://github.com/{repository} --token {shlex.quote(token)} --name {resource["runner_name"]}{label_mode} --labels {shlex.quote(",".join(labels))} --work _work
 nohup env -u SSH_AUTH_SOCK ./run.sh > /home/runner/job.log 2>&1 < /dev/null &
 echo $! > /home/runner/runner.pid
 """
