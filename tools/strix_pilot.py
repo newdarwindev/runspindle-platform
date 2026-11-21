@@ -51,8 +51,9 @@ LIGHT_TETHER_AGGREGATE_HEADS = {
 }
 FLEET_STATE = Path("/home/standard/.local/state/runspindle-fleet")
 GIB = 1024**3
-# Keep the established two-slot floor.
-PARALLEL_DISK_RESERVE = 82 * GIB
+# Match the existing single-job floor while admitting one additional runner.
+# The three-slot tier keeps its separate 99 GiB reserve.
+PARALLEL_DISK_RESERVE = 79 * GIB
 # Reserve three fully allocated 24 GiB guest disks, 1 GiB per guest for
 # overhead, and another full disk's worth of shared thin-pool headroom.
 THREE_SLOT_DISK_RESERVE = (3 * (24 + 1) + 24) * GIB
@@ -983,7 +984,9 @@ def parallel_capacity(directory, storage_identity):
     pool_free = int(int(row["lv_size"]) * (1 - used / 100))
     filesystem_free = min(disks.values())
     if min(pool_free, filesystem_free) < PARALLEL_DISK_RESERVE:
-        raise CapacityUnavailable("parallel dispatch requires 82 GiB free on the fleet and pool")
+        raise CapacityUnavailable(
+            f"parallel dispatch requires {PARALLEL_DISK_RESERVE // GIB} GiB free on the fleet and pool"
+        )
     line = next(line for line in Path("/proc/meminfo").read_text().splitlines()
                 if line.startswith("MemAvailable:"))
     return {
