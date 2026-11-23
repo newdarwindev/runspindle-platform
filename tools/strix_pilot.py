@@ -53,8 +53,11 @@ LIGHT_TETHER_AGGREGATE_HEADS = {
 FLEET_STATE = Path("/home/standard/.local/state/runspindle-fleet")
 GIB = 1024**3
 ROOT_FREE_RESERVE = 30 * GIB
-# Match the existing single-job floor while admitting one additional runner.
-# The three-slot tier keeps its separate 99 GiB reserve.
+# One ordinary direct guest retains its overlay by same-device rename. Budget
+# 30 GiB residual + 25 GiB overlay/QCOW2 + 4 GiB archive output + 11 GiB
+# for serial, seed, filesystem metadata and other shared-pool writes.
+SINGLE_DISK_RESERVE = (30 + 25 + 4 + 11) * GIB
+SINGLE_MEMORY_RESERVE = 13 * GIB
 PARALLEL_DISK_RESERVE = 79 * GIB
 # Reserve three fully allocated 24 GiB guest disks, 1 GiB per guest for
 # overhead, and another full disk's worth of shared thin-pool headroom.
@@ -959,7 +962,9 @@ def parallel_memory_group(slot, expected_limit=None):
 
 def reserve_guest_disk(used_slots, disk_free, extra_disk):
     """Budget a guest by occupied slot count, including a running light guest."""
-    reserve = THREE_SLOT_DISK_RESERVE if len(used_slots) >= 2 else PARALLEL_DISK_RESERVE
+    reserve = (SINGLE_DISK_RESERVE, PARALLEL_DISK_RESERVE, THREE_SLOT_DISK_RESERVE)[
+        min(len(used_slots), 2)
+    ]
     if disk_free < reserve + extra_disk:
         raise CapacityUnavailable(
             f"fleet and pool lack the disk reserve for {len(used_slots) + 1} slots "
@@ -968,47 +973,57 @@ def reserve_guest_disk(used_slots, disk_free, extra_disk):
     return reserve
 
 
-def parallel_capacity(directory, storage_identity):
+def observe_capacity(directory, storage_identity):
     disks = storage_identity(directory)
-    result = subprocess.run(
-        ["sudo", "-n", "lvs", "--reportformat", "json", "--units", "b", "--nosuffix",
-         "-o", "lv_size,data_percent,metadata_percent", "pve/data"],
-        capture_output=True, text=True, check=True, timeout=20,
-    )
-    rows = json.loads(result.stdout)["report"][0]["lv"]
-    if len(rows) != 1:
-        raise ValueError("ambiguous shared thin pool")
-    row, = rows
-    metadata = float(row["metadata_percent"])
-    used = float(row["data_percent"])
-    if not (0 <= used <= 100 and 0 <= metadata < 80):
+    table = subprocess.check_output(
+        ["sudo", "-n", "dmsetup", "table", "pve-data-tpool"], text=True, timeout=20,
+    ).split()
+    status = subprocess.check_output(
+        ["sudo", "-n", "dmsetup", "status", "--noflush", "pve-data-tpool"],
+        text=True, timeout=20,
+    ).split()
+    if table[:3] != status[:3] or table[0] != "0" or table[2] != "thin-pool" or status[7] != "rw":
+        raise ValueError("unexpected thin-pool identity or mode")
+    data_used, data_total = map(int, status[5].split("/"))
+    meta_used, meta_total = map(int, status[4].split("/"))
+    chunk_sectors = int(table[5])
+    if (chunk_sectors <= 0 or not 0 <= data_used <= data_total or data_total <= 0
+            or chunk_sectors * data_total != int(table[1])
+            or not 0 <= meta_used * 5 < meta_total * 4):
         raise ValueError("shared thin pool usage exceeds the admission limits")
-    pool_free = int(int(row["lv_size"]) * (1 - used / 100))
     filesystem_free = min(disks.values())
-    if min(pool_free, filesystem_free) < PARALLEL_DISK_RESERVE:
-        raise CapacityUnavailable(
-            f"parallel dispatch requires {PARALLEL_DISK_RESERVE // GIB} GiB free on the fleet and pool"
-        )
-    line = next(line for line in Path("/proc/meminfo").read_text().splitlines()
-                if line.startswith("MemAvailable:"))
+    memory = next(
+        int(line.split()[1]) * 1024 for line in Path("/proc/meminfo").read_text().splitlines()
+        if line.startswith("MemAvailable:")
+    )
+    if memory <= 0 or filesystem_free < 0:
+        raise ValueError("unusable memory or filesystem reading")
     return {
-        "available_memory": int(line.split()[1]) * 1024,
+        "available_memory": memory,
+        "root_free": shutil.disk_usage("/").free,
         "filesystem_free": filesystem_free,
         "filesystem_paths_free": disks,
-        "pool_free": pool_free,
-        "pool_metadata_percent": metadata,
+        "pool_free": (data_total - data_used) * chunk_sectors * 512,
+        "pool_metadata_percent": 100 * meta_used / meta_total,
     }
 
 
-def admission_budget(directory, occupied_slots, capacity, storage_identity):
+def admission_budget(directory, occupied_slots, extra_disk, storage_identity):
     """Measure headroom for the next guest under the admission lock."""
     try:
-        if occupied_slots:
-            return parallel_capacity(directory, storage_identity)
-        return capacity(directory)
+        budget = observe_capacity(directory, storage_identity)
     except (OSError, ValueError, KeyError, IndexError, TypeError, StopIteration,
             subprocess.SubprocessError) as error:
         raise CapacityUnavailable("runner capacity is temporarily unavailable") from error
+    if not occupied_slots and budget["available_memory"] < SINGLE_MEMORY_RESERVE:
+        raise InsufficientMemory("first guest requires 13 GiB available RAM")
+    if budget["root_free"] < ROOT_FREE_RESERVE:
+        raise CapacityUnavailable(
+            "root filesystem is below the 30 GiB runner reserve "
+            f"(available_bytes={budget['root_free']} required_bytes={ROOT_FREE_RESERVE})"
+        )
+    disk_free = min(budget["pool_free"], budget["filesystem_free"])
+    return budget, reserve_guest_disk(occupied_slots, disk_free, extra_disk)
 
 
 def run(args):
@@ -1036,7 +1051,7 @@ def run(args):
     if support_path not in sys.path:
         sys.path.insert(0, support_path)
     from runner_fleet import backend, host_helper
-    from runner_fleet.registered_probe import capacity, storage_identity
+    from runner_fleet.registered_probe import storage_identity
     from runner_fleet.original_retention import inspect_linked_disk
     from runner_fleet.single_probe import (
         IsolatedMetadata, STATE_DIRECTORY, manager_stopped,
@@ -1137,27 +1152,19 @@ def run(args):
             slot = next((choice for choice in eligible_slots if choice not in used_slots), None)
             if slot is None:
                 raise CapacityUnavailable("no eligible guest slot is available")
-            budget = admission_budget(STATE_DIRECTORY, used_slots, capacity, storage_identity)
-            root_free = shutil.disk_usage("/").free
-            if root_free < ROOT_FREE_RESERVE:
-                raise CapacityUnavailable(
-                    "root filesystem is below the 30 GiB runner reserve "
-                    f"(available_bytes={root_free} required_bytes={ROOT_FREE_RESERVE})"
-                )
-            disk_free = min(budget["pool_free"], budget["filesystem_free"]) if batch else 0
             extra_disk = CORE_SEED_DISK_EXTRA * sum(
                 peer["details"].get("guest_disk_gib") == CORE_SEED_DISK_GIB for peer in active
             )
-            # Keep the existing disk threshold for the optional larger Core seed.
-            disk_reserve = PARALLEL_DISK_RESERVE
-            if used_slots:
-                disk_reserve = reserve_guest_disk(used_slots, disk_free, extra_disk)
+            budget, disk_reserve = admission_budget(STATE_DIRECTORY, used_slots, extra_disk, storage_identity)
+            disk_free = min(budget["pool_free"], budget["filesystem_free"])
+            # Keep the existing floor for selecting the optional larger Core seed.
+            seed_threshold = max(PARALLEL_DISK_RESERVE, disk_reserve) + extra_disk + CORE_SEED_DISK_EXTRA
             core_seed = (
                 compact_enabled and batch
                 and repo == "newdarwindev/runspindle-core"
                 and job["name"] == "validation / rust"
                 and job.get("head_sha") in CORE_SEED_HEADS
-                and disk_free >= disk_reserve + extra_disk + CORE_SEED_DISK_EXTRA
+                and disk_free >= seed_threshold
             )
             # Reserve the guest cgroup limit in full, as well as the
             # peer's unused limit, and 2 GiB for the host in parallel mode.
@@ -1229,14 +1236,15 @@ def run(args):
                     "schema_version": 1,
                     "decision": "admitted",
                     "observed_at_unix": time.time(),
-                    "root_free_bytes": root_free,
+                    "root_free_bytes": budget["root_free"],
                     "root_reserve_bytes": ROOT_FREE_RESERVE,
                     "filesystem_free_bytes": budget["filesystem_free"],
                     "filesystem_paths_free_bytes": budget["filesystem_paths_free"],
                     "pool_free_bytes": budget["pool_free"],
                     "pool_metadata_percent": budget["pool_metadata_percent"],
                     "available_memory_bytes": budget["available_memory"],
-                    "parallel_disk_reserve_bytes": disk_reserve,
+                    "disk_reserve_bytes": seed_threshold if core_seed else disk_reserve + extra_disk,
+                    "guest_disk_gib": CORE_SEED_DISK_GIB if core_seed else 24,
                     "slots_in_use": sorted(used_slots),
                     "slot_assigned": slot,
                 },

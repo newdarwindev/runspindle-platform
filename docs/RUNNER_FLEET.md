@@ -137,6 +137,19 @@ expired or ambiguous execution remains blocked. Mac coverage and the operational
 scenario matrix are never inferred from green workload jobs. Existing receipt
 collection remains available through `--receipts` with all exact revisions.
 
+The Strix direct pilot checks both the mounted fleet filesystem and its
+thin-pool data before admitting a guest. The first ordinary 24 GiB guest
+requires 70 GiB on each: 30 GiB residual headroom, 25 GiB for the overlay
+and QCOW2 metadata, up to 4 GiB for compression output, and 11 GiB for
+logs, seed, filesystem metadata and unrelated pool writes. The direct
+retention path moves the original overlay within the filesystem without
+making a second uncompressed copy. Normal room for a second or third
+guest remains 79 or 99 GiB respectively, with 2 GiB extra for each active
+26 GiB peer. Selecting the optional 26 GiB Core seed still requires at least
+81 GiB, plus the applicable active-peer allowance. The independent root
+floor remains 30 GiB and first-slot RAM remains 13 GiB. Missing capacity,
+a non-writable pool or pool metadata at 80% defers admission.
+
 ## Workloads and rollout
 
 `tools/validate.py` is the shared push/qualification entrypoint. It executes

@@ -745,52 +745,59 @@ class DirectRoutingTest(unittest.TestCase):
                 )
             self.assertEqual(statuses, {0, 1})
 
-    def test_admission_uses_single_slot_policy_only_without_an_owner(self):
-        gib = 1024**3
-        directory = Path("/synthetic/state")
-        for free_gib, occupied, admitted in (
-            (79, set(), True),
-            (82, set(), True),
-            (78, set(), False),
-            (81, {0}, False),
-            (81, {2}, False),
-            (82, {0}, True),
+    def admission(self, occupied, fleet, pool, *, root=31 * 1024**3,
+                  memory=14 * 1024**3, metadata=4, mode="rw", extra=0):
+        chunk = 64 * 1024
+        total = 120 * 1024**3 // chunk
+        sectors = total * (chunk // 512)
+        used = total - pool // chunk
+        table = f"0 {sectors} thin-pool 253:0 253:1 {chunk // 512} 0"
+        status = f"0 {sectors} thin-pool 1 {metadata}/100 {used}/{total} - {mode}"
+        storage = Mock(return_value={"fleet": fleet, "state": fleet})
+        with (
+            patch.object(strix_pilot.subprocess, "check_output", side_effect=[table, status]),
+            patch.object(Path, "read_text", return_value=f"MemAvailable: {memory // 1024} kB"),
+            patch.object(strix_pilot.shutil, "disk_usage", return_value=Mock(free=root)),
         ):
-            with self.subTest(free_gib=free_gib, occupied=occupied):
-                def single_slot_capacity(path):
-                    self.assertEqual(path, directory)
-                    if free_gib < 79:
-                        raise ValueError("insufficient one-slot headroom")
-                    return {"pool_free": free_gib * gib}
+            return strix_pilot.admission_budget(Path("/synthetic"), occupied, extra, storage)
 
-                single = Mock(side_effect=single_slot_capacity)
-                storage = Mock(return_value={"state": 90 * gib})
-                lvs = Mock(stdout=json.dumps({"report": [{"lv": [{
-                    "lv_size": free_gib * gib, "data_percent": "0", "metadata_percent": "4",
-                }]}]}))
-                with (
-                    patch.object(strix_pilot.subprocess, "run", return_value=lvs),
-                    patch.object(Path, "read_text", return_value="MemAvailable: 25000000 kB"),
-                ):
-                    if admitted:
-                        budget = strix_pilot.admission_budget(directory, occupied, single, storage)
-                        self.assertEqual(budget["pool_free"], free_gib * gib)
-                    else:
-                        with self.assertRaises(strix_pilot.CapacityUnavailable):
-                            strix_pilot.admission_budget(directory, occupied, single, storage)
-                self.assertEqual(single.call_count, int(not occupied))
-                self.assertEqual(storage.call_count, int(bool(occupied)))
+    def test_admission_checks_both_storage_legs_at_each_occupancy(self):
+        gib = 1024**3
+        for occupied, floor in ((set(), 70), ({0}, 79), ({2}, 79), ({0, 2}, 99)):
+            required = floor * gib
+            with self.subTest(occupied=occupied):
+                budget, reserve = self.admission(occupied, required, required)
+                self.assertEqual(reserve, required)
+                self.assertEqual(budget["pool_free"], required)
+                with self.assertRaises(strix_pilot.CapacityUnavailable):
+                    self.admission(occupied, required - 1, 100 * gib)
+                with self.assertRaises(strix_pilot.CapacityUnavailable):
+                    self.admission(occupied, 100 * gib, required - 64 * 1024)
+        self.admission(set(), 74 * gib, 75 * gib)
+        with self.assertRaises(strix_pilot.CapacityUnavailable):
+            self.admission({0}, 74 * gib, 75 * gib)
+
+    def test_admission_preserves_root_ram_metadata_and_large_peer_reserves(self):
+        gib = 1024**3
+        for readings in ({"root": 30 * gib - 1}, {"memory": 13 * gib - 1024},
+                         {"metadata": 80}, {"mode": "ro"}):
+            with self.subTest(readings=readings):
+                with self.assertRaises(strix_pilot.CapacityUnavailable):
+                    self.admission(set(), 100 * gib, 100 * gib, **readings)
+        self.admission(set(), 70 * gib, 70 * gib, root=30 * gib, memory=13 * gib)
+        with self.assertRaises(strix_pilot.CapacityUnavailable):
+            self.admission({0}, 80 * gib, 80 * gib, extra=2 * gib)
+        self.admission({0}, 81 * gib, 81 * gib, extra=2 * gib)
 
     def test_missing_capacity_measurements_defer_at_either_occupancy(self):
         directory = Path("/synthetic/state")
         for occupied in (set(), {0}):
             with self.subTest(occupied=occupied):
-                single = Mock(side_effect=OSError("measurement unavailable"))
-                storage = Mock(return_value={"state": 90 * 1024**3})
-                with patch.object(strix_pilot.subprocess, "run", return_value=Mock(stdout="{}")):
-                    with self.assertRaises(strix_pilot.CapacityUnavailable):
-                        strix_pilot.admission_budget(directory, occupied, single, storage)
-                self.assertEqual(single.call_count, int(not occupied))
+                for storage in (Mock(side_effect=OSError("mount unavailable")),
+                                Mock(return_value={"state": 90 * 1024**3})):
+                    with patch.object(strix_pilot.subprocess, "check_output", return_value="invalid"):
+                        with self.assertRaises(strix_pilot.CapacityUnavailable):
+                            strix_pilot.admission_budget(directory, occupied, 0, storage)
 
     def test_light_slot_uses_two_guest_reserve_until_admitting_a_third(self):
         reserve = strix_pilot.reserve_guest_disk
