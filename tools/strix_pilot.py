@@ -53,12 +53,14 @@ LIGHT_TETHER_AGGREGATE_HEADS = {
 FLEET_STATE = Path("/home/standard/.local/state/runspindle-fleet")
 GIB = 1024**3
 ROOT_FREE_RESERVE = 30 * GIB
-# One ordinary direct guest retains its overlay by same-device rename. Budget
-# 30 GiB residual + 25 GiB overlay/QCOW2 + 4 GiB archive output + 11 GiB
-# for serial, seed, filesystem metadata and other shared-pool writes.
-SINGLE_DISK_RESERVE = (30 + 25 + 4 + 11) * GIB
+# Stopped direct overlays are renamed on their own mount. Budget each guest's
+# full disk, QCOW2 overhead, seed and serial output once. The shared allowance
+# covers one 4 GiB archive, 2 GiB for other writes, and 16 GiB remaining free.
+ORDINARY_GUEST_DISK_ALLOWANCE = 25 * GIB
+SHARED_DISK_ALLOWANCE = (4 + 2 + 16) * GIB
+SINGLE_DISK_RESERVE = SHARED_DISK_ALLOWANCE + ORDINARY_GUEST_DISK_ALLOWANCE
+PARALLEL_DISK_RESERVE = SHARED_DISK_ALLOWANCE + 2 * ORDINARY_GUEST_DISK_ALLOWANCE
 SINGLE_MEMORY_RESERVE = 13 * GIB
-PARALLEL_DISK_RESERVE = 79 * GIB
 # Reserve three fully allocated 24 GiB guest disks, 1 GiB per guest for
 # overhead, and another full disk's worth of shared thin-pool headroom.
 THREE_SLOT_DISK_RESERVE = (3 * (24 + 1) + 24) * GIB
@@ -1157,8 +1159,7 @@ def run(args):
             )
             budget, disk_reserve = admission_budget(STATE_DIRECTORY, used_slots, extra_disk, storage_identity)
             disk_free = min(budget["pool_free"], budget["filesystem_free"])
-            # Keep the existing floor for selecting the optional larger Core seed.
-            seed_threshold = max(PARALLEL_DISK_RESERVE, disk_reserve) + extra_disk + CORE_SEED_DISK_EXTRA
+            seed_threshold = disk_reserve + extra_disk + CORE_SEED_DISK_EXTRA
             core_seed = (
                 compact_enabled and batch
                 and repo == "newdarwindev/runspindle-core"
