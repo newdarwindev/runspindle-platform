@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import shutil
 import socket
 import sqlite3
 import stat
@@ -51,6 +52,7 @@ LIGHT_TETHER_AGGREGATE_HEADS = {
 }
 FLEET_STATE = Path("/home/standard/.local/state/runspindle-fleet")
 GIB = 1024**3
+ROOT_FREE_RESERVE = 30 * GIB
 # Match the existing single-job floor while admitting one additional runner.
 # The three-slot tier keeps its separate 99 GiB reserve.
 PARALLEL_DISK_RESERVE = 79 * GIB
@@ -1136,6 +1138,12 @@ def run(args):
             if slot is None:
                 raise CapacityUnavailable("no eligible guest slot is available")
             budget = admission_budget(STATE_DIRECTORY, used_slots, capacity, storage_identity)
+            root_free = shutil.disk_usage("/").free
+            if root_free < ROOT_FREE_RESERVE:
+                raise CapacityUnavailable(
+                    "root filesystem is below the 30 GiB runner reserve "
+                    f"(available_bytes={root_free} required_bytes={ROOT_FREE_RESERVE})"
+                )
             disk_free = min(budget["pool_free"], budget["filesystem_free"]) if batch else 0
             extra_disk = CORE_SEED_DISK_EXTRA * sum(
                 peer["details"].get("guest_disk_gib") == CORE_SEED_DISK_GIB for peer in active
@@ -1217,6 +1225,21 @@ def run(args):
             timing = {}
             report = {
                 "resource": identity, "slot": slot, "repository": repo, "capacity": budget,
+                "capacity_outcome": {
+                    "schema_version": 1,
+                    "decision": "admitted",
+                    "observed_at_unix": time.time(),
+                    "root_free_bytes": root_free,
+                    "root_reserve_bytes": ROOT_FREE_RESERVE,
+                    "filesystem_free_bytes": budget["filesystem_free"],
+                    "filesystem_paths_free_bytes": budget["filesystem_paths_free"],
+                    "pool_free_bytes": budget["pool_free"],
+                    "pool_metadata_percent": budget["pool_metadata_percent"],
+                    "available_memory_bytes": budget["available_memory"],
+                    "parallel_disk_reserve_bytes": disk_reserve,
+                    "slots_in_use": sorted(used_slots),
+                    "slot_assigned": slot,
+                },
                 "job_name": job["name"], "workflow_blob": workflow_blob,
                 "timing_seconds": timing,
             }
@@ -1379,6 +1402,11 @@ def run(args):
             finally:
                 checkpoint = time.monotonic()
                 errors = []
+                cleanup_steps = {
+                    "guest_stop": "pending",
+                    "original_retention": "not_attempted",
+                    "runner_registration_removal": "not_attempted",
+                }
                 try:
                     current = installed_helper("observe", slot)
                     if current.get("resource_id") == identity:
@@ -1395,7 +1423,9 @@ def run(args):
                         f"/sys/fs/cgroup/system.slice/runspindle-vm-{slot}.service"
                     ).exists():
                         raise RuntimeError("guest cgroup remains")
+                    cleanup_steps["guest_stop"] = "verified"
                 except Exception as error:
+                    cleanup_steps["guest_stop"] = "uncertain"
                     errors.append(f"guest stop: {type(error).__name__}")
                 if not errors:
                     try:
@@ -1406,16 +1436,31 @@ def run(args):
                             )
                         elif any(machine.slot(resource).iterdir()):
                             raise RuntimeError("unowned files remain in slot")
+                        cleanup_steps["original_retention"] = "verified"
                     except Exception as error:
+                        cleanup_steps["original_retention"] = "uncertain"
                         errors.append(f"retention: {type(error).__name__}")
                     try:
                         remove_owned_runner(repo, name, job["labels"][0], runner_id)
+                        cleanup_steps["runner_registration_removal"] = "verified"
                     except Exception as error:
+                        cleanup_steps["runner_registration_removal"] = "uncertain"
                         errors.append(f"runner cleanup: {type(error).__name__}")
                 elapsed("cleanup")
                 timing["total"] = round(time.monotonic() - started, 3)
                 report["cleanup"] = "verified" if not errors else "uncertain"
                 report["cleanup_errors"] = errors
+                report["cleanup_outcome"] = {
+                    "schema_version": 1,
+                    "status": report["cleanup"],
+                    "observed_at_unix": time.time(),
+                    "steps": cleanup_steps,
+                    "logs_and_evidence": (
+                        "preserved" if cleanup_steps["original_retention"] == "verified"
+                        else "unverified"
+                    ),
+                    "bytes_reclaimed": None,
+                }
                 state.update(resource, "destroyed" if not errors else "uncertain", pilot_result=report)
                 print(json.dumps(report), flush=True)
             wanted = "failure" if repo == CANARY and args.name == "failure-proof" else "success"
@@ -1694,19 +1739,30 @@ def run_worker(args):
         raise SystemExit(2)
 
     signal.signal(signal.SIGTERM, interrupted)
+
+    def deferred(error, reason):
+        print(json.dumps({
+            "type": "runner_capacity_outcome",
+            "schema_version": 1,
+            "decision": "deferred",
+            "reason": reason,
+            "observed_at_unix": time.time(),
+            "detail": str(error)[:400],
+        }), flush=True)
+
     try:
         raise SystemExit(run(args))
     except GitHubRateLimited as error:
         print(str(error), flush=True)
         raise SystemExit(3) from error
     except (PeerStarting, NearMemoryLimit) as error:
-        print(str(error), flush=True)
+        deferred(error, "capacity_recheck")
         raise SystemExit(CAPACITY_RECHECK) from error
     except InsufficientMemory as error:
-        print(str(error), flush=True)
+        deferred(error, "insufficient_memory")
         raise SystemExit(MEMORY_DEFERRED) from error
     except CapacityUnavailable as error:
-        print(str(error), flush=True)
+        deferred(error, "capacity_unavailable")
         raise SystemExit(CAPACITY_DEFERRED) from error
     except (RoutingError, RunnerCleanupPending, GitHubUnavailable) as error:
         print(str(error), flush=True)
