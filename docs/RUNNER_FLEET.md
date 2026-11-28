@@ -139,9 +139,9 @@ collection remains available through `--receipts` with all exact revisions.
 
 The Strix direct pilot applies the same budget independently to the fleet
 filesystem and the thin pool. The first ordinary 24 GiB guest requires
-47 GiB free, and a second requires 72 GiB. Each guest uses a 25 GiB allowance
+46.75 GiB free, and a second requires 71.75 GiB. Each guest uses a 25 GiB allowance
 for its full virtual disk, QCOW2 metadata, seed and serial log. Allow 4 GiB
-for compression output, 2 GiB for other writes, and 16 GiB of remaining
+for compression output, 2 GiB for other writes, and 15.75 GiB of remaining
 space. Direct retention renames the stopped overlay on the same device.
 The 26 GiB Core seed adds 2 GiB for each large guest, including a running
 one. The separate third-slot floor stays at 99 GiB plus any large-guest

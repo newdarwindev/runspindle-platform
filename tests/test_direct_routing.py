@@ -763,8 +763,12 @@ class DirectRoutingTest(unittest.TestCase):
 
     def test_admission_checks_both_storage_legs_at_each_occupancy(self):
         gib = 1024**3
-        for occupied, floor in ((set(), 47), ({0}, 72), ({2}, 72), ({0, 2}, 99)):
-            required = floor * gib
+        for occupied, required in (
+            (set(), strix_pilot.SINGLE_DISK_RESERVE),
+            ({0}, strix_pilot.PARALLEL_DISK_RESERVE),
+            ({2}, strix_pilot.PARALLEL_DISK_RESERVE),
+            ({0, 2}, strix_pilot.THREE_SLOT_DISK_RESERVE),
+        ):
             with self.subTest(occupied=occupied):
                 budget, reserve = self.admission(occupied, required, required)
                 self.assertEqual(reserve, required)
@@ -780,17 +784,27 @@ class DirectRoutingTest(unittest.TestCase):
 
     def test_admission_preserves_root_ram_metadata_and_large_peer_reserves(self):
         gib = 1024**3
+        self.assertEqual(
+            strix_pilot.SINGLE_DISK_RESERVE, 46 * gib + 3 * gib // 4
+        )
+        self.assertEqual(
+            strix_pilot.PARALLEL_DISK_RESERVE, 71 * gib + 3 * gib // 4
+        )
         for readings in ({"root": 30 * gib - 1}, {"memory": 13 * gib - 1024},
                          {"metadata": 80}, {"mode": "ro"}):
             with self.subTest(readings=readings):
                 with self.assertRaises(strix_pilot.CapacityUnavailable):
                     self.admission(set(), 100 * gib, 100 * gib, **readings)
         self.admission(set(), 47 * gib, 47 * gib, root=30 * gib, memory=13 * gib)
-        for occupied, extra, boundary in ((set(), 2, 49), ({0}, 2, 74), ({0}, 4, 76)):
+        for occupied, extra, boundary in (
+            (set(), 2, strix_pilot.SINGLE_DISK_RESERVE + 2 * gib),
+            ({0}, 2, strix_pilot.PARALLEL_DISK_RESERVE + 2 * gib),
+            ({0}, 4, strix_pilot.PARALLEL_DISK_RESERVE + 4 * gib),
+        ):
             with self.subTest(occupied=occupied, extra=extra):
                 with self.assertRaises(strix_pilot.CapacityUnavailable):
-                    self.admission(occupied, boundary * gib - 1, 100 * gib, extra=extra * gib)
-                self.admission(occupied, boundary * gib, boundary * gib, extra=extra * gib)
+                    self.admission(occupied, boundary - 1, 100 * gib, extra=extra * gib)
+                self.admission(occupied, boundary, boundary, extra=extra * gib)
 
     def test_missing_capacity_measurements_defer_at_either_occupancy(self):
         directory = Path("/synthetic/state")

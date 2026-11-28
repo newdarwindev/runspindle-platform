@@ -55,9 +55,9 @@ GIB = 1024**3
 ROOT_FREE_RESERVE = 30 * GIB
 # Stopped direct overlays are renamed on their own mount. Budget each guest's
 # full disk, QCOW2 overhead, seed and serial output once. The shared allowance
-# covers one 4 GiB archive, 2 GiB for other writes, and 16 GiB remaining free.
+# covers one 4 GiB archive, 2 GiB for other writes, and 15.75 GiB remaining free.
 ORDINARY_GUEST_DISK_ALLOWANCE = 25 * GIB
-SHARED_DISK_ALLOWANCE = (4 + 2 + 16) * GIB
+SHARED_DISK_ALLOWANCE = (4 + 2) * GIB + 15 * GIB + 3 * GIB // 4
 SINGLE_DISK_RESERVE = SHARED_DISK_ALLOWANCE + ORDINARY_GUEST_DISK_ALLOWANCE
 PARALLEL_DISK_RESERVE = SHARED_DISK_ALLOWANCE + 2 * ORDINARY_GUEST_DISK_ALLOWANCE
 SINGLE_MEMORY_RESERVE = 13 * GIB
