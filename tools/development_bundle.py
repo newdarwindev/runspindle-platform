@@ -258,7 +258,7 @@ def _metadata_tree_readback(
     }
 
 
-def actual_target():
+def actual_target() -> str:
     return (
         "linux/arm64"
         if platform.system() == "Linux" and platform.machine() == "aarch64"
