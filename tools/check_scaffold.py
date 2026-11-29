@@ -19,7 +19,16 @@ for path in (root/'.github/workflows').glob('*.yml'):
     text = path.read_text()
     lanes = re.findall(r'^\s*runs-on:\s*(.+)$', text, re.MULTILINE)
     allowed_lanes = {'[self-hosted, linux, x64, runspindle-isolated, strix]', '[self-hosted, linux, ARM64, runspindle-isolated, macbook]', '[self-hosted, macOS, ARM64, runspindle-isolated, macbook]'}
-    assert lanes and all(lane in allowed_lanes for lane in lanes), path
+    direct = re.compile(
+        r'\["\$\{\{ format\(\'runspindle-strix-direct-\{0\}-\{1\}-'
+        r'(?:quality|component|rust|mutation_[1-4]|strix-linux-x64)\', '
+        r'github\.run_id, github\.run_attempt\) \}\}"\]'
+    )
+    assert lanes and (
+        all(direct.fullmatch(lane) for lane in lanes)
+        if path.name == "validation.yml"
+        else all(lane in allowed_lanes for lane in lanes)
+    ), path
     assert 'pull_request_target:' not in text and 'pull_request:' not in text, path
     assert 'persist-credentials: false' in text, path
     assert 'contents: read' in text, path
