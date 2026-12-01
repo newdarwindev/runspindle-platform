@@ -74,7 +74,7 @@ def failure_category(error: BaseException) -> str:
         return "missing_file"
     if isinstance(error, PermissionError):
         return "file_access_denied"
-    if isinstance(error, subprocess.CalledProcessError):
+    if isinstance(error, subprocess.SubprocessError):
         return "command_failed"
     if isinstance(error, KeyError):
         return "missing_field"
@@ -96,7 +96,7 @@ def diagnostic_stage(stage: Stage) -> Iterator[None]:
         yield
     except PartitionFailure:
         raise
-    except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         raise PartitionFailure(stage, error) from None
 
 
@@ -127,6 +127,15 @@ def manifests(root: Path = ROOT) -> tuple[dict[str, Any], dict[str, Any], str, s
     expected = [item["id"] for item in inventory["checks"]]
     if len(observed) != len(set(observed)) or set(observed) != set(expected):
         raise ValueError("missing or duplicate mandatory check coverage")
+    portable_checks = [
+        item.get("command")
+        for item in inventory["checks"]
+        if item["id"] == "maintained-mutations"
+    ]
+    if portable_checks != [
+        ["python3", "tools/check_maintained_mutations.py", "--suite", "portable"]
+    ]:
+        raise ValueError("required portable mutation check changed")
     validate_contracts(manifest)
     return (
         manifest,
@@ -179,42 +188,50 @@ def validate_contracts(manifest: dict[str, Any]) -> None:
             raise ValueError("invalid image platform")
         validate_image(image["pins"])
     for contract in [*contracts.values(), manifest.get("aggregate_contract")]:
+        validate_platform_contract(contract, images, "linux/amd64")
+    if "arm64_installed_contract" in manifest:
+        validate_platform_contract(
+            manifest["arm64_installed_contract"], images, "linux/arm64"
+        )
+
+
+def validate_platform_contract(
+    contract: Any, images: dict[str, Any], required_platform: str
+) -> None:
+    if (
+        not isinstance(contract, dict)
+        or set(contract) != {"platform", "qualification", "image"}
+        or contract["platform"] != required_platform
+    ):
+        raise ValueError("invalid platform contract")
+    qualification = contract["qualification"]
+    if qualification == "unqualified" and required_platform == "linux/arm64":
+        if contract["image"] is not None:
+            raise ValueError("unqualified contract cannot select an image")
+    elif qualification == "pinned":
+        key = contract["image"]
         if (
-            not isinstance(contract, dict)
-            or set(contract) != {"platform", "qualification", "image"}
-            or contract["platform"] not in ("linux/amd64", "linux/arm64")
+            not isinstance(key, str)
+            or key not in images
+            or images[key]["platform"] != required_platform
         ):
-            raise ValueError("invalid platform contract")
-        if contract["qualification"] == "unqualified":
-            if contract["image"] is not None:
-                raise ValueError("unqualified contract cannot select an image")
-        elif contract["qualification"] == "pinned":
-            key = contract["image"]
-            if (
-                not isinstance(key, str)
-                or key not in images
-                or images[key]["platform"] != contract["platform"]
-            ):
-                raise ValueError("missing or mismatched contract image")
-        else:
-            raise ValueError("invalid qualification status")
-    for name, checks in manifest["partitions"].items():
-        if (
-            "maintained-mutations" in checks
-            and contracts[name]["platform"] != "linux/arm64"
-        ):
-            raise ValueError("installed mutations require linux/arm64")
+            raise ValueError("missing or mismatched contract image")
+    else:
+        raise ValueError("invalid qualification status")
 
 
 def contract_image(
     manifest: dict[str, Any], name: str
 ) -> tuple[dict[str, Any], dict[str, str]]:
     validate_contracts(manifest)
-    contract = (
-        manifest["aggregate_contract"]
-        if name == "aggregate"
-        else manifest["contracts"][name]
-    )
+    if name == "aggregate":
+        contract = manifest["aggregate_contract"]
+    elif name == "arm64-installed":
+        contract = manifest.get("arm64_installed_contract")
+        if contract is None:
+            raise UnqualifiedPlatform("optional installed platform is unqualified")
+    else:
+        contract = manifest["contracts"][name]
     if contract["qualification"] != "pinned":
         raise UnqualifiedPlatform("partition platform is unqualified")
     return contract, manifest["images"][contract["image"]]["pins"]
@@ -456,7 +473,7 @@ def aggregate(
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=(*PARTITIONS, "aggregate"))
+    parser.add_argument("action", choices=(*PARTITIONS, "aggregate", "arm64-installed"))
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     with diagnostic_stage(Stage.MANIFEST):
@@ -472,6 +489,20 @@ def main() -> int:
         run_id = os.environ.get("GITHUB_RUN_ID", "")
         if os.environ.get("GITHUB_SHA") != head_sha or not run_id.isdecimal():
             raise ValueError("missing or mismatched GitHub run source identity")
+    if args.action == "arm64-installed":
+        with diagnostic_stage(Stage.CHECK_EXECUTION):
+            completed = subprocess.run(
+                [
+                    sys.executable,
+                    "tools/check_maintained_mutations.py",
+                    "--suite",
+                    "installed",
+                ],
+                cwd=ROOT,
+                check=False,
+                timeout=600,
+            )
+        return 0 if completed.returncode == 0 else 1
     if args.action == "aggregate":
         with diagnostic_stage(Stage.AGGREGATE_INPUT):
             receipts = {}

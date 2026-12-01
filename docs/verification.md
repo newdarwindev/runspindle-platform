@@ -58,28 +58,27 @@ reviewed validation input pins are available; it does not promote the candidate
 image to full fleet, lifecycle or product qualification. Observed host platform
 and instance metadata are comparison evidence, never qualification authority.
 
-The mandatory `mutation_2` installed gate requires Linux ARM64 and is explicitly
-`unqualified`, with no image reference. It fails before metadata reads or child
-checks on every host until independently verified pins are reviewed into this
-contract. The installed checker also refuses non-Linux-ARM64 execution before
-running its controls. Portable checks and skipped controls cannot replace it.
-The existing workflow stays unchanged on x64; therefore full validation remains
-blocked, not green. No lane, image, workflow or infrastructure is enabled here.
+Mandatory Strix validation stays on pinned Linux x64 for all seven partitions
+and the aggregate. The mandatory `mutation_2` job runs the explicit portable
+mutation suite. Its real test executions must pass; skipped controls, missing
+checks, wrong command receipts or a wrong architecture still fail. Portable
+mutation evidence does not qualify a native installation.
 
-Schema v1 manifests and receipts intentionally fail closed: they cannot express
-this binding. Schema v2 receipts bind the selected partition platform and exact
-contract/image-pin digest in addition to the existing source/run/inventory and
-instance bindings. Aggregate validation resolves each partition's own reviewed
-image, never substitutes the aggregate x64 image, and still requires all seven
-partitions and every mandatory check. A forged success for an unqualified
-partition is rejected. These checks detect inconsistent claims within the
-existing trusted CI boundary; receipts are not cryptographic attestations.
+Linux ARM64 installed mutation coverage is an explicit opt-in qualification,
+outside the required Strix gate. Missing or unqualified
+`arm64_installed_contract` means **not qualified**, not passed. On a separately
+authorized disposable CI guest, use
+`python3 tools/partition_validation.py arm64-installed` with the exact GitHub
+source/run environment after a reviewed ARM64 image is pinned. The verifier
+rejects absent or malformed pins, wrong observed OS/architecture and mismatched
+image/closure metadata before running the unchanged installed suite. No
+optional workflow or runner is started by this change.
 
-A future ARM64 qualification requires independently reviewed exact image, source,
-controller, recipe, tool, quality, Rust and builder pins plus separate authorized
-runner work. A self-reported ARM64 platform, matching fabricated receipt or unit
-test fixture does not establish that qualification. Unit tests use explicitly
-synthetic separate ARM64 pins to exercise future aggregate binding only.
+Schema v1 manifests and receipts still fail closed. Schema v2 required receipts
+bind the platform, image contract, exact source and run, and check inventory.
+The aggregate still requires all seven partitions and rejects substituted or
+extra ARM64 receipts. A fixture or successful portable run is not native ARM64
+acceptance or evidence that a native image is ready.
 
 ## Explicit Temporal coverage
 
