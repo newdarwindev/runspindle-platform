@@ -23,8 +23,9 @@ def queued_jobs(api, route, run_id, *, actor_ids, confirm_attempt=True):
         api, f"{attempt.repository_path}/actions/runs/{run_id}/attempts/{attempt.attempt}/jobs", "jobs",
     )
     expected_names = JOB_NAMES
-    if route.console_lane is not None:
-        suffix, name, _ = route.console_lane
+    named_lane = route.console_lane or route.tether_lane
+    if named_lane is not None:
+        suffix, name, _ = named_lane
         expected_names = {name: suffix}
     elif route.host_lane is not None:
         _, name, _ = route.host_lane

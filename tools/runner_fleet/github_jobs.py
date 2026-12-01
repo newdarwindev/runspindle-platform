@@ -18,6 +18,11 @@ HOST_LANES = {
     417164779: ("host-ci", "scaffold-structure", "b6e8d66404f7f425aaf617099f7c4c104b0d933c"),
     417164777: ("adapter-test", "synthetic-lifecycle", "14e2dc4e6c268e5803187db64f545444a8e96d9f"),
 }
+TETHER = "newdarwindev/runspindle-tether"
+TETHER_LANES = {
+    417165903: ("tether-ci", "tether-ci / upstream", "654e7ea6354aa789b9f01d9a487ff2d038f2f8bc"),
+    417165902: ("mirror-test", "mirror-test / disposable", "fa5b5a0c1b73ef8367f78b2c614a6e58edcc79ef"),
+}
 LAB = "newdarwindev/runspindle-lab"
 DEMO = "newdarwindev/runspindle-demo-suite"
 NEXT = "newdarwindev/runspindle-next-experiment"
@@ -92,6 +97,12 @@ class Route:
             or self.additional_workflow_blobs
         ):
             raise RoutingError("unreviewed Host lane")
+        if self.tether_lane is not None and (
+            self.repository_id != 1456480763
+            or self.workflow_blob != self.tether_lane[2]
+            or self.additional_workflow_blobs
+        ):
+            raise RoutingError("unreviewed Tether lane")
         object.__setattr__(self, "additional_workflow_blobs", tuple(self.additional_workflow_blobs))
 
     @property
@@ -103,8 +114,12 @@ class Route:
         return HOST_LANES.get(self.workflow_id) if self.repository == HOST else None
 
     @property
+    def tether_lane(self):
+        return TETHER_LANES.get(self.workflow_id) if self.repository == TETHER else None
+
+    @property
     def events(self):
-        return ("push", "workflow_dispatch") if self.host_lane else ("push",)
+        return ("push", "workflow_dispatch") if self.host_lane or self.tether_lane else ("push",)
 
     def accepts_source(self, event, branch):
         if not isinstance(branch, str) or event not in self.events:
@@ -116,6 +131,8 @@ class Route:
                 event == "workflow_dispatch"
                 and re.fullmatch(r"qualify/host-[A-Za-z0-9-]+", branch) is not None
             )
+        if self.tether_lane:
+            return re.fullmatch(r"ci/tether-lanes-[^/]+", branch) is not None
         ci_branch = r"ci/console-strix-[^/]*" if self.console_lane else r"ci/.+"
         return re.fullmatch(ci_branch, branch) is not None
 
@@ -125,6 +142,8 @@ class Route:
             return f".github/workflows/{self.host_lane[0]}.yml"
         if self.console_lane is not None:
             return f".github/workflows/{self.console_lane[0]}.yml"
+        if self.tether_lane is not None:
+            return f".github/workflows/{self.tether_lane[0]}.yml"
         if self.repository == DEMO:
             return ".github/workflows/fixtures.yml"
         return ".github/workflows/local-ci.yml" if self.repository == LAB else SOURCE_PATH

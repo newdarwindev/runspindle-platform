@@ -11,7 +11,7 @@ from unittest.mock import Mock, patch
 
 from tools import strix_pilot
 from tools.runner_fleet.github_jobs import HOST_LANES
-from tools.runner_fleet import direct_routing
+from tools.runner_fleet import direct_routing, github_jobs
 from tools.runner_fleet.github_jobs import CONSOLE, CONSOLE_LANES, LAB, NEXT, Attempt, Route, RoutingError
 
 
@@ -165,6 +165,36 @@ class DirectRoutingTest(unittest.TestCase):
         ):
             self.assertEqual(strix_pilot.next_queued_job(routes, 1), (1, 300, 401))
             self.assertEqual(observe.call_args.args[1:3], (focused, 300))
+
+    def test_tether_lanes_bind_owner_and_exact_workflow_identity(self):
+        cases = (
+            (417165903, "tether-ci", "tether-ci / upstream", "654e7ea6354aa789b9f01d9a487ff2d038f2f8bc"),
+            (417165902, "mirror-test", "mirror-test / disposable", "fa5b5a0c1b73ef8367f78b2c614a6e58edcc79ef"),
+        )
+        for workflow_id, suffix, name, blob in cases:
+            with self.subTest(workflow=suffix):
+                self.route = Route(github_jobs.TETHER, 1456480763, workflow_id, blob)
+                repository = {"id": 1456480763, "full_name": github_jobs.TETHER, "private": False}
+                self.run.update(
+                    workflow_id=workflow_id, path=f".github/workflows/{suffix}.yml",
+                    event="push", head_branch="ci/tether-lanes-proof",
+                    repository=repository, head_repository=repository,
+                )
+                self.job.update(name=name, labels=[f"runspindle-strix-direct-300-1-{suffix}"])
+                _, jobs = direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+                self.assertEqual(jobs, [self.job])
+                for field, bad in (
+                    ("event", "pull_request"),
+                    ("head_branch", "ci/unreviewed"),
+                    ("path", ".github/workflows/validation.yml"),
+                    ("triggering_actor", {"id": 43}),
+                ):
+                    with patch.dict(self.run, {field: bad}), self.assertRaises(RoutingError):
+                        direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+                with self.assertRaisesRegex(RoutingError, "unreviewed Tether lane"):
+                    Route(github_jobs.TETHER, 1456480763, workflow_id, "b" * 40)
+                with patch.dict(self.job, {"name": "validation / quality"}), self.assertRaises(RoutingError):
+                    direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
 
     def test_partial_rerun_accepts_inherited_completed_siblings_only(self):
         attempt = Attempt(self.route, 300, 2, self.attempt.sha, self.route.workflow_blob)

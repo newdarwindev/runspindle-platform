@@ -1299,6 +1299,7 @@ def run(args):
                          and job["name"] == "validation / quality")
                         or (workflow_blob in TETHER_UPSTREAM_COMPONENT_WORKFLOWS
                             and job["name"] == "validation / component")
+                        or (route and route.tether_lane and route.tether_lane[0] == "tether-ci")
                     )
                 ):
                     stage_wheelhouse(
@@ -1727,7 +1728,7 @@ def load_routes(routes_path):
     workflows = {(route.repository_id, route.workflow_path) for route in routes}
     primary = [
         route.repository_id for route in routes
-        if route.console_lane is None and route.host_lane is None
+        if route.console_lane is None and route.host_lane is None and route.tether_lane is None
     ]
     if not routes or len(workflows) != len(routes) or len(set(primary)) != len(primary):
         raise ValueError("expected unique approved repository workflow routes")
