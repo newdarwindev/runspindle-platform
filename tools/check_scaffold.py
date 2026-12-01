@@ -27,10 +27,6 @@ p = json.loads((root / "provenance.json").read_text())
 for item in p["sources"]:
     assert re.fullmatch(r"SRC-[0-9]{3}", item["source_id"])
     assert item["status"] in ["adapted_spec", "pending_review", "reference_only"]
-direct_workflow_hashes = {
-    "validation.yml": "08bf4dce3a28387897bf1c993acdd24cdd51dedc720abe48065db31be3c57fa6",
-    "platform-ci.yml": "1154e2f55e183dd5b533c71dd94f4c99d00d39fc2cedcdddaaddc001dd71c2e7",
-}
 for path in (root / ".github/workflows").glob("*.yml"):
     text = path.read_text()
     lanes = re.findall(r"^\s*runs-on:\s*(.+)$", text, re.MULTILINE)
@@ -39,10 +35,13 @@ for path in (root / ".github/workflows").glob("*.yml"):
         "[self-hosted, linux, ARM64, runspindle-isolated, macbook]",
         "[self-hosted, macOS, ARM64, runspindle-isolated, macbook]",
     }
-    workflow_hash = hashlib.sha256(path.read_bytes()).hexdigest()
-    direct_workflow = workflow_hash == direct_workflow_hashes.get(path.name)
+    direct_validation = (
+        path.name == "validation.yml"
+        and hashlib.sha256(path.read_bytes()).hexdigest()
+        == "08bf4dce3a28387897bf1c993acdd24cdd51dedc720abe48065db31be3c57fa6"
+    )
     assert lanes and (
-        direct_workflow or all(lane in allowed_lanes for lane in lanes)
+        direct_validation or all(lane in allowed_lanes for lane in lanes)
     ), path
     assert "pull_request_target:" not in text and "pull_request:" not in text, path
     assert "persist-credentials: false" in text, path
