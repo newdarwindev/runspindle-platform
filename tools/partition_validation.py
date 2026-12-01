@@ -487,7 +487,7 @@ def timing_record(
         seconds = entry.get("wall_seconds")
         measured_ms = (
             round(seconds * 1000)
-            if type(seconds) in (int, float) and 0 <= seconds <= 7200
+            if (type(seconds) is int or type(seconds) is float) and 0 <= seconds <= 7200
             else None
         )
         rows.append({"id": check_id, "elapsed_ms": measured_ms})
