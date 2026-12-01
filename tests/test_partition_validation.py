@@ -23,21 +23,6 @@ class AggregateTests(unittest.TestCase):
         self.manifest, self.inventory, self.manifest_sha, self.hygiene_sha = (
             gate.manifests()
         )
-        # Synthetic qualification only for aggregate contract tests. The real
-        # manifest remains explicitly unqualified for the installed ARM64 gate.
-        arm_image = copy.deepcopy(self.manifest["images"]["linux-x64"])
-        arm_image["platform"] = "linux/arm64"
-        arm_image["pins"] = {
-            key: ("f" * 40 if key == "source_sha" else "f" * 64)
-            for key in arm_image["pins"]
-        }
-        self.manifest["images"]["synthetic-arm64"] = arm_image
-        self.manifest["contracts"]["mutation_2"].update(
-            qualification="pinned", image="synthetic-arm64"
-        )
-        self.manifest_sha = hashlib.sha256(
-            json.dumps(self.manifest).encode()
-        ).hexdigest()
         self.image_sha = self.manifest["images"]["linux-x64"]["pins"]["sha256"]
         self.head = "a" * 40
         self.run_id = "12345"
@@ -148,59 +133,21 @@ class AggregateTests(unittest.TestCase):
     def test_complete_receipts(self) -> None:
         self.assertEqual(self.check()["status"], "passed")
 
-    def test_synthetic_arm64_producer_round_trips_own_contract(self) -> None:
-        expected = self.receipts["mutation_2"]
-        instance = {"image_sha256": expected["image_sha256"], **expected["binding"]}
-        with (
-            patch.object(gate, "observed_platform", return_value="linux/arm64"),
-            patch.object(hygiene, "source_fingerprint", return_value="b" * 64),
-            patch.object(hygiene, "run_entry", return_value=expected["checks"][0]),
-        ):
-            produced = gate.receipt(
-                "mutation_2",
-                self.manifest,
-                self.inventory,
-                self.manifest_sha,
-                self.hygiene_sha,
-                instance,
-                self.head,
-                self.run_id,
-            )
-        self.assertEqual(produced, expected)
-        self.assertEqual(
-            self.check(self.receipts | {"mutation_2": produced})["status"], "passed"
-        )
-        with (
-            patch.object(gate, "observed_platform", return_value="linux/arm64"),
-            patch.object(hygiene, "run_entry") as child,
-        ):
-            with self.assertRaisesRegex(ValueError, "binding"):
-                gate.receipt(
-                    "mutation_2",
-                    self.manifest,
-                    self.inventory,
-                    self.manifest_sha,
-                    self.hygiene_sha,
-                    instance | {"image_sha256": self.image_sha},
-                    self.head,
-                    self.run_id,
-                )
-            child.assert_not_called()
-
-    def test_unqualified_contract_cannot_be_forged_by_success_receipt(self) -> None:
-        self.manifest["contracts"]["mutation_2"].update(
-            qualification="unqualified", image=None
-        )
-        with self.assertRaisesRegex(ValueError, "unqualified"):
-            self.check()
+    def test_optional_arm64_receipt_cannot_replace_or_expand_mandatory_coverage(self) -> None:
+        receipts = copy.deepcopy(self.receipts)
+        receipts["mutation_2"]["platform"] = "linux/arm64"
+        with self.assertRaisesRegex(ValueError, "mismatched"):
+            self.check(receipts)
+        with self.assertRaisesRegex(ValueError, "partition result"):
+            self.check(self.receipts | {"arm64-installed": {}})
 
     def test_partition_receipt_binds_its_own_image_and_platform(self) -> None:
         for field, value in (
             ("schema_version", 1),
-            ("platform", "linux/amd64"),
+            ("platform", "linux/arm64"),
             ("contract_sha256", "0" * 64),
-            ("image_sha256", self.image_sha),
-            ("binding", self.receipts["quality"]["binding"]),
+            ("image_sha256", "0" * 64),
+            ("binding", {"image_source_sha": "f" * 40}),
         ):
             receipts = copy.deepcopy(self.receipts)
             receipts["mutation_2"][field] = value
@@ -212,7 +159,7 @@ class AggregateTests(unittest.TestCase):
             with self.subTest(binding=field), self.assertRaises(ValueError):
                 self.check(receipts)
 
-    def test_skipped_installed_check_or_job_is_not_success(self) -> None:
+    def test_skipped_portable_check_or_job_is_not_success(self) -> None:
         receipts = copy.deepcopy(self.receipts)
         receipts["mutation_2"]["checks"][0]["status"] = "skipped"
         with self.assertRaises(ValueError):
@@ -324,24 +271,54 @@ class PlatformContractTests(unittest.TestCase):
             gate.manifests()
         )
 
-    def test_real_arm64_contract_is_valid_but_unqualified(self) -> None:
-        gate.validate_contracts(self.manifest)
-        self.assertEqual(
-            self.manifest["contracts"]["mutation_2"],
-            {
-                "platform": "linux/arm64",
-                "qualification": "unqualified",
-                "image": None,
-            },
-        )
-        for name in gate.PARTITIONS:
-            if name == "mutation_2":
-                with self.assertRaisesRegex(ValueError, "unqualified"):
-                    gate.contract_image(self.manifest, name)
-            else:
-                contract, image = gate.contract_image(self.manifest, name)
+    def test_missing_or_unqualified_arm64_does_not_block_mandatory_x64(self) -> None:
+        for missing in (False, True):
+            manifest = copy.deepcopy(self.manifest)
+            if missing:
+                del manifest["arm64_installed_contract"]
+            for name in (*gate.PARTITIONS, "aggregate"):
+                contract, image = gate.contract_image(manifest, name)
                 self.assertEqual(contract["platform"], "linux/amd64")
-                self.assertEqual(image, self.manifest["images"]["linux-x64"]["pins"])
+                self.assertEqual(image, manifest["images"]["linux-x64"]["pins"])
+            with self.assertRaisesRegex(gate.UnqualifiedPlatform, "unqualified"):
+                gate.contract_image(manifest, "arm64-installed")
+
+    def test_claimed_arm64_requires_exact_verified_platform_and_image(self) -> None:
+        def with_synthetic_arm64() -> dict[str, Any]:
+            result = copy.deepcopy(self.manifest)
+            arm = copy.deepcopy(result["images"]["linux-x64"])
+            arm["platform"] = "linux/arm64"
+            arm["pins"] = {
+                key: ("f" * 40 if key == "source_sha" else "f" * 64)
+                for key in arm["pins"]
+            }
+            result["images"]["synthetic-arm64"] = arm
+            result["arm64_installed_contract"].update(
+                qualification="pinned", image="synthetic-arm64"
+            )
+            return result
+
+        for reason in ("missing", "wrong-arch", "bad-pin", "null-contract"):
+            result = with_synthetic_arm64()
+            if reason == "missing":
+                del result["images"]["synthetic-arm64"]
+            elif reason == "wrong-arch":
+                result["images"]["synthetic-arm64"]["platform"] = "linux/amd64"
+            elif reason == "bad-pin":
+                result["images"]["synthetic-arm64"]["pins"]["source_sha"] = "bad"
+            else:
+                result["arm64_installed_contract"] = None
+            with self.subTest(reason=reason), self.assertRaises(ValueError):
+                gate.contract_image(result, "arm64-installed")
+
+        contract, pins = gate.contract_image(with_synthetic_arm64(), "arm64-installed")
+        with patch.object(gate, "observed_platform", return_value="linux/amd64"):
+            with self.assertRaises(gate.UnsupportedPlatform):
+                gate.require_platform(contract)
+        with patch.object(gate, "observed_platform", return_value="linux/arm64"):
+            gate.require_platform(contract)
+        with self.assertRaisesRegex(ValueError, "binding"):
+            gate.validate_instance_binding({"image_sha256": "0" * 64}, pins)
 
     def test_missing_platform_qualification_or_image_never_defaults(self) -> None:
         for field in ("platform", "qualification", "image"):
@@ -353,6 +330,7 @@ class PlatformContractTests(unittest.TestCase):
             ("image", "unknown"),
             ("qualification", "qualified"),
             ("platform", "linux/arm64"),
+            ("qualification", "unqualified"),
         ):
             manifest = copy.deepcopy(self.manifest)
             manifest["contracts"]["quality"][field] = value
@@ -369,7 +347,7 @@ class PlatformContractTests(unittest.TestCase):
             elif change == "aggregate":
                 del manifest["aggregate_contract"]
             else:
-                manifest["contracts"]["mutation_2"]["platform"] = "linux/amd64"
+                manifest["contracts"]["mutation_2"]["platform"] = "linux/arm64"
             with self.subTest(change=change), self.assertRaises(ValueError):
                 gate.validate_contracts(manifest)
 
@@ -387,7 +365,6 @@ class PlatformContractTests(unittest.TestCase):
     def test_execution_rejected_before_any_checks_or_metadata(self) -> None:
         for name, observed in (
             ("mutation_2", "linux/arm64"),
-            ("mutation_2", "linux/amd64"),
             ("quality", "linux/arm64"),
             ("quality", "unsupported"),
         ):
