@@ -165,7 +165,17 @@ class PortableInstallInvariants(unittest.TestCase):
             report["evidence_class"], "portable_component_mutation_detection"
         )
         self.assertEqual(report["native_acceptance"], "not_run")
-        self.assertEqual(len(report["results"]), 5)
+        self.assertCountEqual(
+            [item["mutation"] for item in report["results"]],
+            [
+                "journal_family_fence_disabled",
+                "stream_checksum_ignored",
+                "stream_installed_modes_ignored",
+                "fabricated_persistence",
+                "full_acceptance_from_http_status_only",
+                "wrong_installed_attribution",
+            ],
+        )
         self.assertTrue(all(item["detected"] for item in report["results"]))
 
 

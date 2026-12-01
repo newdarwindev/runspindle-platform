@@ -514,10 +514,8 @@ class StreamingTarget(DisposableTarget):
     def verify_installed(self, component_commits):
         state = self.state()
         digest = self._observed()
-        check(
-            digest is not None and digest in (state["active"], state["pending"]),
-            "conflicting installation readback",
-        )
+        if digest is None or digest not in (state["active"], state["pending"]):
+            raise ValueError("conflicting installation readback")
         _, manifest = self._archive(digest, component_commits)
         verify_tree(self.root / "versions" / digest, manifest)
         return {
