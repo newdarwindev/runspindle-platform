@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 
 from tools import strix_pilot
 from tools.runner_fleet import direct_routing
-from tools.runner_fleet.github_jobs import LAB, NEXT, Attempt, Route, RoutingError
+from tools.runner_fleet.github_jobs import CONSOLE, CONSOLE_LANES, LAB, NEXT, Attempt, Route, RoutingError
 
 
 class DirectRoutingTest(unittest.TestCase):
@@ -64,6 +64,48 @@ class DirectRoutingTest(unittest.TestCase):
         self.job["labels"].append("self-hosted")
         with self.assertRaisesRegex(RoutingError, "identity or label"):
             direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+
+    def test_console_routes_keep_workflow_job_branch_and_blob_bound(self):
+        for workflow_id, (suffix, name, digest) in CONSOLE_LANES.items():
+            with self.subTest(suffix=suffix):
+                self.route = Route(CONSOLE, 1456481885, workflow_id, digest)
+                repository = {"id": 1456481885, "full_name": CONSOLE, "private": False}
+                self.run.update(
+                    workflow_id=workflow_id, path=self.route.workflow_path,
+                    head_repository=repository, repository=repository,
+                    head_branch="ci/console-strix-test",
+                )
+                self.job.update(name=name, labels=[f"runspindle-strix-direct-300-1-{suffix}"])
+                attempt, jobs = direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+                self.assertEqual((attempt.workflow_blob, jobs), (digest, [self.job]))
+                self.run["head_branch"] = "ci/unrelated"
+                with self.assertRaisesRegex(RoutingError, "approved route"):
+                    direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+                self.run["head_branch"] = "main"
+                self.job["name"] = "validation / quality"
+                with self.assertRaisesRegex(RoutingError, "job inventory"):
+                    direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+                with self.assertRaisesRegex(RoutingError, "unreviewed Console lane"):
+                    Route(CONSOLE, 1456481885, workflow_id, "e" * 40)
+
+    def test_console_routes_can_coexist_with_validation(self):
+        validation = dict(
+            repository=CONSOLE, repository_id=1456481885, workflow_id=417698593,
+            workflow_blob="dcd890f5ade00e4c9a77cf511d6cedac38303597",
+        )
+        lanes = [
+            validation | {"workflow_id": workflow_id, "workflow_blob": lane[2]}
+            for workflow_id, lane in CONSOLE_LANES.items()
+        ]
+        with TemporaryDirectory() as directory:
+            config = Path(directory) / "routes.json"
+            config.write_text(json.dumps([validation, *lanes]))
+            routes = strix_pilot.load_routes(config)
+            self.assertEqual(len(routes), 3)
+            self.assertEqual(len({route.workflow_path for route in routes}), 3)
+            config.write_text(json.dumps([validation, *lanes, lanes[0]]))
+            with self.assertRaisesRegex(ValueError, "unique"):
+                strix_pilot.load_routes(config)
 
     def test_partial_rerun_accepts_inherited_completed_siblings_only(self):
         attempt = Attempt(self.route, 300, 2, self.attempt.sha, self.route.workflow_blob)
@@ -210,11 +252,34 @@ class DirectRoutingTest(unittest.TestCase):
         with (
             patch.object(strix_pilot, "run"),
             patch.object(strix_pilot, "load_routes", return_value=routes),
-            patch.object(strix_pilot, "last_direct_repository", return_value=self.route.repository),
+            patch.object(strix_pilot, "last_direct_route", return_value=(self.route.repository, None)),
             patch.object(strix_pilot, "next_queued_job", side_effect=observe) as next_job,
         ):
             self.assertEqual(strix_pilot.watch(path, stopping), 0)
             next_job.assert_called_once()
+
+    def test_watch_resumes_after_the_exact_console_workflow(self):
+        validation = Route(CONSOLE, 1456481885, 417698593, "d" * 40)
+        lanes = [
+            Route(CONSOLE, 1456481885, workflow_id, lane[2])
+            for workflow_id, lane in CONSOLE_LANES.items()
+        ]
+        routes = [validation, *lanes, self.route]
+        stopping = Event()
+
+        def observe(approved, cursor):
+            self.assertEqual(approved, routes)
+            self.assertEqual(cursor, 2)
+            stopping.set()
+            return None
+
+        with (
+            patch.object(strix_pilot, "run"),
+            patch.object(strix_pilot, "load_routes", return_value=routes),
+            patch.object(strix_pilot, "last_direct_route", return_value=(CONSOLE, lanes[0].workflow_id)),
+            patch.object(strix_pilot, "next_queued_job", side_effect=observe),
+        ):
+            self.assertEqual(strix_pilot.watch(Path("routes.json"), stopping), 0)
 
     def test_watch_scans_immediately_after_completed_and_deferred_jobs(self):
         stopping = Mock(wraps=Event())
@@ -229,10 +294,10 @@ class DirectRoutingTest(unittest.TestCase):
         with (
             patch.object(strix_pilot, "run", return_value=set()),
             patch.object(strix_pilot, "load_routes", return_value=[self.route]),
-            patch.object(strix_pilot, "last_direct_repository", return_value=None),
+            patch.object(strix_pilot, "last_direct_route", return_value=(None, None)),
             patch.object(strix_pilot, "next_queued_job", side_effect=next_job),
             patch.object(strix_pilot, "run_parallel", return_value=(
-                {0, strix_pilot.CAPACITY_DEFERRED}, self.route.repository,
+                {0, strix_pilot.CAPACITY_DEFERRED}, (self.route.repository, self.route.workflow_id),
             )) as dispatch,
         ):
             self.assertEqual(strix_pilot.watch(Path("routes.json"), stopping), 0)
@@ -1028,7 +1093,7 @@ class DirectRoutingTest(unittest.TestCase):
                     root / "routes.json", [self.route], first, Event(),
                 )
             self.assertEqual(statuses, {0})
-            self.assertEqual(repository, self.route.repository)
+            self.assertEqual(repository, (self.route.repository, self.route.workflow_id))
 
 
     def test_incomplete_workflow_inventory_does_not_block_other_repositories(self):
@@ -1091,7 +1156,7 @@ class DirectRoutingTest(unittest.TestCase):
             self.assertEqual(cursors[:2], [1, 2])
             self.assertEqual(light_cursors[:1], [2])
             self.assertEqual(statuses, {0})
-            self.assertEqual(repository, routes[3].repository)
+            self.assertEqual(repository, (routes[3].repository, routes[3].workflow_id))
 
 
 if __name__ == "__main__":

@@ -1220,6 +1220,7 @@ def run(args):
             resource = state.reserve(job | {"repository": repo.removeprefix("newdarwindev/")}, details={
                 "isolated_direct_pilot": True, "image_sha256": image_sha, "run_id": args.run_id,
                 "direct_batch": batch, "memory_limit_bytes": memory_limit,
+                "workflow_id": route.workflow_id if route else None,
                 **({"guest_disk_gib": CORE_SEED_DISK_GIB} if core_seed else {}),
             }, **reservation)
             slot, identity, name = resource["slot"], resource["id"], resource["runner_name"]
@@ -1322,8 +1323,16 @@ def run(args):
                         BROWSER_PROFILE_SUMS, "browser-profile",
                     )
                 if (
-                    repo == CONSOLE and workflow_blob in CONSOLE_UI_WORKFLOWS
-                    and job["name"] == "validation / quality"
+                    repo == CONSOLE
+                    and (
+                        workflow_blob in CONSOLE_UI_WORKFLOWS
+                        and job["name"] == "validation / quality"
+                        or route is not None
+                        and route.console_lane is not None
+                        and route.console_lane[0] == "console-build"
+                        and workflow_blob == route.workflow_blob
+                        and job["name"] == route.console_lane[1]
+                    )
                 ):
                     stage_console_ui(machine, resource, STATE_DIRECTORY)
                 if repo == HOST and (
@@ -1710,8 +1719,10 @@ def next_queued_job(
 
 def load_routes(routes_path):
     routes = [Route(**row) for row in json.loads(routes_path.read_text())]
-    if not routes or len({route.repository_id for route in routes}) != len(routes):
-        raise ValueError("expected unique approved repository routes")
+    workflows = {(route.repository_id, route.workflow_path) for route in routes}
+    primary = [route.repository_id for route in routes if route.console_lane is None]
+    if not routes or len(workflows) != len(routes) or len(set(primary)) != len(primary):
+        raise ValueError("expected unique approved repository workflow routes")
     return routes
 
 
@@ -1727,19 +1738,20 @@ def light_slot_reserved(routes_path):
         raise RoutingError("fleet ledger unavailable for slot selection") from error
 
 
-def last_direct_repository(routes_path):
+def last_direct_route(routes_path):
     """Resume round-robin ordering after the most recent reconciled guest."""
     database = routes_path.parent / "fleet.sqlite"
     try:
         with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
             row = connection.execute(
-                "SELECT repository FROM resources WHERE phase = 'destroyed' "
+                "SELECT repository, json_extract(details, '$.workflow_id') FROM resources "
+                "WHERE phase = 'destroyed' "
                 "AND json_extract(details, '$.isolated_direct_pilot') = 1 "
                 "ORDER BY updated DESC, id DESC LIMIT 1"
             ).fetchone()
     except sqlite3.OperationalError as error:
         raise RoutingError("fleet ledger unavailable for queue rotation") from error
-    return f"newdarwindev/{row[0]}" if row else None
+    return (f"newdarwindev/{row[0]}", row[1]) if row else (None, None)
 
 
 def run_worker(args):
@@ -1908,7 +1920,8 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None):
             for worker in workers:
                 worker.join()
                 statuses.add(worker.exitcode)
-        return statuses, routes[general_index].repository
+        route = routes[general_index]
+        return statuses, (route.repository, route.workflow_id)
 
 
 def github_rate_limit_delay(fallback, *, reserve=0):
@@ -1931,7 +1944,7 @@ def github_rate_limit_delay(fallback, *, reserve=0):
 
 def watch(routes_path, stopping, *, reuse_boot_digest=False):
     """Dispatch exact jobs from approved workflows into eligible slots."""
-    previous_repository = None
+    previous_repository, previous_workflow = None, None
     needs_cursor = True
     rate_limit_delay = 300
     verified_image = None
@@ -1943,11 +1956,12 @@ def watch(routes_path, stopping, *, reuse_boot_digest=False):
                 if route.repository not in pending_repositories
             ]
             if needs_cursor:
-                previous_repository = last_direct_repository(routes_path)
+                previous_repository, previous_workflow = last_direct_route(routes_path)
                 needs_cursor = False
             cursor = next(
                 ((index + 1) % len(routes) for index, route in enumerate(routes)
-                 if route.repository == previous_repository),
+                 if route.repository == previous_repository
+                 and (previous_workflow is None or route.workflow_id == previous_workflow)),
                 0,
             )
             candidate = next_queued_job(routes, cursor)
@@ -1974,7 +1988,7 @@ def watch(routes_path, stopping, *, reuse_boot_digest=False):
                     print(f"Verified sealed boot image in {time.monotonic() - started:.3f} seconds", flush=True)
             else:
                 verified_image = None
-            statuses, previous_repository = run_parallel(
+            statuses, (previous_repository, previous_workflow) = run_parallel(
                 routes_path, routes, candidate, stopping, verified_image=verified_image,
             )
             if 3 in statuses:

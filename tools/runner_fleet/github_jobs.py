@@ -8,6 +8,11 @@ PUBLIC_REPOSITORIES = frozenset(
     f"newdarwindev/runspindle{suffix}" for suffix in
     ("", "-platform", "-core", "-host", "-browser", "-tether", "-refinery", "-console", "-lab", "-demo-suite")
 )
+CONSOLE = "newdarwindev/runspindle-console"
+CONSOLE_LANES = {
+    417166841: ("console-ci", "console-ci / synthetic fixtures", "37851a4d3d7a5a76b21e7b34b7222a160f833594"),
+    417166837: ("console-build", "console-build / synthetic bundle", "9fb3154c2fadf58b7525ccbcba0bdfe44a277871"),
+}
 LAB = "newdarwindev/runspindle-lab"
 DEMO = "newdarwindev/runspindle-demo-suite"
 NEXT = "newdarwindev/runspindle-next-experiment"
@@ -70,10 +75,22 @@ class Route:
             )
         ):
             raise RoutingError("invalid approved direct route")
+        if self.console_lane is not None and (
+            self.repository_id != 1456481885
+            or self.workflow_blob != self.console_lane[2]
+            or self.additional_workflow_blobs
+        ):
+            raise RoutingError("unreviewed Console lane")
         object.__setattr__(self, "additional_workflow_blobs", tuple(self.additional_workflow_blobs))
 
     @property
+    def console_lane(self):
+        return CONSOLE_LANES.get(self.workflow_id) if self.repository == CONSOLE else None
+
+    @property
     def workflow_path(self):
+        if self.console_lane is not None:
+            return f".github/workflows/{self.console_lane[0]}.yml"
         if self.repository == DEMO:
             return ".github/workflows/fixtures.yml"
         return ".github/workflows/local-ci.yml" if self.repository == LAB else SOURCE_PATH
@@ -108,13 +125,14 @@ def observe_push(api, route, run_id, *, statuses=("in_progress",), actor_ids=Non
     run = api("GET", f"{path}/actions/runs/{run_id}")
     head = run.get("head_sha", "")
     branch = run.get("head_branch", "")
+    ci_branch = r"ci/console-strix-[^/]*" if route.console_lane else r"ci/.+"
     if (
         run.get("id") != run_id
         or run.get("workflow_id") != route.workflow_id
         or run.get("path") != route.workflow_path
         or run.get("event") != "push"
         or run.get("status") not in statuses
-        or not (branch == "main" or (isinstance(branch, str) and re.fullmatch(r"ci/.+", branch)))
+        or not (branch == "main" or (isinstance(branch, str) and re.fullmatch(ci_branch, branch)))
         or not isinstance(head, str)
         or not SHA.fullmatch(head)
         or not positive(run.get("run_attempt"))

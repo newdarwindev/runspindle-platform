@@ -23,7 +23,10 @@ def queued_jobs(api, route, run_id, *, actor_ids, confirm_attempt=True):
         api, f"{attempt.repository_path}/actions/runs/{run_id}/attempts/{attempt.attempt}/jobs", "jobs",
     )
     expected_names = JOB_NAMES
-    if route.repository == "newdarwindev/runspindle-core":
+    if route.console_lane is not None:
+        suffix, name, _ = route.console_lane
+        expected_names = {name: suffix}
+    elif route.repository == "newdarwindev/runspindle-core":
         expected_names = JOB_NAMES | CORE_SHARD_NAMES
     elif route.repository in {LAB, NEXT}:
         expected_names = {"verify": "verify"}
