@@ -136,7 +136,8 @@ class PartitionDiagnosticsTests(unittest.TestCase):
 
     def test_platform_contract_blocks_before_guest_reads_and_execution(self) -> None:
         for action, observed in (
-            ("mutation_2", "linux/amd64"),
+            ("arm64-installed", "linux/amd64"),
+            ("arm64-installed", "linux/arm64"),
             ("mutation_2", "linux/arm64"),
             ("quality", "linux/arm64"),
         ):
@@ -156,7 +157,7 @@ class PartitionDiagnosticsTests(unittest.TestCase):
                     "reason": "validation_error",
                     "stage": "platform_contract",
                     "category": "unqualified_platform"
-                    if action == "mutation_2"
+                    if action == "arm64-installed"
                     else "unsupported_platform",
                 },
             )

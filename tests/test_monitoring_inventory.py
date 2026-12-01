@@ -35,11 +35,12 @@ class MonitoringInventoryTests(unittest.TestCase):
             if check == "check-native-monitoring"
         ]
         self.assertEqual(assigned, ["component"])
-        native = next(
+        portable = next(
             item for item in inventory["checks"] if item["id"] == "maintained-mutations"
         )
         self.assertEqual(
-            native["command"], ["python3", "tools/check_maintained_mutations.py"]
+            portable["command"],
+            ["python3", "tools/check_maintained_mutations.py", "--suite", "portable"],
         )
 
     def test_missing_or_duplicate_monitoring_partition_fails_closed(self) -> None:
