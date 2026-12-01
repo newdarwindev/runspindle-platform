@@ -12,7 +12,7 @@ CORE_SHARD_NAMES = {f"validation / auth_{index}": f"auth_{index}" for index in r
 
 
 def queued_jobs(api, route, run_id, *, actor_ids, confirm_attempt=True):
-    """Return exact queued jobs with dedicated labels for an approved push."""
+    """Return exact queued jobs with dedicated labels for an approved run."""
     if not actor_ids or any(not positive(actor_id) for actor_id in actor_ids):
         raise RoutingError("direct routing requires approved GitHub actor IDs")
     # The run may still report pending after GitHub releases individual jobs.
@@ -26,6 +26,9 @@ def queued_jobs(api, route, run_id, *, actor_ids, confirm_attempt=True):
     if route.console_lane is not None:
         suffix, name, _ = route.console_lane
         expected_names = {name: suffix}
+    elif route.host_lane is not None:
+        _, name, _ = route.host_lane
+        expected_names = {name: name}
     elif route.repository == "newdarwindev/runspindle-core":
         expected_names = JOB_NAMES | CORE_SHARD_NAMES
     elif route.repository in {LAB, NEXT}:

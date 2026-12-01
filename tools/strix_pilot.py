@@ -1337,6 +1337,8 @@ def run(args):
                     stage_console_ui(machine, resource, STATE_DIRECTORY)
                 if repo == HOST and (
                     job["name"] == "validation / rust"
+                    or (route is not None and route.host_lane is not None
+                        and job["name"] == "synthetic-lifecycle")
                     or job["name"].startswith("validation / mutation_")
                 ):
                     stage_host_cargo(machine, resource, job)
@@ -1611,7 +1613,7 @@ def queue_listing_api(method, path, *, field="workflow_runs"):
 def next_queued_job(
     routes, cursor, exclude=(), *, light_only=False, active_single_runs=(), compact_only=False,
 ):
-    """Poll one rotation, preserving FIFO order within each repository."""
+    """Poll one rotation, preserving FIFO order within each workflow."""
     # Leave capacity for terminal observations and runner removal.
     quota_reset_delay = github_rate_limit_delay(0, reserve=320)
     if quota_reset_delay:
@@ -1625,13 +1627,16 @@ def next_queued_job(
         route = routes[index]
         path = f"/repos/{route.repository}/actions/workflows/{route.workflow_id}/runs"
         run_ids = set()
-        def runs_with_status(status):
-            return inventory(queue_listing_api, path, "workflow_runs", {"event": "push", "status": status})
+        def runs_with_status(query):
+            event, status = query
+            return inventory(queue_listing_api, path, "workflow_runs", {"event": event, "status": status})
 
         try:
             # Join all readers before the scheduler can fork a guest worker.
             with ThreadPoolExecutor(max_workers=3) as readers:
-                for rows in readers.map(runs_with_status, ("pending", "queued", "in_progress")):
+                queries = ((event, status) for event in route.events
+                           for status in ("pending", "queued", "in_progress"))
+                for rows in readers.map(runs_with_status, queries):
                     run_ids.update(row["id"] for row in rows)
         except RoutingError as error:
             print(f"Using recent runs after incomplete workflow inventory for {route.repository}: {error}", flush=True)
@@ -1669,7 +1674,7 @@ def next_queued_job(
                 candidates = {
                     row["id"] for row in recent
                     if type(row.get("id")) is int and row["id"] > 0
-                    and row.get("event") == "push"
+                    and row.get("event") in route.events
                     and row.get("status") in {"pending", "queued", "in_progress"}
                 } - run_ids
             ordered = (run_id for run_id in sorted(candidates) if (index, run_id) not in active_single_runs)
@@ -1720,7 +1725,10 @@ def next_queued_job(
 def load_routes(routes_path):
     routes = [Route(**row) for row in json.loads(routes_path.read_text())]
     workflows = {(route.repository_id, route.workflow_path) for route in routes}
-    primary = [route.repository_id for route in routes if route.console_lane is None]
+    primary = [
+        route.repository_id for route in routes
+        if route.console_lane is None and route.host_lane is None
+    ]
     if not routes or len(workflows) != len(routes) or len(set(primary)) != len(primary):
         raise ValueError("expected unique approved repository workflow routes")
     return routes

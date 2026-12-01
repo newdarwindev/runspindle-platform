@@ -1,3 +1,4 @@
+from dataclasses import asdict
 import hashlib
 import fcntl
 import json
@@ -9,6 +10,7 @@ from threading import Event
 from unittest.mock import Mock, patch
 
 from tools import strix_pilot
+from tools.runner_fleet.github_jobs import HOST_LANES
 from tools.runner_fleet import direct_routing
 from tools.runner_fleet.github_jobs import CONSOLE, CONSOLE_LANES, LAB, NEXT, Attempt, Route, RoutingError
 
@@ -106,6 +108,63 @@ class DirectRoutingTest(unittest.TestCase):
             config.write_text(json.dumps([validation, *lanes, lanes[0]]))
             with self.assertRaisesRegex(ValueError, "unique"):
                 strix_pilot.load_routes(config)
+
+    def test_host_focused_routes_require_exact_workflow_job_and_source(self):
+        for workflow_id, workflow, job in (
+            (417164779, "host-ci", "scaffold-structure"),
+            (417164777, "adapter-test", "synthetic-lifecycle"),
+        ):
+            with self.subTest(workflow=workflow):
+                self.route = Route(
+                    self.route.repository, 1456479612, workflow_id, HOST_LANES[workflow_id][2],
+                )
+                for field in ("repository", "head_repository"):
+                    self.run[field] = self.run[field] | {"id": self.route.repository_id}
+                with self.assertRaisesRegex(RoutingError, "unreviewed Host lane"):
+                    Route(self.route.repository, self.route.repository_id, workflow_id, "a" * 40)
+                self.run.update(
+                    workflow_id=workflow_id, path=f".github/workflows/{workflow}.yml",
+                    event="workflow_dispatch", head_branch="qualify/host-scaffold-adapter",
+                )
+                self.job.update(name=job, labels=[f"runspindle-strix-direct-300-1-{job}"])
+                _, jobs = direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+                self.assertEqual(jobs, [self.job])
+                self.run.update(event="push", head_branch="main")
+                _, jobs = direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+                self.assertEqual(jobs, [self.job])
+                with patch.dict(self.run, head_branch="ci/unreviewed"):
+                    with self.assertRaisesRegex(RoutingError, "approved route"):
+                        direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+                with patch.dict(self.job, name="validation / rust"):
+                    with self.assertRaisesRegex(RoutingError, "job inventory"):
+                        direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+
+    def test_watcher_discovers_host_dispatch_alongside_validation(self):
+        primary = Route(self.route.repository, 1456479612, self.route.workflow_id, self.route.workflow_blob)
+        focused = Route(primary.repository, primary.repository_id, 417164779, HOST_LANES[417164779][2])
+        rows = [asdict(primary), asdict(focused)]
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "routes.json"
+            path.write_text(json.dumps(rows))
+            routes = strix_pilot.load_routes(path)
+            self.assertEqual(routes, [primary, focused])
+            path.write_text(json.dumps(rows + [rows[1]]))
+            with self.assertRaisesRegex(ValueError, "unique"):
+                strix_pilot.load_routes(path)
+
+        def listing(_api, path, field, filters):
+            self.assertIn("/workflows/417164779/runs", path)
+            self.assertEqual(field, "workflow_runs")
+            if filters == {"event": "workflow_dispatch", "status": "pending"}:
+                return [{"id": 300}]
+            return []
+
+        with (
+            patch.object(strix_pilot, "inventory", side_effect=listing),
+            patch.object(strix_pilot, "queued_jobs", return_value=(self.attempt, [self.job])) as observe,
+        ):
+            self.assertEqual(strix_pilot.next_queued_job(routes, 1), (1, 300, 401))
+            self.assertEqual(observe.call_args.args[1:3], (focused, 300))
 
     def test_partial_rerun_accepts_inherited_completed_siblings_only(self):
         attempt = Attempt(self.route, 300, 2, self.attempt.sha, self.route.workflow_blob)

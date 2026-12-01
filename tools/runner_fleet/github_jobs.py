@@ -13,6 +13,11 @@ CONSOLE_LANES = {
     417166841: ("console-ci", "console-ci / synthetic fixtures", "37851a4d3d7a5a76b21e7b34b7222a160f833594"),
     417166837: ("console-build", "console-build / synthetic bundle", "9fb3154c2fadf58b7525ccbcba0bdfe44a277871"),
 }
+HOST = "newdarwindev/runspindle-host"
+HOST_LANES = {
+    417164779: ("host-ci", "scaffold-structure", "b6e8d66404f7f425aaf617099f7c4c104b0d933c"),
+    417164777: ("adapter-test", "synthetic-lifecycle", "14e2dc4e6c268e5803187db64f545444a8e96d9f"),
+}
 LAB = "newdarwindev/runspindle-lab"
 DEMO = "newdarwindev/runspindle-demo-suite"
 NEXT = "newdarwindev/runspindle-next-experiment"
@@ -81,6 +86,12 @@ class Route:
             or self.additional_workflow_blobs
         ):
             raise RoutingError("unreviewed Console lane")
+        if self.host_lane is not None and (
+            self.repository_id != 1456479612
+            or self.workflow_blob != self.host_lane[2]
+            or self.additional_workflow_blobs
+        ):
+            raise RoutingError("unreviewed Host lane")
         object.__setattr__(self, "additional_workflow_blobs", tuple(self.additional_workflow_blobs))
 
     @property
@@ -88,7 +99,30 @@ class Route:
         return CONSOLE_LANES.get(self.workflow_id) if self.repository == CONSOLE else None
 
     @property
+    def host_lane(self):
+        return HOST_LANES.get(self.workflow_id) if self.repository == HOST else None
+
+    @property
+    def events(self):
+        return ("push", "workflow_dispatch") if self.host_lane else ("push",)
+
+    def accepts_source(self, event, branch):
+        if not isinstance(branch, str) or event not in self.events:
+            return False
+        if branch == "main":
+            return True
+        if self.host_lane:
+            return (
+                event == "workflow_dispatch"
+                and re.fullmatch(r"qualify/host-[A-Za-z0-9-]+", branch) is not None
+            )
+        ci_branch = r"ci/console-strix-[^/]*" if self.console_lane else r"ci/.+"
+        return re.fullmatch(ci_branch, branch) is not None
+
+    @property
     def workflow_path(self):
+        if self.host_lane is not None:
+            return f".github/workflows/{self.host_lane[0]}.yml"
         if self.console_lane is not None:
             return f".github/workflows/{self.console_lane[0]}.yml"
         if self.repository == DEMO:
@@ -118,21 +152,19 @@ class Attempt:
 
 
 def observe_push(api, route, run_id, *, statuses=("in_progress",), actor_ids=None):
-    """Read the push event and pin the workflow bytes at its exact commit."""
+    """Read the approved event and pin the workflow bytes at its exact commit."""
     if not positive(run_id):
         raise RoutingError("invalid workflow run ID")
     path = f"/repos/{route.repository}"
     run = api("GET", f"{path}/actions/runs/{run_id}")
     head = run.get("head_sha", "")
     branch = run.get("head_branch", "")
-    ci_branch = r"ci/console-strix-[^/]*" if route.console_lane else r"ci/.+"
     if (
         run.get("id") != run_id
         or run.get("workflow_id") != route.workflow_id
         or run.get("path") != route.workflow_path
-        or run.get("event") != "push"
         or run.get("status") not in statuses
-        or not (branch == "main" or (isinstance(branch, str) and re.fullmatch(ci_branch, branch)))
+        or not route.accepts_source(run.get("event"), branch)
         or not isinstance(head, str)
         or not SHA.fullmatch(head)
         or not positive(run.get("run_attempt"))
