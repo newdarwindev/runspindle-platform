@@ -23,6 +23,10 @@ For the scaffold jobs the replacement is:
 Use `component-contracts` as the suffix for Core. The existing job names,
 commands, workflow triggers, permissions, ten-minute job timeouts, and
 required validation checks are preserved by the proposed line change.
+This branch stages the Platform workflow change and its exact SHA-256 in the
+scaffold checker. The other four repositories also pin the direct validation
+workflow in their scaffold checker. Extend each checker with the exact SHA-256
+of its reviewed named workflow before moving that workflow to the direct lane.
 The old jobs retain their original labels. The new label takes effect on
 a future ordinary push at the reviewed source revision.
 
