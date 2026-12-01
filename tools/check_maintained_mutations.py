@@ -2,8 +2,8 @@
 """Check mutation sensitivity without confusing portable and native evidence.
 
 The default installed suite retains the Linux arm64 installation requirements.
-The explicit portable suite checks synthetic method-level invariants and cannot
-replace the mandatory installed gate or qualify any installation target.
+The explicit portable suite checks mandatory synthetic method-level invariants.
+It does not replace optional native installation evidence or qualify any target.
 """
 
 import argparse
@@ -29,6 +29,12 @@ CASES = {
         'check(h.hexdigest() == item["sha256"], "bundle checksum mismatch")',
         'check(True, "bundle checksum mismatch")',
         "test_streaming_bundle.StreamingTests.test_large_file_extract_and_integrity_negative_cases",
+    ),
+    "stream_publication_replaces_winner": (
+        "streaming_bundle.py",
+        "os.link(candidate, destination, follow_symlinks=False)",
+        "os.replace(candidate, destination)",
+        "test_atomic_bundle_publication.AtomicBundlePublicationTests.test_two_verified_fresh_processes_preserve_the_single_published_winner",
     ),
     "stream_installed_modes_ignored": (
         "streaming_bundle.py",

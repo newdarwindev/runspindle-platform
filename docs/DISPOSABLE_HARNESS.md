@@ -27,7 +27,8 @@ results do not qualify another interpreter or native target.
 No third-party packages are needed by the synthetic lane. The repository's
 separate static checks require the unchanged `requirements-quality.txt` pins.
 `python3 tools/validate.py` remains the full required aggregate; its prepared
-Temporal and Linux arm64 installation requirements are unchanged. The explicit
+Temporal requirements are unchanged; mandatory validation checks portable
+mutations, and Linux ARM64 installed mutations require a separate opt-in. The explicit
 `python3 tools/python_tests.py --temporal boundary` command discovers all component
 tests while marking real Temporal tests not-run. Neither is replaced by this lane.
 
