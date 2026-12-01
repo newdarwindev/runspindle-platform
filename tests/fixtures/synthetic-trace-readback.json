@@ -1,5 +1,24 @@
 {
-  "expected_dependency": {"image": "fixture-minio", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "notice": "fixture-notice"},
-  "dependency": {"image": "fixture-minio", "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "notice": "fixture-notice"},
-  "trace": {"id": "fixture-trace-1", "payload": {"message": "invented observation"}}
+  "expected_dependency": {
+    "image": "fixture-minio",
+    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "notice": "fixture-notice",
+    "build_revision": "fixture-build-17",
+    "package_name": "fixture-object-store",
+    "package_version": "1.2.3-fixture"
+  },
+  "dependency": {
+    "image": "fixture-minio",
+    "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "notice": "fixture-notice",
+    "build_revision": "fixture-build-17",
+    "package_name": "fixture-object-store",
+    "package_version": "1.2.3-fixture"
+  },
+  "trace": {
+    "id": "fixture-trace-1",
+    "payload": {
+      "message": "invented observation"
+    }
+  }
 }

@@ -3,14 +3,14 @@
 From the repository root:
 
 ```sh
-for case in verified wrong-digest missing-notice ack-only wrong-trace; do
+for case in verified wrong-digest wrong-build wrong-package missing-notice ack-only wrong-trace; do
   python3 tests/test_synthetic_trace_readback.py "$case" || exit
 done
 python3 -m unittest discover -s tests -p 'test_synthetic_trace_readback.py' -v
 ```
 
-The invented MinIO manifest must match the expected image label, digest and
-notice before the fixture writes. After a simulated acknowledgment, a separate
+The invented MinIO manifest must match the expected build revision, image label and
+digest, installed package name and version, and notice before the fixture writes. After a simulated acknowledgment, a separate
 read opens the temporary sink file and expects exactly one matching ID and
 payload. The acknowledgment without a file and a mismatched readback are not
 durable readback. The fixture does not retry and removes its temporary bytes.

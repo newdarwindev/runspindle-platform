@@ -18,17 +18,22 @@ CASES = {
     "verified": "verified_fixture",
     "wrong-digest": "dependency_digest_mismatch",
     "missing-notice": "dependency_notice_missing",
+    "wrong-build": "build_revision_mismatch",
+    "wrong-package": "package_version_mismatch",
     "ack-only": "trace_unavailable",
     "wrong-trace": "trace_mismatch",
 }
 
 
 def check_dependency(expected: dict[str, str], received: dict[str, str]) -> str | None:
-    if received.get("image") != expected["image"]:
+    if not expected.get("image") or received.get("image") != expected["image"]:
         return "wrong_dependency"
-    if received.get("digest") != expected["digest"]:
+    if not expected.get("digest") or received.get("digest") != expected["digest"]:
         return "dependency_digest_mismatch"
-    if not received.get("notice"):
+    for field in ("build_revision", "package_name", "package_version"):
+        if not expected.get(field) or received.get(field) != expected[field]:
+            return f"{field}_mismatch"
+    if not expected.get("notice") or not received.get("notice"):
         return "dependency_notice_missing"
     if received["notice"] != expected["notice"]:
         return "dependency_notice_mismatch"
@@ -52,6 +57,10 @@ def rehearse(scenario: str) -> dict[str, Any]:
         observed_dependency["digest"] = "sha256:" + "b" * 64
     elif scenario == "missing-notice":
         del observed_dependency["notice"]
+    elif scenario == "wrong-build":
+        observed_dependency["build_revision"] = "fixture-build-18"
+    elif scenario == "wrong-package":
+        observed_dependency["package_version"] = "1.2.4-fixture"
     outcome = check_dependency(fixture["expected_dependency"], observed_dependency)
     write_attempts = 0
     persisted = False
@@ -80,7 +89,7 @@ def rehearse(scenario: str) -> dict[str, Any]:
         "passed": (
             outcome == CASES[scenario]
             and cleared
-            and write_attempts == (0 if scenario in {"wrong-digest", "missing-notice"} else 1)
+            and write_attempts == (1 if scenario in {"verified", "wrong-trace", "ack-only"} else 0)
             and persisted == (scenario in {"verified", "wrong-trace"})
         ),
     }
@@ -100,6 +109,24 @@ class SyntheticTraceReadbackTests(unittest.TestCase):
                 self.assertEqual(receipt["outcome"], outcome)
                 self.assertEqual(receipt["independent_readback_verified"], case == "verified")
                 self.assertTrue(receipt["teardown_cleared"])
+
+    def test_pin_and_notice_collection_rejects_missing_and_mismatched_values(self) -> None:
+        fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
+        expected = fixture["expected_dependency"]
+        self.assertIsNone(check_dependency(expected, fixture["dependency"]))
+        for field in ("image", "digest", "build_revision", "package_name", "package_version", "notice"):
+            with self.subTest(missing_expected=field):
+                incomplete = dict(expected)
+                del incomplete[field]
+                self.assertIsNotNone(check_dependency(incomplete, fixture["dependency"]))
+            for replacement in (None, "another-synthetic-value"):
+                with self.subTest(field=field, replacement=replacement):
+                    received = dict(fixture["dependency"])
+                    if replacement is None:
+                        del received[field]
+                    else:
+                        received[field] = replacement
+                    self.assertIsNotNone(check_dependency(expected, received))
 
     def test_exact_trace_id_does_not_cover_wrong_payload_or_duplicate(self) -> None:
         fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
