@@ -23,6 +23,9 @@ TETHER_LANES = {
     417165903: ("tether-ci", "tether-ci / upstream", "654e7ea6354aa789b9f01d9a487ff2d038f2f8bc"),
     417165902: ("mirror-test", "mirror-test / disposable", "fa5b5a0c1b73ef8367f78b2c614a6e58edcc79ef"),
 }
+PLATFORM = "newdarwindev/runspindle-platform"
+PLATFORM_CI_WORKFLOW = 417167694
+PLATFORM_CI_BLOB = "2527359d13479c2ac1577067abe33b3e299c2e46"
 LAB = "newdarwindev/runspindle-lab"
 DEMO = "newdarwindev/runspindle-demo-suite"
 NEXT = "newdarwindev/runspindle-next-experiment"
@@ -103,6 +106,12 @@ class Route:
             or self.additional_workflow_blobs
         ):
             raise RoutingError("unreviewed Tether lane")
+        if self.platform_ci and (
+            self.repository_id != 1456482803
+            or self.workflow_blob != PLATFORM_CI_BLOB
+            or self.additional_workflow_blobs
+        ):
+            raise RoutingError("unreviewed Platform CI workflow")
         object.__setattr__(self, "additional_workflow_blobs", tuple(self.additional_workflow_blobs))
 
     @property
@@ -118,12 +127,20 @@ class Route:
         return TETHER_LANES.get(self.workflow_id) if self.repository == TETHER else None
 
     @property
+    def platform_ci(self):
+        return self.repository == PLATFORM and self.workflow_id == PLATFORM_CI_WORKFLOW
+
+    @property
     def events(self):
+        if self.platform_ci:
+            return ("workflow_run",)
         return ("push", "workflow_dispatch") if self.host_lane or self.tether_lane else ("push",)
 
     def accepts_source(self, event, branch):
         if not isinstance(branch, str) or event not in self.events:
             return False
+        if self.platform_ci:
+            return branch == "main"
         if branch == "main":
             return True
         if self.host_lane:
@@ -138,6 +155,8 @@ class Route:
 
     @property
     def workflow_path(self):
+        if self.platform_ci:
+            return ".github/workflows/platform-ci.yml"
         if self.host_lane is not None:
             return f".github/workflows/{self.host_lane[0]}.yml"
         if self.console_lane is not None:

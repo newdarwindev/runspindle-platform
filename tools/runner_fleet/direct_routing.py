@@ -30,6 +30,8 @@ def queued_jobs(api, route, run_id, *, actor_ids, confirm_attempt=True):
     elif route.host_lane is not None:
         _, name, _ = route.host_lane
         expected_names = {name: name}
+    elif route.platform_ci:
+        expected_names = {"scaffold-structure": "scaffold-structure"}
     elif route.repository == "newdarwindev/runspindle-core":
         expected_names = JOB_NAMES | CORE_SHARD_NAMES
     elif route.repository in {LAB, NEXT}:

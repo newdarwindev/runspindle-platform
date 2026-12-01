@@ -10,7 +10,7 @@ from threading import Event
 from unittest.mock import Mock, patch
 
 from tools import strix_pilot
-from tools.runner_fleet.github_jobs import HOST_LANES
+from tools.runner_fleet.github_jobs import HOST_LANES, PLATFORM, PLATFORM_CI_BLOB, PLATFORM_CI_WORKFLOW
 from tools.runner_fleet import direct_routing, github_jobs
 from tools.runner_fleet.github_jobs import CONSOLE, CONSOLE_LANES, LAB, NEXT, Attempt, Route, RoutingError
 
@@ -195,6 +195,34 @@ class DirectRoutingTest(unittest.TestCase):
                     Route(github_jobs.TETHER, 1456480763, workflow_id, "b" * 40)
                 with patch.dict(self.job, {"name": "validation / quality"}), self.assertRaises(RoutingError):
                     direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+
+    def test_platform_followup_is_exact_main_workflow_run(self):
+        self.route = Route(PLATFORM, 1456482803, PLATFORM_CI_WORKFLOW, PLATFORM_CI_BLOB)
+        source = {"id": 1456482803, "full_name": PLATFORM, "private": False}
+        self.run.update(
+            workflow_id=PLATFORM_CI_WORKFLOW,
+            path=".github/workflows/platform-ci.yml",
+            event="workflow_run",
+            head_branch="main",
+            repository=source,
+            head_repository=source,
+        )
+        name = "scaffold-structure"
+        self.job.update(name=name, labels=[f"runspindle-strix-direct-300-1-{name}"])
+        _, jobs = direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+        self.assertEqual(jobs, [self.job])
+        for overrides in (
+            {"head_branch": "ci/not-main"},
+            {"event": "push"},
+            {"path": ".github/workflows/validation.yml"},
+        ):
+            with patch.dict(self.run, overrides):
+                with self.assertRaisesRegex(RoutingError, "approved route"):
+                    direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+        with self.assertRaisesRegex(RoutingError, "unreviewed Platform"):
+            Route(PLATFORM, 1456482803, PLATFORM_CI_WORKFLOW, "a" * 40)
+        with self.assertRaisesRegex(RoutingError, "actor"):
+            direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={43})
 
     def test_partial_rerun_accepts_inherited_completed_siblings_only(self):
         attempt = Attempt(self.route, 300, 2, self.attempt.sha, self.route.workflow_blob)
