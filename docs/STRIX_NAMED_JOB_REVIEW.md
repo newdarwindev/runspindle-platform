@@ -41,6 +41,17 @@ with a feature set and command arguments distinct from the named job's raw
 offline Cargo invocations. Verify Core's exact named commands and offline
 closure before enabling that entry.
 
+At Core main `49c01b12d58a27fe2673cc2fc2264a1e9e18de58`, the named job's
+`Cargo.lock` has SHA-256
+`216df163e47e5f8756267a2b62a162bcc3897f6a54aee0ddfc2eb971fcac70c6`.
+The sealed x64 recipe installs a pinned archive in the runner's Cargo home.
+Its manifest covers all 295 registry packages in that lockfile by checksum.
+The single Git dependency matches the image's Host source pin
+`a56e5d7c18611b07c1c28da425db7c14227b3e76`. The image preparation used a
+different Core lockfile. On the intended guest, verify that the exact named
+Cargo commands resolve the lock through that installed cache and run within
+the existing timeout. The manifest comparison establishes input coverage.
+
 Platform's named job invokes `python3 tools/validate.py`, which runs every
 declared hygiene check. This includes the installed maintained-mutations
 suite, whose default invocation requires Linux ARM64. Keep the current
