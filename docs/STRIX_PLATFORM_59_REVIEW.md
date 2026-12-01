@@ -47,6 +47,16 @@ representative of the installed suite.
   full hygiene dependencies. A receipt for the isolated mutation partition
   covers only that partition.
 
+The [x64 admission guard](STRIX_PLATFORM_ARM64_ADMISSION.patch) is for
+review against the verified Strix x64 dispatcher base. It excludes the
+Platform `mutation_2` job from x64 selection and rejects it before a
+guest reservation if reached through the worker. The exact GitHub job
+remains queued for a qualified Linux ARM64 lane. The existing required
+job, its image contract, and the aggregate inputs are preserved.
+The patch reconstructs `b6d6d644d7035636dc483e6bb1575dfdfefdec07` on
+`8fe5d0511639fcbcc910c810d30b33463b53fe79`. Scaffold and 60 routing
+tests passed with real GitHub requests blocked during the tests.
+
 For x64, [#60 Rust](https://github.com/newdarwindev/runspindle-platform/actions/runs/46618487926/job/142541699723)
 passed on the same exact head as its component job. Its receipt independently
 verified admission while a peer slot was occupied, guest stop, original

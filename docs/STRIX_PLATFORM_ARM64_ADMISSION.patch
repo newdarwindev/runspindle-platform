@@ -1,0 +1,58 @@
+diff --git a/tests/test_direct_routing.py b/tests/test_direct_routing.py
+index 3c53b425ead1b3cbd43de9ef1b63541a4e3a42d6..dc3088641f4fecc56087fea9dc5a8c6d38fd3ff1 100644
+--- a/tests/test_direct_routing.py
++++ b/tests/test_direct_routing.py
+@@ -457,6 +457,23 @@ class DirectRoutingTest(unittest.TestCase):
+                 confirm_attempt=False,
+             )
+ 
++    def test_strix_x64_preserves_platform_arm64_job_and_selects_compatible_work(self):
++        platform = Route("newdarwindev/runspindle-platform", 101, 201, "c" * 40)
++        arm64_job = {"id": 900, "name": "validation / mutation_2", "status": "queued"}
++        x64_job = {"id": 901, "name": "validation / component", "status": "queued"}
++        with (
++            patch.object(strix_pilot, "inventory", return_value=[{"id": 700}]),
++            patch.object(strix_pilot, "queue_listing_api", return_value={"workflow_runs": []}),
++            patch.object(strix_pilot, "queued_jobs") as jobs,
++            patch.object(strix_pilot, "api", side_effect=AssertionError("unexpected GitHub read")),
++        ):
++            jobs.return_value = self.attempt, [arm64_job, x64_job]
++            self.assertEqual(strix_pilot.next_queued_job([platform], 0), (0, 700, 901))
++            jobs.return_value = self.attempt, [arm64_job]
++            self.assertIsNone(strix_pilot.next_queued_job([platform], 0))
++            self.assertEqual(arm64_job["status"], "queued")
++            self.assertEqual(strix_pilot.next_queued_job([self.route], 0), (0, 700, 900))
++
+     def test_discovery_caches_workflow_identity_and_refreshes_run_state(self):
+         path = f"/repos/{self.route.repository}/contents/{self.route.workflow_path}"
+         pinned = f"{path}?ref={'a' * 40}"
+diff --git a/tools/strix_pilot.py b/tools/strix_pilot.py
+index 3b84f93ff555da4cc7328f3f24964b196ead93fa..8eb3a733a947381c74f4c0fda0d0b0dcbca143e2 100644
+--- a/tools/strix_pilot.py
++++ b/tools/strix_pilot.py
+@@ -77,6 +77,8 @@ CAPACITY_RECHECK_SECONDS = 15
+ RAM_RECHECK_SHORTFALL = 768 * 1024**2
+ CANARY = "newdarwindev/runspindle-strix-ci-canary"
+ HOST = "newdarwindev/runspindle-host"
++# The installed maintained-mutations workload is bound to Linux ARM64.
++ARM64_ONLY_JOBS = {("newdarwindev/runspindle-platform", "validation / mutation_2")}
+ REPOS = {CANARY: 1463722751, HOST: 1456479612}
+ HOST_WORKFLOW = 417698603
+ HOST_OTEL_LOCK_BLOB = "888f92eb0a3ed872d4f56ac50568339b7939c92e"
+@@ -1148,6 +1150,8 @@ def run(args):
+             if IMAGE.lstat().st_nlink != 1:
+                 raise RoutingError("guest backing image must have one link for original retention")
+             job, workflow_blob = lookup()
++            if (repo, job.get("name")) in ARM64_ONLY_JOBS:
++                raise RoutingError("Platform maintained mutations require a qualified Linux ARM64 lane")
+             light_job = expanded and batch and light_profile_job(route, job, workflow_blob)
+             eligible_slots = (2, 0, 1) if light_job else (0, 1)
+             used_slots = {peer["slot"] for peer in occupied}
+@@ -1653,6 +1657,7 @@ def next_queued_job(
+             eligible = [
+                 job["id"] for job in jobs
+                 if (index, run_id, job["id"]) not in exclude
++                and (route.repository, job.get("name")) not in ARM64_ONLY_JOBS
+                 and (not light_only or light_profile_job(route, job, attempt.workflow_blob))
+                 and (
+                     not compact_only
