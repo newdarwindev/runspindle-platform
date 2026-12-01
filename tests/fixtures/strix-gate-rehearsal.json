@@ -2,22 +2,116 @@
   "expected": {
     "revision": "fixture-revision-2",
     "runner_label": "fixture-strix",
-    "checks": ["quality", "component"]
+    "checks": [
+      "quality",
+      "component"
+    ],
+    "repository": "fixture-owner/fixture-platform",
+    "event": "push",
+    "run_id": "fixture-run-42",
+    "job_id": "fixture-job-7",
+    "attempt": 2,
+    "architecture": "linux-arm64",
+    "image": "fixture-arm64-image-1"
   },
   "good": {
     "revision": "fixture-revision-2",
     "job_status": "completed",
     "runner_id": "fixture-runner-1",
     "runner_label": "fixture-strix",
-    "checks": {"quality": "success", "component": "success"},
-    "cleanup": {"slot": true, "process": true, "registration": true}
+    "checks": {
+      "quality": "success",
+      "component": "success"
+    },
+    "cleanup": {
+      "slot": true,
+      "process": true,
+      "registration": true
+    },
+    "repository": "fixture-owner/fixture-platform",
+    "event": "push",
+    "run_id": "fixture-run-42",
+    "job_id": "fixture-job-7",
+    "attempt": 2,
+    "architecture": "linux-arm64",
+    "image": "fixture-arm64-image-1",
+    "job_conclusion": "success",
+    "receipt_present": true
   },
   "cases": {
     "passed": {},
-    "queued-unassigned": {"job_status": "queued", "runner_id": null},
-    "wrong-label": {"runner_label": "fixture-other"},
-    "stale-revision": {"revision": "fixture-revision-1"},
-    "incomplete-cleanup": {"cleanup": {"slot": true, "process": true, "registration": false}},
-    "missing-check": {"checks": {"quality": "success"}}
+    "queued-unassigned": {
+      "job_status": "queued",
+      "runner_id": null
+    },
+    "wrong-label": {
+      "runner_label": "fixture-other"
+    },
+    "stale-revision": {
+      "revision": "fixture-revision-1"
+    },
+    "incomplete-cleanup": {
+      "cleanup": {
+        "slot": true,
+        "process": true,
+        "registration": false
+      }
+    },
+    "missing-check": {
+      "checks": {
+        "quality": "success"
+      }
+    },
+    "wrong-job": {
+      "job_id": "fixture-job-8"
+    },
+    "wrong-attempt": {
+      "attempt": 1
+    },
+    "wrong-architecture": {
+      "architecture": "linux-x64"
+    },
+    "wrong-image": {
+      "image": "fixture-arm64-image-previous"
+    },
+    "unapproved-repository": {
+      "repository": "fixture-fork/fixture-platform"
+    },
+    "unapproved-event": {
+      "event": "pull_request_target"
+    },
+    "missing-receipt": {
+      "receipt_present": false
+    },
+    "quota-deferred": {
+      "runner_id": null,
+      "job_status": "queued",
+      "job_conclusion": null,
+      "deferral": "quota"
+    },
+    "capacity-deferred": {
+      "runner_id": null,
+      "job_status": "queued",
+      "job_conclusion": null,
+      "deferral": "capacity"
+    },
+    "invalid-deferral": {
+      "deferral": "capacity"
+    },
+    "cancelled-unassigned": {
+      "runner_id": null,
+      "job_conclusion": "cancelled"
+    },
+    "cancelled-cleaned": {
+      "job_conclusion": "cancelled"
+    },
+    "cancelled-cleanup-unverified": {
+      "job_conclusion": "cancelled",
+      "cleanup": {
+        "slot": true,
+        "process": true,
+        "registration": false
+      }
+    }
   }
 }
