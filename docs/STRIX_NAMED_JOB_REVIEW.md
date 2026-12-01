@@ -90,5 +90,13 @@ preserve the unpublished deployment history in the local checkout.
 Review these independently against the verified base. The approved workflow
 pins and workload closures are prerequisites to enabling the named routes.
 
+For review of all three dispatcher changes together, use the
+[combined patch](STRIX_DISPATCHER_COMBINED.patch) on the same base. It
+reconstructs `195e7a38751cbf035be68dc3b33d538849911617`. The capacity
+diagnostic and ARM64 guard touch the same job lookup in their independent
+patches. This version records the verified attempt before enforcing the
+x64 admission guard. Scaffold and 64 routing tests passed with real GitHub
+requests blocked during the tests.
+
 This review belongs with [the existing runner lifecycle investigation](https://github.com/newdarwindev/runspindle-platform/issues/15#issuecomment-7308234896).
 The Platform required-validation route is tracked separately in [#59](https://github.com/newdarwindev/runspindle-platform/pull/59).
