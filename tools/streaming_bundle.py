@@ -518,6 +518,7 @@ class StreamingTarget(DisposableTarget):
             digest is not None and digest in (state["active"], state["pending"]),
             "conflicting installation readback",
         )
+        assert digest is not None
         _, manifest = self._archive(digest, component_commits)
         verify_tree(self.root / "versions" / digest, manifest)
         return {
