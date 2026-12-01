@@ -26,6 +26,27 @@ ephemeral repository runner, host capacity and isolation evidence, and the
 teardown receipt. The existing memory, OS, source, image and mandatory-test
 checks apply. Merely changing a label cannot provide that evidence.
 
+The reviewed partition manifest currently names only `linux-x64`.
+The `mutation_2` contract is `linux/arm64`, unqualified, with no image.
+The aggregate stays bound to its existing Linux x64 image. Review the
+following bindings for a candidate Linux ARM64 guest before authorizing a
+representative of the installed suite.
+
+- The reviewed manifest must bind the partition to an ARM64 image and its
+  exact pins. The guest must report Linux on `aarch64`. The dispatcher
+  must select the approved guest for the exact trusted run, attempt and job.
+- The guest instance record must match the pinned image, source, controller,
+  recipe and tool closure. The image record and installed quality manifest
+  must match the Rust closure, runtime builder archive and quality closure.
+  These checks apply before the partition's Python command runs.
+- The partition must run `python3 tools/check_maintained_mutations.py` in its
+  default installed mode. Keep the exact source and mandatory-check receipt,
+  the GitHub result, and the guest and runner teardown receipt together.
+- The separate named full-hygiene job also needs the architecture-matched
+  prepared Temporal input under `/opt/runspindle-temporal` and the remaining
+  full hygiene dependencies. A receipt for the isolated mutation partition
+  covers only that partition.
+
 For x64, [#60 Rust](https://github.com/newdarwindev/runspindle-platform/actions/runs/46618487926/job/142541699723)
 passed on the same exact head as its component job. Its receipt independently
 verified admission while a peer slot was occupied, guest stop, original
