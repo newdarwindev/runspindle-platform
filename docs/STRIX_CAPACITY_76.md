@@ -2,15 +2,30 @@
 
 On December 1, 2026 at 07:53 UTC, a read-only review matched the Strix resource ledger to GitHub job receipts. The direct runner's service working directory was a clean checkout at local revision `1ff93389f737d4f6ba124758c83c4f7084a4773a`. Its helper budgets 25 GiB per ordinary guest, another 2 GiB per larger guest, and 21.75 GiB shared. The shared allowance covers 4 GiB for compression, 2 GiB for other writes and 15.75 GiB of remaining space. RAM, root filesystem reserve and pool metadata are separate admission checks.
 
-| Occupancy after admission | Current disk floor | Measured evidence | Proposal |
-| --- | ---: | --- | --- |
-| One ordinary 24 GiB guest | 46.75 GiB | 506 assigned-job receipts at this floor with zero prior occupants. An earlier 24 GiB Core guest peaked at 6.892 GiB allocated guest files. | Retain 46.75 GiB. One job's peak cannot bound all jobs. |
-| Two ordinary 24 GiB guests | 71.75 GiB | 55 assigned-job receipts with a peer at the older 72 GiB floor. The Nov 23 live sample overlapped two ordinary guests for about 60 seconds. | Retain 71.75 GiB. Simultaneous per-guest peak is unmeasured. |
-| One 26 GiB Core guest | 48.75 GiB | One size-explicit large guest. Peak allocated guest files were 6.095 GiB at the earlier 49 GiB admission floor. | Retain 48.75 GiB. |
-| One ordinary and one large guest | 73.75 GiB | An ordinary guest was admitted alongside the large guest at the earlier 74 GiB floor. | Retain 73.75 GiB. |
-| Two 26 GiB guests | 75.75 GiB | No pair in the size-explicit receipts. | Retain 75.75 GiB and keep the live pair unqualified. |
+Each row budgets free space on **both** the fleet filesystem and thin-pool
+data before admitting the guest. The smaller reading governs. The required
+headroom is the configured full-growth budget. The proposed floor is what
+this investigation supports retaining.
 
-Counts include only assigned jobs with explicit capacity receipts and the named floor. Admissions from different deployed revisions have different floors. Missing size evidence cannot establish that a job used the larger seed. QEMU full-allocation measurements (24.004 and 26.004 GiB), fleet/pool observations and retained guest files measure different things. The table uses the [Nov 23 rollout and measurement receipts](https://github.com/newdarwindev/runspindle-platform/issues/76#issuecomment-7093709823) for earlier observations.
+| Occupancy after admission | Current floor, GiB | Observed peak and confidence | Required headroom, GiB | Proposed floor, GiB | Spare at 74.01 GiB on both legs |
+| --- | ---: | --- | --- | ---: | ---: |
+| First ordinary (24 GiB) | 46.75 | Earlier Core job peaked at 6.892 GiB in allocated guest files. The December ledger contains 548 singleton receipts at this floor. Coverage is stronger for admission than for phase-specific peaks. | 25 guest + 21.75 shared | 46.75 | +27.26 |
+| Two ordinary (24 + 24 GiB) | 71.75 | The December pair below produced a 0.981 GiB **aggregate overlay** peak in a fully overlapped minute. Twenty-eight assigned admissions at this floor reported a peer. Separate full-run disk peaks are unknown. | 25 + 25 guest + 21.75 shared | 71.75 | +2.26 |
+| First larger Core seed (26 GiB) | 48.75 | One size-explicit earlier run peaked at 6.095 GiB in guest-owned files at the previous 49 GiB floor. | 27 guest + 21.75 shared | 48.75 | +25.26 |
+| Mixed (24 + 26 GiB) | 73.75 | A 24 GiB guest was admitted while the 26 GiB Core guest was active at the previous 74 GiB floor. The simultaneous maximum for the pair is unknown. | 25 + 27 guest + 21.75 shared | 73.75 | +0.26 |
+| Two larger Core seeds (26 + 26 GiB) | 75.75 | No live size-explicit pair. Boundary fixtures cover the numerical reserve. | 27 + 27 guest + 21.75 shared | 75.75 | −1.74 |
+| Third ordinary under expanded scheduling | 99.00 | The November rollout observed deferral at this guard. Three-guest phase peaks and reliable pickup at the boundary remain unqualified. | 3 × 25 guest + 24 shared for this route | 99.00 | −24.99 |
+
+QEMU's fully allocated disk estimates were 24.004 and 26.004 GiB. The
+per-guest allowances also cover format overhead, seed and serial output. A
+sparse overlay can occupy far less while the job runs. Stopped overlays are
+renamed on the same mount, and later compression can coexist with the
+retained original. Base images, caches and previously retained artifacts
+already consume space when admission reads the filesystem and pool. Charge
+their additional growth once. The largest earlier sampled 25-minute pool
+drop without guest overlays was 1.689 GiB. Its scope and duration limit the
+inference about background writes. Cold/warm classification and per-guest
+peaks for every phase remain unknown. [November rollout and sizing receipts](https://github.com/newdarwindev/runspindle-platform/issues/76#issuecomment-7093709823)
 
 ## Assigned cancellation and cleanup
 
@@ -20,9 +35,66 @@ The host recorded verified guest stop, original retention and runner registratio
 
 ## Boundaries and follow-up
 
-At 74.01 GiB on both disk legs, the ordinary singleton, ordinary pair, large singleton and mixed pair clear their numerical floors. The large pair defers. Actual admission also requires sufficient RAM, root reserve, safe pool metadata, an eligible job and a free slot. Equality passes the applicable disk floor and either leg below the floor defers. Unknown capacity defers. Increasing space on a different filesystem sharing the same constrained thin pool may leave the pool gate binding.
+At 74.01 GiB, the table shows the ordinary, single-larger and mixed budgets
+can fit. A second eligible larger **seed** cannot fit. The deployed picker
+can still select a 24 GiB guest when that profile and all other checks pass.
+The original observation gave the fleet reading; actual pickup also depends
+on pool data free, metadata strictly below 80%, at least 30 GiB root free,
+a matching route/slot and available RAM. The first guest requires at least
+13 GiB available RAM. Parallel admission checks the new guest's limit,
+unused peer entitlement and the 2 GiB host RAM reserve. Equality passes
+the disk floor; a one-byte shortfall on either leg defers that profile.
+The historical 59 deferrals cannot identify the cause of any particular
+unassigned job. [Original observation and investigation criteria](https://github.com/newdarwindev/runspindle-platform/issues/76)
 
-Retain the existing thresholds and rollback material. The remaining live evidence is two concurrent large guests, matched per-phase peak measurements, and reclaimed bytes where separately measured. The next independently authorized ordinary run can join its GitHub job ID and runner ID to the resource receipt, record fleet and pool free space at admission, runtime minimum and cleanup, and confirm that original retention, guest stop and deregistration succeeded. A rollback after any separately approved policy change should drain active jobs and restore the pinned manager and matching service settings from the prior rollout.
+**Decision for job pickup.** Retain the measured policy. The separate
+first-slot floor already allows ordinary pickup between 46.75 and 71.75
+GiB when the other checks pass. Retaining the current floors introduces no
+additional pickup improvement. At 74.01 GiB on both legs, a large-pair disk
+budget would need at least another 1.74 GiB available on each limiting leg.
+Capping reclaimable writes or moving verified working data to independent
+storage could increase that margin. Moving data to a different mount over
+the same constrained pool can leave the pool gate binding. Adding known
+physical capacity on the constrained device increases headroom without
+weakening admission. The earlier snapshot reported zero unallocated VG
+extents. Existing cache, original-retention and rollback material require
+their own preservation checks before any separately authorized storage
+change. [Storage options and prior measurements](https://github.com/newdarwindev/runspindle-platform/issues/76#issuecomment-7081185819)
+
+**Local fail-closed verification.** Four existing routing tests ran locally
+from a read-only archive of deployed Git revision
+`8fe5d0511639fcbcc910c810d30b33463b53fe79`. They exercised both storage
+legs at each occupancy, RAM/root/metadata/larger-peer guards, missing
+measurements and the expanded light slot. All passed. A separate fixture
+replay called the same admission helper for the six rows above. Each row
+checked equal legs at the floor, one byte below on each leg independently,
+one leg above while the other equaled the floor, and 74.01 GiB on both.
+All 30 comparisons matched the table. Both checks used mocked observations.
+The four existing cases can be replayed in an isolated checkout of that
+exact deployed revision.
+
+```sh
+PYTHONPATH=.:tests python3 -m unittest \
+  test_direct_routing.DirectRoutingTest.test_admission_checks_both_storage_legs_at_each_occupancy \
+  test_direct_routing.DirectRoutingTest.test_admission_preserves_root_ram_metadata_and_large_peer_reserves \
+  test_direct_routing.DirectRoutingTest.test_missing_capacity_measurements_defer_at_either_occupancy \
+  test_direct_routing.DirectRoutingTest.test_light_slot_uses_two_guest_reserve_until_admitting_a_third
+```
+
+**Reversible verification plan.** Retaining the current floors requires no
+deployment. For any separately approved change, preserve the exact active
+checkout, service overrides, routes, feature flags and rollback image or
+archive digests together. Drain new admissions and wait for verified guest
+stop, retention and deregistration; record the fleet mount identity, pool
+data/metadata, root free and RAM before switching the pinned override.
+After clean preflight, verify assignment of the next authorized job against
+its GitHub run/job and runner IDs, the selected profile, slot, actual peers
+and admission receipt. Sample pre-admission, startup, runtime, guest stop,
+retention/compression and verified cleanup, preserving missing attribution.
+Drain and restore the saved revision **and** matching configuration if the
+mount identity changes, capacity is unavailable, a reserve is crossed,
+assignment differs, or any cleanup step is unverified. Recheck storage and
+registration state before resuming admission. [Prior rollout and rollback evidence](https://github.com/newdarwindev/runspindle-platform/issues/76#issuecomment-7093709823)
 
 ## December 1 follow-up on concurrent ordinary guests
 
@@ -77,3 +149,9 @@ ledger still lacks two overlapping 26 GiB GitHub assignments, separate
 per-guest disk phase peaks and attributable reclaimed-byte measurements.
 
 [Capacity investigation #76](https://github.com/newdarwindev/runspindle-platform/issues/76)
+
+The issue's written investigation criteria permit a missing measurement to
+be reported with its confidence. The owner subsequently directed that the
+issue stay open with the measured floors. The ordinary overlap above adds
+evidence for that class. It supplies neither a two-large-guest observation
+nor an owner decision to lift the hold. [November owner direction](https://github.com/newdarwindev/runspindle-platform/issues/76#issuecomment-7081185819) · [December owner direction](https://github.com/newdarwindev/runspindle-platform/issues/76#issuecomment-7308317886)
