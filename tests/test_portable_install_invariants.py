@@ -172,6 +172,7 @@ class PortableInstallInvariants(unittest.TestCase):
             {
                 "journal_family_fence_disabled",
                 "stream_checksum_ignored",
+                "stream_publication_replaces_winner",
                 "stream_installed_modes_ignored",
                 "fabricated_persistence",
                 "full_acceptance_from_http_status_only",
