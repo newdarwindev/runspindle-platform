@@ -71,5 +71,24 @@ dependency. Its embedded registry selects FFmpeg revision 1011. Review the
 exact sandboxed Chrome binary and guest placement of the pinned video input
 before requesting manual qualification.
 
+## Dispatcher patches for review
+
+Both patches target the exact dispatcher base
+`8fe5d0511639fcbcc910c810d30b33463b53fe79`. Each was applied to a separate
+temporary index and reconstructed its tested candidate tree. The patches
+preserve the unpublished deployment history in the local checkout.
+
+- [Named main-push admission](STRIX_NAMED_ADMISSION.patch) reconstructs
+  `dee3e912d49a862f2142f334ed54dea2ff1f039f`. It adds the four exact
+  repository and workflow bindings and tests the exclusion of the Platform
+  full-hygiene job. Sixty-two routing tests and scaffold passed.
+- [Capacity deferral evidence](STRIX_CAPACITY_JOB_EVIDENCE.patch) reconstructs
+  `582453d8e0b9934881c5b1e16b32fd08143ccd9b`. It binds deferrals to the
+  repository, run and job, and records the attempt after exact lookup.
+  Sixty routing tests and scaffold passed.
+
+Review these independently against the verified base. The approved workflow
+pins and workload closures are prerequisites to enabling the named routes.
+
 This review belongs with [the existing runner lifecycle investigation](https://github.com/newdarwindev/runspindle-platform/issues/15#issuecomment-7308234896).
 The Platform required-validation route is tracked separately in [#59](https://github.com/newdarwindev/runspindle-platform/pull/59).

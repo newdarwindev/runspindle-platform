@@ -1,0 +1,169 @@
+diff --git a/tests/test_direct_routing.py b/tests/test_direct_routing.py
+index 3c53b425ead1b3cbd43de9ef1b63541a4e3a42d6..670a22f1f5f4be28280dfb00b22ba5ee8625f262 100644
+--- a/tests/test_direct_routing.py
++++ b/tests/test_direct_routing.py
+@@ -109,6 +109,66 @@ class DirectRoutingTest(unittest.TestCase):
+             with self.assertRaisesRegex(ValueError, "unique"):
+                 strix_pilot.load_routes(config)
+ 
++    def test_named_main_push_binds_core_contract_to_exact_job(self):
++        name = "component-contracts"
++        workflow_id = 417164245
++        digest = "5f2f6b29acff1bd1ece851e2fd3d72cfc9f0e974"
++        self.route = Route("newdarwindev/runspindle-core", 1456479093, workflow_id, digest)
++        repository = {"id": 1456479093, "full_name": self.route.repository, "private": False}
++        self.run.update(
++            workflow_id=workflow_id, path=".github/workflows/rust-ci.yml",
++            head_branch="main", repository=repository, head_repository=repository,
++        )
++        self.job.update(name=name, labels=["runspindle-strix-direct-300-1-component-contracts"])
++        attempt, jobs = direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
++        self.assertEqual((attempt.workflow_blob, jobs), (digest, [self.job]))
++        for event, branch in (("workflow_dispatch", "main"), ("push", "ci/pilot")):
++            with self.subTest(event=event, branch=branch):
++                self.run.update(event=event, head_branch=branch)
++                with self.assertRaisesRegex(RoutingError, "approved route"):
++                    direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
++        self.run.update(event="push", head_branch="main")
++        self.job["labels"] = ["self-hosted", "linux", "x64", "runspindle-isolated", "strix"]
++        with self.assertRaisesRegex(RoutingError, "identity or label"):
++            direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
++
++    def test_named_main_push_coexists_with_validation_and_rejects_unreviewed_pins(self):
++        repository = "newdarwindev/runspindle"
++        repository_id = 1456485871
++        workflow_id = 417170491
++        digest = "95b12752120eafbe02935205d36c5ee44087685c"
++        named = Route(repository, repository_id, workflow_id, digest)
++        validation = Route(repository, repository_id, 417698597, "a" * 40)
++        for unreviewed in (
++            ("newdarwindev/runspindle-browser", repository_id, workflow_id, digest),
++            (repository, 100, workflow_id, digest),
++            (repository, repository_id, workflow_id, "b" * 40),
++            (repository, repository_id, workflow_id, digest, ("b" * 40,)),
++        ):
++            with self.subTest(unreviewed=unreviewed):
++                with self.assertRaisesRegex(RoutingError, "unreviewed main-push lane"):
++                    Route(*unreviewed)
++        with TemporaryDirectory() as directory:
++            config = Path(directory) / "routes.json"
++            config.write_text(json.dumps([asdict(validation), asdict(named)]))
++            self.assertEqual(strix_pilot.load_routes(config), [validation, named])
++            config.write_text(json.dumps([asdict(validation), asdict(named), asdict(named)]))
++            with self.assertRaisesRegex(ValueError, "unique"):
++                strix_pilot.load_routes(config)
++
++    def test_platform_full_hygiene_has_no_x64_named_route(self):
++        self.route = Route(
++            "newdarwindev/runspindle-platform", 1456482803, 417167694,
++            "da977da2fc0159fc87d33ff0cdbd026c084ed09a",
++        )
++        repository = {"id": 1456482803, "full_name": self.route.repository, "private": False}
++        self.run.update(
++            workflow_id=417167694, path=".github/workflows/platform-ci.yml", head_branch="main",
++            repository=repository, head_repository=repository,
++        )
++        with self.assertRaisesRegex(RoutingError, "outside the approved route"):
++            direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
++
+     def test_host_focused_routes_require_exact_workflow_job_and_source(self):
+         for workflow_id, workflow, job in (
+             (417164779, "host-ci", "scaffold-structure"),
+diff --git a/tools/runner_fleet/direct_routing.py b/tools/runner_fleet/direct_routing.py
+index 464a0307c0d8005f68d33e85553cc5343f515147..41f2942f4b5ada4dff7956039cc0a36e4a032186 100644
+--- a/tools/runner_fleet/direct_routing.py
++++ b/tools/runner_fleet/direct_routing.py
+@@ -30,6 +30,9 @@ def queued_jobs(api, route, run_id, *, actor_ids, confirm_attempt=True):
+     elif route.host_lane is not None:
+         _, name, _ = route.host_lane
+         expected_names = {name: name}
++    elif route.main_push_lane is not None:
++        _, _, _, name, _ = route.main_push_lane
++        expected_names = {name: name}
+     elif route.repository == "newdarwindev/runspindle-core":
+         expected_names = JOB_NAMES | CORE_SHARD_NAMES
+     elif route.repository in {LAB, NEXT}:
+diff --git a/tools/runner_fleet/github_jobs.py b/tools/runner_fleet/github_jobs.py
+index 3d0f394dc981106570addf00d0397810fc213537..98e02bc1bf9fe2c754172943a49c6217295c24fc 100644
+--- a/tools/runner_fleet/github_jobs.py
++++ b/tools/runner_fleet/github_jobs.py
+@@ -23,6 +23,24 @@ TETHER_LANES = {
+     417165903: ("tether-ci", "tether-ci / upstream", "654e7ea6354aa789b9f01d9a487ff2d038f2f8bc"),
+     417165902: ("mirror-test", "mirror-test / disposable", "fa5b5a0c1b73ef8367f78b2c614a6e58edcc79ef"),
+ }
++MAIN_PUSH_LANES = {
++    417170491: (
++        "newdarwindev/runspindle", 1456485871, "contracts", "scaffold-structure",
++        "95b12752120eafbe02935205d36c5ee44087685c",
++    ),
++    417164245: (
++        "newdarwindev/runspindle-core", 1456479093, "rust-ci", "component-contracts",
++        "5f2f6b29acff1bd1ece851e2fd3d72cfc9f0e974",
++    ),
++    417165283: (
++        "newdarwindev/runspindle-browser", 1456480210, "browser-ci", "scaffold-structure",
++        "ccaf690fd90f94ece4edfe06abce530cfac5fb55",
++    ),
++    417166395: (
++        "newdarwindev/runspindle-refinery", 1456481329, "refinery-ci", "scaffold-structure",
++        "42f38eb89b6563ea3186a6389821d8766b415acc",
++    ),
++}
+ LAB = "newdarwindev/runspindle-lab"
+ DEMO = "newdarwindev/runspindle-demo-suite"
+ NEXT = "newdarwindev/runspindle-next-experiment"
+@@ -103,6 +121,12 @@ class Route:
+             or self.additional_workflow_blobs
+         ):
+             raise RoutingError("unreviewed Tether lane")
++        if self.main_push_lane is not None:
++            repository, repository_id, _, _, workflow_blob = self.main_push_lane
++            if (self.repository, self.repository_id, self.workflow_blob) != (
++                repository, repository_id, workflow_blob,
++            ) or self.additional_workflow_blobs:
++                raise RoutingError("unreviewed main-push lane")
+         object.__setattr__(self, "additional_workflow_blobs", tuple(self.additional_workflow_blobs))
+ 
+     @property
+@@ -117,6 +141,10 @@ class Route:
+     def tether_lane(self):
+         return TETHER_LANES.get(self.workflow_id) if self.repository == TETHER else None
+ 
++    @property
++    def main_push_lane(self):
++        return MAIN_PUSH_LANES.get(self.workflow_id)
++
+     @property
+     def events(self):
+         return ("push", "workflow_dispatch") if self.host_lane or self.tether_lane else ("push",)
+@@ -126,6 +154,8 @@ class Route:
+             return False
+         if branch == "main":
+             return True
++        if self.main_push_lane:
++            return False
+         if self.host_lane:
+             return (
+                 event == "workflow_dispatch"
+@@ -144,6 +174,8 @@ class Route:
+             return f".github/workflows/{self.console_lane[0]}.yml"
+         if self.tether_lane is not None:
+             return f".github/workflows/{self.tether_lane[0]}.yml"
++        if self.main_push_lane is not None:
++            return f".github/workflows/{self.main_push_lane[2]}.yml"
+         if self.repository == DEMO:
+             return ".github/workflows/fixtures.yml"
+         return ".github/workflows/local-ci.yml" if self.repository == LAB else SOURCE_PATH
+diff --git a/tools/strix_pilot.py b/tools/strix_pilot.py
+index 3b84f93ff555da4cc7328f3f24964b196ead93fa..cd26f04f397f43ed2a03d736009ea6dda6cfb8b9 100644
+--- a/tools/strix_pilot.py
++++ b/tools/strix_pilot.py
+@@ -1728,7 +1728,7 @@ def load_routes(routes_path):
+     workflows = {(route.repository_id, route.workflow_path) for route in routes}
+     primary = [
+         route.repository_id for route in routes
+-        if route.console_lane is None and route.host_lane is None and route.tether_lane is None
++        if not (route.console_lane or route.host_lane or route.tether_lane or route.main_push_lane)
+     ]
+     if not routes or len(workflows) != len(routes) or len(set(primary)) != len(primary):
+         raise ValueError("expected unique approved repository workflow routes")

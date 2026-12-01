@@ -1,0 +1,72 @@
+diff --git a/tests/test_direct_routing.py b/tests/test_direct_routing.py
+index 3c53b425ead1b3cbd43de9ef1b63541a4e3a42d6..0af7cfefefd39aae098dccedf34d8248640766d8 100644
+--- a/tests/test_direct_routing.py
++++ b/tests/test_direct_routing.py
+@@ -1,6 +1,9 @@
++from argparse import Namespace
++from contextlib import redirect_stdout
+ from dataclasses import asdict
+ import hashlib
+ import fcntl
++from io import StringIO
+ import json
+ import time
+ import unittest
+@@ -58,6 +61,33 @@ class DirectRoutingTest(unittest.TestCase):
+             core["remaining"] = 321
+             self.assertEqual(self.quota_delay(0, reserve=320), 0)
+ 
++    def test_capacity_deferral_records_worker_identity_and_only_verified_attempt(self):
++        for attempt in (None, 2):
++            with self.subTest(attempt=attempt):
++                args = Namespace(route=self.route, run_id=300, job_id=401)
++                output = StringIO()
++
++                def defer(worker_args):
++                    if attempt is not None:
++                        worker_args.run_attempt = attempt
++                    raise strix_pilot.CapacityUnavailable("test capacity")
++
++                with (
++                    patch.object(strix_pilot.signal, "signal"),
++                    patch.object(strix_pilot, "run", side_effect=defer),
++                    redirect_stdout(output),
++                    self.assertRaises(SystemExit) as stopped,
++                ):
++                    strix_pilot.run_worker(args)
++                self.assertEqual(stopped.exception.code, strix_pilot.CAPACITY_DEFERRED)
++                event = json.loads(output.getvalue())
++                self.assertEqual(event["decision"], "deferred")
++                self.assertEqual(event["reason"], "capacity_unavailable")
++                self.assertEqual(event["repository"], self.route.repository)
++                self.assertEqual(event["run_id"], 300)
++                self.assertEqual(event["job_id"], 401)
++                self.assertEqual(event["run_attempt"], attempt)
++
+     def test_only_approved_push_actor_and_exact_single_label(self):
+         observed = direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+         self.assertEqual(observed, (self.attempt, [self.job]))
+diff --git a/tools/strix_pilot.py b/tools/strix_pilot.py
+index 3b84f93ff555da4cc7328f3f24964b196ead93fa..1bc03425d62c93d65846fa227c521e3a49a811f1 100644
+--- a/tools/strix_pilot.py
++++ b/tools/strix_pilot.py
+@@ -1148,6 +1148,8 @@ def run(args):
+             if IMAGE.lstat().st_nlink != 1:
+                 raise RoutingError("guest backing image must have one link for original retention")
+             job, workflow_blob = lookup()
++            if batch:
++                args.run_attempt = job.get("run_attempt")
+             light_job = expanded and batch and light_profile_job(route, job, workflow_blob)
+             eligible_slots = (2, 0, 1) if light_job else (0, 1)
+             used_slots = {peer["slot"] for peer in occupied}
+@@ -1776,6 +1778,10 @@ def run_worker(args):
+             "schema_version": 1,
+             "decision": "deferred",
+             "reason": reason,
++            "repository": args.route.repository,
++            "run_id": args.run_id,
++            "job_id": args.job_id,
++            "run_attempt": getattr(args, "run_attempt", None),
+             "observed_at_unix": time.time(),
+             "detail": str(error)[:400],
+         }), flush=True)
