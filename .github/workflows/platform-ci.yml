@@ -1,19 +1,18 @@
-# Run scaffold and the complete implemented validation inventory.
+# Planned contents: Manifest, dependency digest, license and install validation; not implemented.
+# Current scope: scaffold structure only, not the planned product checks.
 name: platform-ci
 on:
-  workflow_run:
-    workflows: [validation]
+  push:
     branches: [main]
-    types: [completed]
+  workflow_dispatch:
 permissions:
   contents: read
-  actions: read
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
-  cancel-in-progress: false
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   scaffold-structure:
-    runs-on: ["${{ format('runspindle-strix-direct-{0}-{1}-scaffold-structure', github.run_id, github.run_attempt) }}"]
+    runs-on: [self-hosted, linux, x64, runspindle-isolated, strix]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -21,7 +20,5 @@ jobs:
           persist-credentials: false
       - name: Validate scaffold only
         run: python3 tools/check_scaffold.py
-      - name: Verify exact-head mandatory validation
-        env:
-          PLATFORM_ACTIONS_TOKEN: ${{ github.token }}
-        run: python3 tools/check_platform_validation_run.py
+      - name: Test implemented platform contracts
+        run: python3 tools/validate.py
