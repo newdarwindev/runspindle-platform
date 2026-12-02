@@ -249,6 +249,7 @@ class InstalledStreamingTests(unittest.TestCase):
         pointer.write_bytes(original)
         invoke("t.recover(VERSION,component_commits=PINS);t.close()")
         self.assertEqual(target.verify_installed(PINS)["manifest_sha256"], pending)
+
     def test_cross_release_rollback_recovers_from_corrupt_install_in_fresh_processes(
         self,
     ) -> None:
@@ -338,8 +339,10 @@ class InstalledStreamingTests(unittest.TestCase):
         path.unlink()
 
     def test_metadata_and_stream_journals_cannot_cross_payload_kinds(self):
-        from tools.development_bundle import DisposableTarget, VERSION as OLD_VERSION
-        from test_development_bundle import bundle as metadata_bundle, PINS as OLD_PINS
+        from tests.test_development_bundle import PINS as OLD_PINS
+        from tests.test_development_bundle import bundle as metadata_bundle
+        from tools.development_bundle import VERSION as OLD_VERSION
+        from tools.development_bundle import DisposableTarget
 
         # Both objects can be opened on an empty journal. A later competing
         # installation must still fence the other payload family before intent.

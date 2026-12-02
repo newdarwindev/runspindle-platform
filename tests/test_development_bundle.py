@@ -20,7 +20,7 @@ from tools.development_bundle import (
 PINS = {name: sha(name.encode())[:40] for name in COMPONENTS}
 
 
-def bundle(content=b"first"):
+def bundle(content: bytes = b"first") -> bytes:
     files = {
         "component/example.txt": content,
         "notices/rights.txt": b"Synthetic fixture; original rights retained",

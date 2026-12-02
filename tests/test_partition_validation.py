@@ -133,7 +133,9 @@ class AggregateTests(unittest.TestCase):
     def test_complete_receipts(self) -> None:
         self.assertEqual(self.check()["status"], "passed")
 
-    def test_optional_arm64_receipt_cannot_replace_or_expand_mandatory_coverage(self) -> None:
+    def test_optional_arm64_receipt_cannot_replace_or_expand_mandatory_coverage(
+        self,
+    ) -> None:
         receipts = copy.deepcopy(self.receipts)
         receipts["mutation_2"]["platform"] = "linux/arm64"
         with self.assertRaisesRegex(ValueError, "mismatched"):
