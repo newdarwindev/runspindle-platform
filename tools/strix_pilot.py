@@ -381,63 +381,64 @@ def network_read(*args):
     return subprocess.run(("sudo", "-n", *args), capture_output=True, text=True, check=True, timeout=8)
 
 
-def retain_stopped(state, resource, slot_path, backend, inspect_disk, *, verified_base=None):
-    """Preserve the original overlay, serial log, and seed on their own mount."""
+def dispose_stopped_payload(state, resource, slot_path, backend):
+    """Remove the owned stopped disk and seed, leaving only serial evidence."""
     archive = backend.ROOT / "retained" / resource["id"] / "slot-originals"
     archive.mkdir(mode=0o700, exist_ok=True)
-    archive_info = archive.lstat()
+    info = archive.lstat()
     if (
-        not stat.S_ISDIR(archive_info.st_mode) or archive_info.st_uid != os.getuid()
-        or stat.S_IMODE(archive_info.st_mode) != 0o700 or any(archive.iterdir())
+        not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+        or stat.S_IMODE(info.st_mode) != 0o700
+        or archive.resolve() != archive
     ):
-        raise RuntimeError("unexpected original retention directory state")
-    entries = []
-    binding = None
-    for name in ("disk.qcow2", "serial.log", "seed.iso"):
-        source = slot_path / name
-        if not source.exists() and not source.is_symlink():
-            continue
-        info = source.lstat()
+        raise RuntimeError("unsafe stopped guest log directory")
+
+    def file_identity(path):
+        item = path.lstat()
         if (
-            not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
-            or info.st_nlink != 1 or info.st_dev != archive.stat().st_dev
+            not stat.S_ISREG(item.st_mode) or item.st_uid != os.getuid()
+            or item.st_nlink != 1 or item.st_dev != info.st_dev
         ):
             raise RuntimeError("unsafe stopped guest file")
-        if name == "disk.qcow2":
-            options = {"verified_base": verified_base} if verified_base is not None else {}
-            if resource.get("details", {}).get("image_sha256") == DEMO_LAYER_SHA:
-                binding = inspect_disk(source, DEMO_LAYER, DEMO_LAYER_SHA, backend.execute,
-                                       ancestor=(IMAGE, IMAGE_SHA), **options)
-            else:
-                if resource.get("details", {}).get("guest_disk_gib") == CORE_SEED_DISK_GIB:
-                    options["overlay_limit"] = CORE_SEED_DISK_GIB * GIB
-                binding = inspect_disk(source, IMAGE, IMAGE_SHA, backend.execute, **options)
-            checksum = binding["overlay_sha256"]
-        else:
-            checksum = backend.digest(source)
-        entries.append({
-            "source": str(source), "destination": str(archive / name),
-            "inode": info.st_ino, "size": info.st_size, "sha256": checksum,
-        })
-    if {item.name for item in slot_path.iterdir()} != {Path(row["source"]).name for row in entries}:
+        return [item.st_dev, item.st_ino, item.st_size]
+
+    files = {item.name for item in slot_path.iterdir()}
+    allowed = {"disk.qcow2", "seed.iso", "serial.log"}
+    if not files <= allowed:
         raise RuntimeError("unknown input remains in the stopped slot")
-    state.update(resource, "cleaning", original_retention={"files": entries, "backing": binding})
-    for entry in entries:
-        source = Path(entry["source"])
-        target = Path(entry["destination"])
-        info = source.lstat()
-        if (info.st_ino, info.st_size) != (entry["inode"], entry["size"]) or target.exists():
-            raise RuntimeError("stopped file changed after retention intent")
-        source.rename(target)
-        actual = target.lstat()
-        if (
-            (actual.st_ino, actual.st_size) != (entry["inode"], entry["size"])
-            or backend.digest(target) != entry["sha256"]
-        ):
-            raise RuntimeError("original file changed during retention")
-        backend.sync_directory(slot_path)
+    intent = resource.get("details", {}).get("guest_payload_disposal")
+    if intent is None:
+        if any(archive.iterdir()):
+            raise RuntimeError("unexpected stopped guest log directory contents")
+        intent = {"files": {name: file_identity(slot_path / name) for name in sorted(files)}}
+        if "serial.log" in files:
+            intent["serial_sha256"] = backend.digest(slot_path / "serial.log")
+        state.update(resource, "cleaning", guest_payload_disposal=intent)
+    expected = intent["files"]
+    if not files <= expected.keys() or not expected.keys() <= allowed:
+        raise RuntimeError("stopped guest files changed after disposal intent")
+    archived_names = {item.name for item in archive.iterdir()}
+    if archived_names - ({"serial.log"} if "serial.log" in expected else set()):
+        raise RuntimeError("unexpected stopped guest log directory contents")
+
+    if "serial.log" in expected:
+        source, target = slot_path / "serial.log", archive / "serial.log"
+        if "serial.log" in files:
+            if archived_names or file_identity(source) != expected["serial.log"]:
+                raise RuntimeError("serial log changed after disposal intent")
+            source.rename(target)
+        if file_identity(target) != expected["serial.log"] or backend.digest(target) != intent["serial_sha256"]:
+            raise RuntimeError("retained serial log differs from disposal intent")
         backend.sync_directory(archive)
-    state.update(resource, "cleaning", original_retention_complete=True)
+    for name in files - {"serial.log"}:
+        source = slot_path / name
+        if file_identity(source) != expected[name]:
+            raise RuntimeError("guest payload changed after disposal intent")
+        source.unlink()
+    if any(slot_path.iterdir()):
+        raise RuntimeError("guest files remain after disposal")
+    backend.sync_directory(slot_path)
+    state.update(resource, "cleaning", guest_payload_disposal_complete=True)
 
 
 def remove_owned_runner(repo, name, label, runner_id):
@@ -493,19 +494,21 @@ def verified_stopped_resource(state, backend, helper, resource):
     identity, slot = resource["id"], resource["slot"]
     repo = f"newdarwindev/{resource['repository']}"
     guest = helper("observe", slot)
+    disposition_started = details.get("guest_payload_disposal") is not None
+    previously_retained = details.get("original_retention_complete") is True
     if (
-        resource["phase"] != "uncertain"
+        resource["phase"] not in ({"uncertain", "cleaning"} if disposition_started else {"uncertain"})
         or details.get("isolated_direct_pilot") is not True
         or details.get("image_sha256") not in (
             (IMAGE_SHA, DEMO_LAYER_SHA) if repo == DEMO else (IMAGE_SHA,)
         )
-        or details.get("original_retention_complete") is not True
+        or not (disposition_started or previously_retained)
         or resource["runner_name"] != f"runspindle-fleet-{identity}"
         or repo not in DIRECT_REPOSITORIES | {CANARY}
         or guest.get("resource_id") != identity or guest.get("ActiveState") != "inactive"
         or int(guest.get("MainPID", 0))
         or Path(f"/sys/fs/cgroup/system.slice/runspindle-vm-{slot}.service").exists()
-        or any((backend.ROOT / "slots" / str(slot)).iterdir())
+        or (not disposition_started and any((backend.ROOT / "slots" / str(slot)).iterdir()))
     ):
         raise RuntimeError("fleet slot is occupied or unresolved")
     event, = state.db.execute(
@@ -525,10 +528,18 @@ def reconcile_stopped_resource(state, backend, helper, resource):
     repo, reserved, label = verified_stopped_resource(state, backend, helper, resource)
     identity = resource["id"]
     details = resource["details"]
-    remove_owned_runner(repo, resource["runner_name"], label, details.get("runner_id"))
+    disposition_started = details.get("guest_payload_disposal") is not None
+    if disposition_started:
+        dispose_stopped_payload(state, resource, backend.ROOT / "slots" / str(resource["slot"]), backend)
+    try:
+        remove_owned_runner(repo, resource["runner_name"], label, details.get("runner_id"))
+    except RunnerCleanupPending:
+        state.update(resource, "uncertain")
+        raise
     state.update(resource, "destroyed", direct_recovery={
         "runner_id": details.get("runner_id"), "job_id": reserved["id"],
-        "runner_absent": True, "vm_cgroup_absent": True, "originals_retained": True,
+        "runner_absent": True, "vm_cgroup_absent": True,
+        "originals_retained": not disposition_started, "guest_payload_disposed": disposition_started,
     })
     print(f"Recovered cleanup for direct runner resource {identity}", flush=True)
 
@@ -1054,7 +1065,6 @@ def run(args):
         sys.path.insert(0, support_path)
     from runner_fleet import backend, host_helper
     from runner_fleet.registered_probe import storage_identity
-    from runner_fleet.original_retention import inspect_linked_disk
     from runner_fleet.single_probe import (
         IsolatedMetadata, STATE_DIRECTORY, manager_stopped,
         validate_state_directory, verify_guest_lifetime, verify_host_lifetime_policy,
@@ -1425,7 +1435,7 @@ def run(args):
                 errors = []
                 cleanup_steps = {
                     "guest_stop": "pending",
-                    "original_retention": "not_attempted",
+                    "guest_payload_disposal": "not_attempted",
                     "runner_registration_removal": "not_attempted",
                 }
                 try:
@@ -1451,16 +1461,13 @@ def run(args):
                 if not errors:
                     try:
                         if current.get("resource_id") == identity:
-                            retain_stopped(
-                                state, resource, machine.slot(resource), backend, inspect_linked_disk,
-                                verified_base=getattr(args, "verified_image", None) if compact_enabled else None,
-                            )
+                            dispose_stopped_payload(state, resource, machine.slot(resource), backend)
                         elif any(machine.slot(resource).iterdir()):
                             raise RuntimeError("unowned files remain in slot")
-                        cleanup_steps["original_retention"] = "verified"
+                        cleanup_steps["guest_payload_disposal"] = "verified"
                     except Exception as error:
-                        cleanup_steps["original_retention"] = "uncertain"
-                        errors.append(f"retention: {type(error).__name__}")
+                        cleanup_steps["guest_payload_disposal"] = "uncertain"
+                        errors.append(f"payload disposal: {type(error).__name__}")
                     try:
                         remove_owned_runner(repo, name, job["labels"][0], runner_id)
                         cleanup_steps["runner_registration_removal"] = "verified"
@@ -1472,12 +1479,12 @@ def run(args):
                 report["cleanup"] = "verified" if not errors else "uncertain"
                 report["cleanup_errors"] = errors
                 report["cleanup_outcome"] = {
-                    "schema_version": 1,
+                    "schema_version": 2,
                     "status": report["cleanup"],
                     "observed_at_unix": time.time(),
                     "steps": cleanup_steps,
                     "logs_and_evidence": (
-                        "preserved" if cleanup_steps["original_retention"] == "verified"
+                        "preserved" if cleanup_steps["guest_payload_disposal"] == "verified"
                         else "unverified"
                     ),
                     "bytes_reclaimed": None,

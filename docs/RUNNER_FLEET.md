@@ -118,6 +118,10 @@ outside guests under the private state directory. Cleanup must confirm stopped
 VMs, absent disks/seeds and absent runner registrations before releasing a slot.
 A lost reply preserves uncertain ownership. On restart, interrupted boot or
 cleanup is reconciled before replacements; live running guests can continue.
+Direct Strix jobs discard their ephemeral disk overlays and boot seeds after
+confirmed guest stop. Their serial diagnostics and job and cleanup receipts are
+kept, and the slot is released only after its files and runner registration
+are gone. Routine direct jobs do not create a retained guest disk archive.
 Untracked fleet services are stopped and their disks archived before allocation.
 
 ```sh

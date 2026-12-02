@@ -1116,35 +1116,44 @@ class DirectRoutingTest(unittest.TestCase):
                 )
             self.assertEqual(statuses, {0, strix_pilot.CAPACITY_DEFERRED})
 
-    def test_retention_reuses_verified_overlay_digest_and_checks_published_bytes(self):
+    def test_stopped_payload_is_discarded_and_serial_log_survives_retry(self):
         with TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()
             slot = root / "slot"
             slot.mkdir()
-            disk = slot / "disk.qcow2"
-            disk.write_bytes(b"overlay")
-            serial = slot / "serial.log"
-            serial.write_bytes(b"entire serial log")
+            (slot / "disk.qcow2").write_bytes(b"overlay")
+            (slot / "seed.iso").write_bytes(b"seed")
+            (slot / "serial.log").write_bytes(b"entire serial log")
             state = Mock()
             backend = Mock(ROOT=root)
             backend.digest.side_effect = lambda file: hashlib.sha256(file.read_bytes()).hexdigest()
-            expected = hashlib.sha256(b"overlay").hexdigest()
-            inspect = Mock(return_value={"overlay_sha256": expected})
             resource = {"id": "example"}
             (root / "retained/example").mkdir(parents=True)
-            strix_pilot.retain_stopped(state, resource, slot, backend, inspect)
+            strix_pilot.dispose_stopped_payload(state, resource, slot, backend)
 
             archive = root / "retained/example/slot-originals"
-            self.assertEqual((archive / disk.name).read_bytes(), b"overlay")
-            self.assertEqual((archive / serial.name).read_bytes(), b"entire serial log")
-            inspect.assert_called_once_with(
-                disk, strix_pilot.IMAGE, strix_pilot.IMAGE_SHA, backend.execute,
-            )
-            self.assertNotIn(disk, [call.args[0] for call in backend.digest.call_args_list])
-            backend.digest.assert_any_call(archive / disk.name)
-            manifest = state.update.call_args_list[0].kwargs["original_retention"]
-            self.assertEqual(manifest["files"][0]["sha256"], expected)
-            self.assertEqual(manifest["backing"]["overlay_sha256"], expected)
+            self.assertEqual(list(slot.iterdir()), [])
+            self.assertEqual([entry.name for entry in archive.iterdir()], ["serial.log"])
+            self.assertEqual((archive / "serial.log").read_bytes(), b"entire serial log")
+            intent = state.update.call_args_list[0].kwargs["guest_payload_disposal"]
+            resource["details"] = {"guest_payload_disposal": intent}
+            strix_pilot.dispose_stopped_payload(state, resource, slot, backend)
+            self.assertEqual(state.update.call_args.kwargs, {"guest_payload_disposal_complete": True})
+
+    def test_stopped_payload_rejects_an_unowned_file_without_unlinking_it(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            slot = root / "slot"
+            slot.mkdir()
+            outside = root / "original"
+            outside.write_bytes(b"preserve")
+            disk = slot / "disk.qcow2"
+            disk.symlink_to(outside)
+            (root / "retained/example").mkdir(parents=True)
+            with self.assertRaisesRegex(RuntimeError, "unsafe stopped guest file"):
+                strix_pilot.dispose_stopped_payload(Mock(), {"id": "example"}, slot, Mock(ROOT=root))
+            self.assertTrue(disk.is_symlink())
+            self.assertEqual(outside.read_bytes(), b"preserve")
 
     def test_parallel_watcher_refills_a_slot_while_the_first_job_runs(self):
         with TemporaryDirectory() as directory:
