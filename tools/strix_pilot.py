@@ -66,6 +66,7 @@ SINGLE_MEMORY_RESERVE = 13 * GIB
 THREE_SLOT_DISK_RESERVE = (3 * (24 + 1) + 24) * GIB
 LIGHT_MEMORY_LIMIT = 2560 * 1024**2
 GUEST_MEMORY_LIMIT = 6656 * 1024**2
+STANDARD_GUEST_MEMORY_LIMIT = 7 * 1024**3
 COMPACT_MEMORY_LIMIT = 4608 * 1024**2
 COMPACT_PROFILE_FLAG = Path("/etc/runspindle-fleet/enable-compact-profile")
 PARALLEL_HOST_MEMORY_RESERVE = 2 * GIB
@@ -810,7 +811,9 @@ def light_profile_job(route, job, workflow_blob):
 
 
 def slot_memory_limit(slot):
-    return LIGHT_MEMORY_LIMIT if slot == 2 else GUEST_MEMORY_LIMIT
+    if slot == 2:
+        return LIGHT_MEMORY_LIMIT
+    return GUEST_MEMORY_LIMIT if light_slot_enabled() else STANDARD_GUEST_MEMORY_LIMIT
 
 
 def compact_profile_job(repository, job, workflow_blob):

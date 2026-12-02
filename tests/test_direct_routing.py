@@ -717,6 +717,20 @@ class DirectRoutingTest(unittest.TestCase):
         self.assertFalse(eligible(strix_pilot.CONSOLE, job | {"head_sha": "a" * 40}, blob))
         self.assertFalse(eligible(strix_pilot.CONSOLE, job, "a" * 40))
 
+    def test_effective_memory_limit_follows_the_reviewed_host_profile(self):
+        with patch.object(strix_pilot, "light_slot_enabled", return_value=False):
+            for slot in (0, 1):
+                self.assertEqual(strix_pilot.slot_memory_limit(slot), 7 * 1024**3)
+                with patch.object(Path, "read_text", return_value=str(7 * 1024**3)):
+                    strix_pilot.parallel_memory_group(slot)
+                with patch.object(Path, "read_text", return_value=str(6656 * 1024**2)):
+                    with self.assertRaises(strix_pilot.CapacityUnavailable):
+                        strix_pilot.parallel_memory_group(slot)
+        with patch.object(strix_pilot, "light_slot_enabled", return_value=True):
+            self.assertEqual(strix_pilot.slot_memory_limit(0), 6656 * 1024**2)
+            self.assertEqual(strix_pilot.slot_memory_limit(1), 6656 * 1024**2)
+            self.assertEqual(strix_pilot.slot_memory_limit(2), 2560 * 1024**2)
+
     def test_compact_profile_requires_the_effective_cgroup_limit(self):
         compact = strix_pilot.COMPACT_MEMORY_LIMIT
         with patch.object(Path, "read_text", return_value=str(compact)):
