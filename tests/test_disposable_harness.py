@@ -614,13 +614,33 @@ class RunnerPolicyTests(unittest.TestCase):
         allowed = {tuple(lane["labels"]) for lane in config()["lanes"].values()}
         workflows = list((ROOT / ".github/workflows").glob("*.yml"))
         self.assertTrue(workflows)
+        direct_jobs = {
+            "platform-ci.yml": ("scaffold-structure",),
+            "validation.yml": (
+                "quality",
+                "component",
+                "rust",
+                "mutation_1",
+                "mutation_2",
+                "mutation_3",
+                "mutation_4",
+                "strix-linux-x64",
+            ),
+        }
         for path in workflows:
             source = path.read_text()
             lanes = re.findall(r"^\s*runs-on:\s*\[([^\]]+)\]$", source, re.M)
             self.assertTrue(lanes, path)
             self.assertEqual(len(lanes), len(re.findall(r"^\s*runs-on:", source, re.M)))
-            for labels in lanes:
-                self.assertIn(tuple(s.strip() for s in labels.split(",")), allowed)
+            if path.name in direct_jobs:
+                prefix = '"' + "${{ format('runspindle-strix-direct-{0}-{1}-"
+                suffix = "', github.run_id, github.run_attempt) }}" + '"'
+                self.assertEqual(
+                    lanes, [prefix + job + suffix for job in direct_jobs[path.name]]
+                )
+            else:
+                for labels in lanes:
+                    self.assertIn(tuple(s.strip() for s in labels.split(",")), allowed)
             self.assertNotRegex(source, r"pull_request(?:_target)?\s*:")
             self.assertIn("persist-credentials: false", source)
             self.assertIn("contents: read", source)
