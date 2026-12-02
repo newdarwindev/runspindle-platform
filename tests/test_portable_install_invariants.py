@@ -2,7 +2,7 @@
 
 Fixtures deliberately bypass DisposableTarget construction. They exercise real
 SQLite/readback code without invoking install, recover, rollback or a payload.
-The native installation suite and its mandatory mutation gate remain separate.
+The opt-in native installation suite and its evidence remain separate.
 """
 
 import json
@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+from tools import check_maintained_mutations
 from tools import development_bundle as development_module
 from tools import streaming_bundle as streaming_module
 
@@ -165,16 +166,18 @@ class PortableInstallInvariants(unittest.TestCase):
             report["evidence_class"], "portable_component_mutation_detection"
         )
         self.assertEqual(report["native_acceptance"], "not_run")
-        self.assertCountEqual(
-            [item["mutation"] for item in report["results"]],
-            [
+        identities = [item["mutation"] for item in report["results"]]
+        self.assertCountEqual(identities, check_maintained_mutations.CASES)
+        self.assertTrue(
+            {
                 "journal_family_fence_disabled",
                 "stream_checksum_ignored",
+                "stream_publication_replaces_winner",
                 "stream_installed_modes_ignored",
                 "fabricated_persistence",
                 "full_acceptance_from_http_status_only",
                 "wrong_installed_attribution",
-            ],
+            }.issubset(identities)
         )
         self.assertTrue(all(item["detected"] for item in report["results"]))
 

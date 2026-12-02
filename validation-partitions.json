@@ -61,9 +61,9 @@
       "image": "linux-x64"
     },
     "mutation_2": {
-      "platform": "linux/arm64",
-      "qualification": "unqualified",
-      "image": null
+      "platform": "linux/amd64",
+      "qualification": "pinned",
+      "image": "linux-x64"
     },
     "mutation_3": {
       "platform": "linux/amd64",
@@ -80,5 +80,10 @@
     "platform": "linux/amd64",
     "qualification": "pinned",
     "image": "linux-x64"
+  },
+  "arm64_installed_contract": {
+    "platform": "linux/arm64",
+    "qualification": "unqualified",
+    "image": null
   }
 }
