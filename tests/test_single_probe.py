@@ -241,6 +241,7 @@ class Tests(unittest.TestCase):
             ):
                 with self.assertRaises(ValueError):
                     probe.verify_deployed_guard()
+
                 path.write_bytes(
                     Path(probe.__file__).with_name("manager.py").read_bytes()
                 )
@@ -252,6 +253,12 @@ class Tests(unittest.TestCase):
                     ),
                 ):
                     probe.verify_deployed_guard()
+
+    def test_pinned_manager_digest_matches_source(self) -> None:
+        actual = hashlib.sha256(
+            Path(probe.__file__).with_name("manager.py").read_bytes()
+        ).hexdigest()
+        self.assertEqual(probe.EXPECTED_MANAGER_SHA256, actual)
 
     def test_cli_guard_failure_has_zero_state_or_backend_effects(self) -> None:
         argv = [

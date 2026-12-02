@@ -20,6 +20,14 @@ def run(*args):
     subprocess.run(args, check=True, timeout=60)
 
 
+def install_controller():
+    CODE.mkdir(mode=0o755, exist_ok=True)
+    for relative in ('tools', 'fleet', 'temporal', 'tests'):
+        shutil.copytree(SOURCE / relative, CODE / relative, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+    shutil.copy2(SOURCE / 'requirements-quality.txt', CODE / 'requirements-quality.txt')
+
+
 def main():
     if os.geteuid() != 0:
         raise SystemExit('Run reviewed bootstrap as root')
@@ -34,10 +42,7 @@ def main():
             run('useradd', '--system', '--gid', 'runspindle-fleet', '--no-create-home',
                 '--home-dir', '/nonexistent', '--shell', '/usr/sbin/nologin', name)
     run('usermod', '-aG', 'runspindle-fleet', 'standard')
-    CODE.mkdir(mode=0o755, exist_ok=True)
-    for relative in ('tools', 'fleet', 'temporal', 'tests'):
-        shutil.copytree(SOURCE / relative, CODE / relative, dirs_exist_ok=True,
-                        ignore=shutil.ignore_patterns('__pycache__', '*.pyc'))
+    install_controller()
     for path in CODE.rglob('*'):
         os.chown(path, 0, 0)
         os.chmod(path, 0o755 if path.is_dir() else 0o644)
