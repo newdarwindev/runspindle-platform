@@ -10,9 +10,9 @@ python3 -m unittest discover -s tests -p 'test_synthetic_trace_readback.py' -v
 ```
 
 The invented MinIO manifest must match the expected build revision, image label and
-digest, installed package name and version, and notice before the fixture writes. After a simulated acknowledgment, a separate
-read opens the temporary sink file and expects exactly one matching ID and
-payload. The acknowledgment without a file and a mismatched readback are not
+digest, installed package name and version, and notice before the fixture writes. After a simulated acknowledgment, a fresh Python process
+opens the temporary sink file, loads the expected trace from the fixture,
+and checks for exactly one matching ID and payload. The acknowledgment without a file and a mismatched readback are not
 durable readback. The fixture does not retry and removes its temporary bytes.
 
 No actual image, package, container, external telemetry, network, storage

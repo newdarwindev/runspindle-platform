@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
-from typing import Any
 import unittest
-
+from pathlib import Path
+from typing import Any
 
 SCRIPT = Path(__file__).resolve()
 FIXTURE = SCRIPT.with_name("fixtures") / "synthetic-trace-readback.json"
@@ -71,9 +70,25 @@ def rehearse(scenario: str) -> dict[str, Any]:
             write_attempts += 1
             # Simulated acceptance and persisted bytes are deliberately separate.
             if scenario != "ack-only":
-                row = {**trace, "id": "fixture-unrelated"} if scenario == "wrong-trace" else trace
+                row = (
+                    {**trace, "id": "fixture-unrelated"}
+                    if scenario == "wrong-trace"
+                    else trace
+                )
                 storage.write_text(json.dumps([row]), encoding="utf-8")
-            outcome = reopen_trace(storage, trace)
+            outcome = subprocess.check_output(
+                [
+                    sys.executable,
+                    *(["-O"] if sys.flags.optimize else []),
+                    "-I",
+                    "-B",
+                    str(SCRIPT),
+                    "--readback",
+                    str(storage),
+                ],
+                text=True,
+                timeout=10,
+            ).strip()
         persisted = storage.exists()
     cleared = not root.exists()
     return {
@@ -89,7 +104,8 @@ def rehearse(scenario: str) -> dict[str, Any]:
         "passed": (
             outcome == CASES[scenario]
             and cleared
-            and write_attempts == (1 if scenario in {"verified", "wrong-trace", "ack-only"} else 0)
+            and write_attempts
+            == (1 if scenario in {"verified", "wrong-trace", "ack-only"} else 0)
             and persisted == (scenario in {"verified", "wrong-trace"})
         ),
     }
@@ -99,7 +115,14 @@ class SyntheticTraceReadbackTests(unittest.TestCase):
     def test_cli_repeats_each_case_and_distinguishes_ack_from_readback(self) -> None:
         for case, outcome in CASES.items():
             with self.subTest(case=case):
-                cmd = [sys.executable, str(SCRIPT), case]
+                cmd = [
+                    sys.executable,
+                    *(["-O"] if sys.flags.optimize else []),
+                    "-I",
+                    "-B",
+                    str(SCRIPT),
+                    case,
+                ]
                 output = subprocess.check_output(cmd, text=True)
                 self.assertEqual(output, subprocess.check_output(cmd, text=True))
                 receipt = json.loads(output)
@@ -107,18 +130,31 @@ class SyntheticTraceReadbackTests(unittest.TestCase):
                 self.assertTrue(receipt["synthetic_only"])
                 self.assertFalse(receipt["live_langfuse_verified"])
                 self.assertEqual(receipt["outcome"], outcome)
-                self.assertEqual(receipt["independent_readback_verified"], case == "verified")
+                self.assertEqual(
+                    receipt["independent_readback_verified"], case == "verified"
+                )
                 self.assertTrue(receipt["teardown_cleared"])
 
-    def test_pin_and_notice_collection_rejects_missing_and_mismatched_values(self) -> None:
+    def test_pin_and_notice_collection_rejects_missing_and_mismatched_values(
+        self,
+    ) -> None:
         fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
         expected = fixture["expected_dependency"]
         self.assertIsNone(check_dependency(expected, fixture["dependency"]))
-        for field in ("image", "digest", "build_revision", "package_name", "package_version", "notice"):
+        for field in (
+            "image",
+            "digest",
+            "build_revision",
+            "package_name",
+            "package_version",
+            "notice",
+        ):
             with self.subTest(missing_expected=field):
                 incomplete = dict(expected)
                 del incomplete[field]
-                self.assertIsNotNone(check_dependency(incomplete, fixture["dependency"]))
+                self.assertIsNotNone(
+                    check_dependency(incomplete, fixture["dependency"])
+                )
             for replacement in (None, "another-synthetic-value"):
                 with self.subTest(field=field, replacement=replacement):
                     received = dict(fixture["dependency"])
@@ -141,8 +177,17 @@ class SyntheticTraceReadbackTests(unittest.TestCase):
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("scenario", choices=CASES)
-    receipt = rehearse(parser.parse_args().scenario)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("scenario", nargs="?", choices=CASES)
+    mode.add_argument(
+        "--readback", type=Path, help="independently inspect a fixture sink"
+    )
+    args = parser.parse_args()
+    if args.readback is not None:
+        expected = json.loads(FIXTURE.read_text(encoding="utf-8"))["trace"]
+        print(reopen_trace(args.readback, expected))
+        return 0
+    receipt = rehearse(args.scenario)
     print(json.dumps(receipt, sort_keys=True))
     return 0 if receipt["passed"] else 1
 
