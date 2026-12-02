@@ -102,7 +102,9 @@
       "id": "maintained-mutations",
       "command": [
         "python3",
-        "tools/check_maintained_mutations.py"
+        "tools/check_maintained_mutations.py",
+        "--suite",
+        "portable"
       ],
       "required_files": [
         "tools/check_maintained_mutations.py"

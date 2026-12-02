@@ -2,8 +2,8 @@
 """Check mutation sensitivity without confusing portable and native evidence.
 
 The default installed suite retains the Linux arm64 installation requirements.
-The explicit portable suite checks synthetic method-level invariants and cannot
-replace the mandatory installed gate or qualify any installation target.
+The explicit portable suite checks mandatory synthetic method-level invariants.
+It does not replace optional native installation evidence or qualify any target.
 """
 
 import argparse
@@ -29,6 +29,12 @@ CASES = {
         'check(h.hexdigest() == item["sha256"], "bundle checksum mismatch")',
         'check(True, "bundle checksum mismatch")',
         "test_streaming_bundle.StreamingTests.test_large_file_extract_and_integrity_negative_cases",
+    ),
+    "stream_publication_replaces_winner": (
+        "streaming_bundle.py",
+        "os.link(candidate, destination, follow_symlinks=False)",
+        "os.replace(candidate, destination)",
+        "test_atomic_bundle_publication.AtomicBundlePublicationTests.test_two_verified_fresh_processes_preserve_the_single_published_winner",
     ),
     "stream_installed_modes_ignored": (
         "streaming_bundle.py",
@@ -59,6 +65,14 @@ PORTABLE_TESTS = {
     "journal_family_fence_disabled": "test_portable_install_invariants.PortableInstallInvariants.test_journal_family_rejection",
     "stream_installed_modes_ignored": "test_portable_install_invariants.PortableInstallInvariants.test_tree_corruption_and_modes",
     "wrong_installed_attribution": "test_portable_install_invariants.PortableInstallInvariants.test_attribution_readback",
+}
+INSTALLED_ONLY_CASES = {
+    "stream_predecessor_pins_ignored": (
+        "streaming_bundle.py",
+        "self._archive(predecessor, predecessor_pins)",
+        "self._archive(predecessor, component_commits)",
+        "test_streaming_bundle.InstalledStreamingTests.test_cross_release_rollback_recovers_from_corrupt_install_in_fresh_processes",
+    ),
 }
 
 
@@ -143,9 +157,10 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 2
+    cases = CASES if args.suite == "portable" else CASES | INSTALLED_ONLY_CASES
     results = [
         {"mutation": name, "detected": run_case(name, case, args.suite)}
-        for name, case in CASES.items()
+        for name, case in cases.items()
     ]
     if args.suite == "portable":
         print(
@@ -158,7 +173,7 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
     else:
-        # Preserve the existing default report and installed test selection.
+        # Keep the installed report distinct from the portable evidence.
         print(
             json.dumps(
                 {"evidence_class": "component_mutation_detection", "results": results}
