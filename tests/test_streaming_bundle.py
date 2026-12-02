@@ -339,9 +339,8 @@ class InstalledStreamingTests(unittest.TestCase):
         path.unlink()
 
     def test_metadata_and_stream_journals_cannot_cross_payload_kinds(self):
-        from test_development_bundle import PINS as OLD_PINS
-        from test_development_bundle import bundle as metadata_bundle
-
+        from tests.test_development_bundle import PINS as OLD_PINS
+        from tests.test_development_bundle import bundle as metadata_bundle
         from tools.development_bundle import VERSION as OLD_VERSION
         from tools.development_bundle import DisposableTarget
 
