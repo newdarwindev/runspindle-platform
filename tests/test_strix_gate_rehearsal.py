@@ -10,7 +10,6 @@ import unittest
 from pathlib import Path
 from typing import cast
 
-
 SCRIPT = Path(__file__).resolve()
 FIXTURE = SCRIPT.with_name("fixtures") / "strix-gate-rehearsal.json"
 CLEANUP = ("slot", "process", "registration")
@@ -35,15 +34,19 @@ def classify(expected: dict[str, object], seen: dict[str, object]) -> str:
         return "stale_revision"
     runner = seen.get("runner_id")
     if not isinstance(runner, str) or not runner:
-        return "queued_unassigned" if seen.get("job_status") == "queued" else "unassigned"
+        return (
+            "queued_unassigned" if seen.get("job_status") == "queued" else "unassigned"
+        )
     if seen.get("runner_label") != expected["runner_label"]:
         return "wrong_runner_label"
     if seen.get("job_status") != "completed":
         return "job_not_complete"
 
     required = expected["checks"]
-    if not isinstance(required, list) or not required or not all(
-        isinstance(name, str) for name in required
+    if (
+        not isinstance(required, list)
+        or not required
+        or not all(isinstance(name, str) for name in required)
     ):
         raise ValueError("fixture must name required checks")
     checks = _record(seen.get("checks", {}))
@@ -93,14 +96,18 @@ class StrixGateRehearsalTests(unittest.TestCase):
         fixture = _record(json.loads(FIXTURE.read_text(encoding="utf-8")))
         expected = _record(fixture["expected"])
         good = _record(fixture["good"])
-        observed = good | {"cleanup": {"slot": True, "process": True, "registration": 1}}
+        observed = good | {
+            "cleanup": {"slot": True, "process": True, "registration": 1}
+        }
         self.assertEqual(classify(expected, observed), "incomplete_cleanup")
 
     def test_queued_assignment_does_not_credit_passed_checks(self) -> None:
         fixture = _record(json.loads(FIXTURE.read_text(encoding="utf-8")))
         expected = _record(fixture["expected"])
         good = _record(fixture["good"])
-        self.assertEqual(classify(expected, good | {"job_status": "queued"}), "job_not_complete")
+        self.assertEqual(
+            classify(expected, good | {"job_status": "queued"}), "job_not_complete"
+        )
 
 
 def main() -> int:
