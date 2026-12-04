@@ -147,12 +147,19 @@ def execute(
     return result
 
 
-def helper(command: str, slot: int | None = None, identity: str | None = None) -> Any:
+def helper(
+    command: str,
+    slot: int | None = None,
+    identity: str | None = None,
+    profile: str | None = None,
+) -> Any:
     argv = ["sudo", "-n", "python3", HELPER, command]
     if slot is not None:
         argv.append(str(slot))
     if identity is not None:
         argv.append(identity)
+    if profile is not None:
+        argv.append(profile)
     return json.loads(execute(argv).stdout)
 
 
@@ -469,7 +476,12 @@ class Backend:
                 str(directory / "meta-data"),
             ]
         )
-        helper("start", resource["slot"], resource["id"])
+        helper(
+            "start",
+            resource["slot"],
+            resource["id"],
+            resource.get("details", {}).get("memory_profile", "full"),
+        )
 
     def ready(self, resource):
         result = self.ssh(

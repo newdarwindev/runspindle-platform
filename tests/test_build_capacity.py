@@ -102,6 +102,17 @@ class BuildCapacityTests(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, "no privilege fallback"):
                     build_image.require_build_runtime(6, 6, 2, meminfo)
 
+    def test_single_guest_build_budget_with_sdp_running(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            meminfo = Path(temporary) / "meminfo"
+            meminfo.write_text(f"MemAvailable: {10 * 1024**2} kB\n")
+            with patch.object(os, "access", return_value=True):
+                observed = build_image.require_build_runtime(6, 4, 1, meminfo)
+                self.assertEqual(observed["required_bytes"], 10 * 1024**3)
+                meminfo.write_text(f"MemAvailable: {10 * 1024**2 - 1} kB\n")
+                with self.assertRaisesRegex(SystemExit, "host reserve"):
+                    build_image.require_build_runtime(6, 4, 1, meminfo)
+
 
 if __name__ == "__main__":
     unittest.main()

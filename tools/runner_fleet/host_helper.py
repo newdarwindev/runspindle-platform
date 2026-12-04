@@ -16,6 +16,10 @@ import sys
 from pathlib import Path
 from typing import Any
 
+# This file is installed and executed as a standalone root-owned helper.
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.runner_fleet.memory import PROFILES  # noqa: E402
+
 ROOT = Path("/var/lib/runspindle-fleet")
 CODE = Path("/opt/runspindle-fleet")
 
@@ -133,7 +137,7 @@ def observe(slot: int) -> dict[str, Any]:
         "systemctl",
         "show",
         unit(slot),
-        "--property=ActiveState,SubState,MainPID,ExecMainStatus,ControlGroup,MemoryPeak,CPUUsageNSec",
+        "--property=ActiveState,SubState,MainPID,ExecMainStatus,ControlGroup,MemoryCurrent,MemoryPeak,CPUUsageNSec",
         check=False,
     )
     fields: dict[str, Any] = dict(
@@ -145,7 +149,10 @@ def observe(slot: int) -> dict[str, Any]:
     return fields
 
 
-def start(slot: int, identity: str) -> None:
+def start(slot: int, identity: str, profile: str = "full") -> None:
+    if profile not in PROFILES:
+        raise RuntimeError("Unsupported memory profile")
+    guest_mib, cap_gib = PROFILES[profile]
     directory = ROOT / "slots" / str(slot)
     serial = directory / "serial.log"
     if serial.exists() or serial.is_symlink():
@@ -199,7 +206,7 @@ def start(slot: int, identity: str) -> None:
         "-p",
         "RuntimeMaxSec=1500",
         "-p",
-        "MemoryMax=7G",
+        f"MemoryMax={cap_gib}G",
         "-p",
         "TasksMax=128",
         "/usr/bin/qemu-system-x86_64",
@@ -213,7 +220,7 @@ def start(slot: int, identity: str) -> None:
         "-smp",
         "4",
         "-m",
-        "6144",
+        str(guest_mib),
         "-nodefaults",
         "-no-user-config",
         "-display",
@@ -361,14 +368,15 @@ def main() -> None:
         return
     if (
         command not in ("start", "stop")
-        or len(sys.argv) != 4
+        or len(sys.argv) not in ((4, 5) if command == "start" else (4,))
         or sys.argv[2] not in ("0", "1")
         or not re.fullmatch("[0-9a-f]{32}", sys.argv[3])
+        or (len(sys.argv) == 5 and sys.argv[4] not in PROFILES)
     ):
         raise SystemExit("Unsupported fixed-scope operation")
     slot = int(sys.argv[2])
     if command == "start":
-        start(slot, sys.argv[3])
+        start(slot, sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else "full")
     elif command == "stop":
         stop(slot, sys.argv[3])
     print(json.dumps(observe(slot)))
