@@ -312,7 +312,7 @@ def observe_result(
     started = time.monotonic()
     deadline = normal_deadline = started + seconds
     etag = None
-    last_status = None
+    verified = None
     while time.monotonic() < deadline:
         try:
             row, received_etag = api("GET", path, include=True, etag=etag)
@@ -330,6 +330,8 @@ def observe_result(
             continue
         deadline = normal_deadline
         if row is None:
+            if verified is not None and report_status is not None:
+                report_status(verified)
             interval = 5 if time.monotonic() - started < 90 else 15
             time.sleep(min(interval, max(0, deadline - time.monotonic())))
             continue
@@ -340,26 +342,31 @@ def observe_result(
         }.items()):
             raise RuntimeError("GitHub job identity changed")
         status = row.get("status")
+        observation = {key: row.get(key) for key in (
+            "id", "run_id", "run_attempt", "workflow_name", "name", "head_branch",
+            "runner_name", "runner_id", "status", "conclusion", "created_at", "started_at",
+        )}
+        step = next((item for item in (row.get("steps") or []) if isinstance(item, dict)
+                     and item.get("status") == "in_progress"), {})
+        observation["step"] = {key: step.get(key) for key in ("number", "name", "started_at")} if step else None
         if status == "completed":
             if row.get("runner_id") != runner or row.get("runner_name") != name:
                 raise RuntimeError("terminal job was assigned to a different runner")
             if report_status is not None:
-                report_status(status, row.get("conclusion"))
+                report_status(observation)
             return {key: row.get(key) for key in (
                 "id", "run_id", "head_sha", "runner_id", "runner_name",
                 "conclusion", "started_at", "completed_at", "html_url",
             )}
         if row.get("runner_id") not in (None, 0, runner):
             raise RuntimeError("job was assigned to a different runner")
-        if (
-            report_status is not None and status != last_status
-            and (status == "queued" or (
-                status == "in_progress"
-                and row.get("runner_id") == runner and row.get("runner_name") == name
-            ))
+        verified = None
+        if (status == "queued" and row.get("runner_id") in (None, 0) and not row.get("runner_name")) or (
+            status == "in_progress" and row.get("runner_id") == runner and row.get("runner_name") == name
         ):
-            report_status(status, None)
-            last_status = status
+            verified = observation
+            if report_status is not None:
+                report_status(verified)
         # Check short jobs more often when GitHub supports conditional reads.
         interval = 5 if etag and time.monotonic() - started < 90 else 15
         time.sleep(min(interval, max(0, deadline - time.monotonic())))
@@ -1414,10 +1421,10 @@ def run(args):
                     )
                 elapsed("enrollment")
                 admission.close()
-                def report_status(status, conclusion):
+                def report_status(observation):
                     try:
                         state.update(resource, "registered", job_observation={
-                            "status": status, "conclusion": conclusion, "observed_at": time.time(),
+                            **observation, "observed_at": time.time(),
                         })
                     except sqlite3.Error:
                         print("Unable to record dashboard job status", flush=True)

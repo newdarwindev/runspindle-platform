@@ -326,6 +326,23 @@ class DirectRoutingTest(unittest.TestCase):
         self.assertEqual([call.kwargs["etag"] for call in github.call_args_list], [None, '"job-v1"', '"job-v1"'])
         self.assertEqual([call.args[0] for call in pause.call_args_list], [5, 5])
 
+    def test_dashboard_tracks_verified_steps_with_existing_requests(self):
+        job = self.job | {"status": "in_progress", "runner_id": 52, "runner_name": "runner"}
+        build = job | {"steps": [{"name": "Build", "status": "in_progress"}]}
+        test = job | {"steps": [{"name": "Test", "status": "in_progress"}]}
+        terminal = job | {"status": "completed", "conclusion": "cancelled"}
+        replies = [(job, None), (build, '"b"'), (test, '"t"'), (None, None),
+                   strix_pilot.GitHubUnavailable("offline"), (terminal, None)]
+        record = Mock()
+        with patch.object(strix_pilot, "api", side_effect=replies) as github, patch.object(strix_pilot.time, "sleep"):
+            strix_pilot.observe_result(self.route.repository, 300, self.job, 52, "runner", 120,
+                                       report_status=record)
+        self.assertEqual(github.call_count, len(replies))
+        rows = [call.args[0] for call in record.call_args_list]
+        self.assertEqual([(row["step"] or {}).get("name") for row in rows],
+                         [None, "Build", "Test", "Test", None])
+        self.assertEqual(rows[-1]["conclusion"], "cancelled")
+
     def test_listener_stays_offline_if_identity_cannot_be_saved(self):
         record = Mock(side_effect=OSError("ledger unavailable"))
         with (
