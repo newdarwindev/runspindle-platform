@@ -72,6 +72,28 @@ class DirectRoutingTest(unittest.TestCase):
         with self.assertRaisesRegex(RoutingError, "identity or label"):
             direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
 
+    def test_workbench_route_pins_source_jobs_and_registration(self):
+        repo = github_jobs.WORKBENCH
+        repo_id = github_jobs.WORKBENCH_REPOSITORY_ID
+        workflow = github_jobs.WORKBENCH_WORKFLOW_ID
+        self.route = Route(repo, repo_id, workflow, "a" * 40)
+        repository = {"id": repo_id, "full_name": repo, "private": False}
+        self.run.update(
+            path=self.route.workflow_path, workflow_id=workflow, head_branch="feat/lima-remote-desktop",
+            repository=repository, head_repository=repository,
+        )
+        for name in ("record", "publish"):
+            self.job.update(name=name, labels=[f"runspindle-strix-direct-300-1-workbench-{name}"])
+            _, queued = direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+            self.assertEqual(queued, [self.job])
+        for event, branch in (("pull_request", "feat/lima-remote-desktop"), ("push", "main")):
+            with self.subTest(event=event, branch=branch):
+                self.run.update(event=event, head_branch=branch)
+                with self.assertRaisesRegex(RoutingError, "approved route"):
+                    direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+        with self.assertRaisesRegex(RoutingError, "unreviewed Workbench"):
+            Route(repo, repo_id, workflow + 1, "a" * 40)
+
     def test_console_routes_keep_workflow_job_branch_and_blob_bound(self):
         for workflow_id, (suffix, name, digest) in CONSOLE_LANES.items():
             with self.subTest(suffix=suffix):

@@ -29,7 +29,10 @@ PLATFORM_CI_BLOB = "2527359d13479c2ac1577067abe33b3e299c2e46"
 LAB = "newdarwindev/runspindle-lab"
 DEMO = "newdarwindev/runspindle-demo-suite"
 NEXT = "newdarwindev/runspindle-next-experiment"
-DIRECT_REPOSITORIES = PUBLIC_REPOSITORIES | {NEXT}
+WORKBENCH = "newdarwindev/dots-local-sidecar-cloud-infrastructure"
+WORKBENCH_REPOSITORY_ID = 1440769126
+WORKBENCH_WORKFLOW_ID = 441474835
+DIRECT_REPOSITORIES = PUBLIC_REPOSITORIES | {NEXT, WORKBENCH}
 PARTITIONS = ("quality", "component", "rust", "mutation_1", "mutation_2", "mutation_3", "mutation_4")
 SOURCE_PATH = ".github/workflows/validation.yml"
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -88,6 +91,11 @@ class Route:
             )
         ):
             raise RoutingError("invalid approved direct route")
+        if self.repository == WORKBENCH and (
+            self.repository_id != WORKBENCH_REPOSITORY_ID
+            or self.workflow_id != WORKBENCH_WORKFLOW_ID
+        ):
+            raise RoutingError("unreviewed Workbench workflow")
         if self.console_lane is not None and (
             self.repository_id != 1456481885
             or self.workflow_blob != self.console_lane[2]
@@ -139,6 +147,8 @@ class Route:
     def accepts_source(self, event, branch):
         if not isinstance(branch, str) or event not in self.events:
             return False
+        if self.repository == WORKBENCH:
+            return branch == "feat/lima-remote-desktop"
         if self.platform_ci:
             return branch == "main"
         if branch == "main":
@@ -155,6 +165,8 @@ class Route:
 
     @property
     def workflow_path(self):
+        if self.repository == WORKBENCH:
+            return ".github/workflows/workbench-preview.yml"
         if self.platform_ci:
             return ".github/workflows/platform-ci.yml"
         if self.host_lane is not None:
