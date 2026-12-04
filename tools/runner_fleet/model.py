@@ -16,6 +16,7 @@ REPOSITORIES = (
     "runspindle-refinery",
     "runspindle-console",
     "runspindle-platform",
+    "homelike-kpi-conky",
 )
 SCENARIOS = (
     "repository_coverage",

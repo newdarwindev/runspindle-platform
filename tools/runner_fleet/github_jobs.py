@@ -8,6 +8,7 @@ PUBLIC_REPOSITORIES = frozenset(
     f"newdarwindev/runspindle{suffix}" for suffix in
     ("", "-platform", "-core", "-host", "-browser", "-tether", "-refinery", "-console", "-lab", "-demo-suite")
 )
+PUBLIC_REPOSITORIES = PUBLIC_REPOSITORIES | {"newdarwindev/homelike-kpi-conky"}
 CONSOLE = "newdarwindev/runspindle-console"
 CONSOLE_LANES = {
     417166841: ("console-ci", "console-ci / synthetic fixtures", "37851a4d3d7a5a76b21e7b34b7222a160f833594"),

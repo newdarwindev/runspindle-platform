@@ -20,7 +20,7 @@ from typing import Any, Callable
 
 OWNER = "newdarwindev"
 REPOSITORIES = frozenset(
-    "runspindle runspindle-core runspindle-host runspindle-browser runspindle-tether runspindle-refinery runspindle-console runspindle-platform".split()
+    "runspindle runspindle-core runspindle-host runspindle-browser runspindle-tether runspindle-refinery runspindle-console runspindle-platform homelike-kpi-conky".split()
 )
 LABELS = ["self-hosted", "linux", "x64", "runspindle-isolated", "strix"]
 MAX_OUTPUT = 2 * 1024**2

@@ -85,11 +85,11 @@ class SchedulingTests(unittest.TestCase):
         ]
         cursor = 0
         seen = []
-        for _ in range(4):
+        for _ in range((len(self.cfg["repositories"]) + 1) // 2):
             selected, cursor = choose_jobs(self.cfg, "strix", jobs, [], cursor)
             self.assertEqual(len(selected), 2)
             seen.extend(j["repository"] for j in selected)
-        self.assertEqual(seen, self.cfg["repositories"])
+        self.assertEqual(seen[: len(self.cfg["repositories"])], self.cfg["repositories"])
         self.assertEqual(choose_jobs(self.cfg, "strix", jobs, [{}, {}])[0], [])
         self.assertEqual(len(choose_jobs(self.cfg, "strix", jobs, [{}])[0]), 1)
         self.assertEqual(choose_jobs(self.cfg, "strix", jobs, [], drained=True)[0], [])
@@ -218,9 +218,9 @@ class EvidenceTests(unittest.TestCase):
             "failed",
         )
 
-    def test_24_cells_and_nine_scenarios_blocked_by_default(self):
+    def test_all_repository_cells_and_nine_scenarios_blocked_by_default(self):
         report = empty_report(self.cfg, {})
-        self.assertEqual(len(report["coverage"]), 24)
+        self.assertEqual(len(report["coverage"]), 3 * len(self.cfg["repositories"]))
         self.assertEqual(len(report["scenarios"]), 9)
         self.assertEqual({x["status"] for x in report["coverage"]}, {"blocked"})
 
