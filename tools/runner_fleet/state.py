@@ -140,10 +140,12 @@ class State:
         capacity: int = 2,
         details: dict[str, Any] | None = None,
         binding: dict[str, Any] | None = None,
+        *,
+        eligible_slots: tuple[int, ...] | None = None,
     ) -> dict[str, Any]:
-        if capacity not in (1, 2):
-            raise ValueError("Fleet capacity must be one Mac slot or two Strix slots")
-        if capacity == 2 and binding is not None:
+        if type(capacity) is not int or capacity not in (1, 2, 3, 4):
+            raise ValueError("Unsupported fleet capacity")
+        if capacity > 1 and binding is not None:
             raise ValueError("Strix reservation cannot use a Mac binding")
         if capacity == 1 and (
             details is not None
@@ -151,9 +153,19 @@ class State:
             or binding.get("host") != "macbook"
         ):
             raise ValueError("One-slot reservation requires a Mac host binding")
+        if eligible_slots is None:
+            if capacity > 2:
+                raise ValueError("Expanded fleet requires explicit slot eligibility")
+            eligible_slots = tuple(range(capacity))
+        elif (
+            capacity <= 2 or not eligible_slots or len(set(eligible_slots)) != len(eligible_slots)
+            or any(type(slot) is not int or not 0 <= slot < capacity for slot in eligible_slots)
+        ):
+            raise ValueError("Invalid expanded fleet slot eligibility")
         with self.transaction():
-            occupied = self.active()
-            if len(occupied) >= capacity:
+            occupied = {resource["slot"] for resource in self.active()}
+            slot = next((slot for slot in eligible_slots if slot not in occupied), None)
+            if len(occupied) >= capacity or slot is None:
                 raise RuntimeError("Capacity exhausted, including uncertain resources")
             if capacity == 1:
                 if binding is None:
@@ -164,9 +176,6 @@ class State:
                     ("mac_lease_epoch", json.dumps(epoch)),
                 )
                 binding = binding | {"lease_epoch": epoch}
-            slot = next(
-                s for s in range(capacity) if s not in {r["slot"] for r in occupied}
-            )
             identity = uuid.uuid4().hex
             name = "runspindle-fleet-" + identity
             now = time.time()

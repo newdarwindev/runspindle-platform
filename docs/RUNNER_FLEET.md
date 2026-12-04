@@ -231,3 +231,19 @@ the flag is removed. Rollback drains all guests before restoring the previous
 helper, network and dispatcher revision. A scheduler test checks three-way
 execution for both slot profiles. Host qualification requires overlapping
 isolated guests and verified teardown on the deployed revision.
+
+The Strix-only mixed profile uses the root-owned
+`/etc/runspindle-fleet/enable-four-mixed-slots` flag in place of either
+previous expansion flag. Slots 0 and 1 run ordinary guests. Slot 2 can run
+an ordinary guest or a lightweight guest. Slot 3 only accepts lightweight
+guests. Admission allows up to three ordinary guests, or at most two
+ordinary and two lightweight guests. A lightweight guest uses two vCPUs,
+2.5 GiB of guest RAM and a 3 GiB cgroup cap. The 4 GiB host reserve and
+30 GiB root floor remain enforced. Admission of four guests requires at
+least 124 GiB in the fleet and thin-pool budget.
+
+The mixed profile uses existing exact-job admission and separates guest
+networking per slot. It only applies the smaller profile to the quality
+and receipt aggregate partitions of the pinned validation revisions in
+Runspindle, Core and Platform. Other jobs continue to use the ordinary
+profile. Changing the mixed network while any slot is live is refused.

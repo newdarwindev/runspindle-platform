@@ -18,17 +18,30 @@ from typing import Any
 
 ROOT = Path("/var/lib/runspindle-fleet")
 CODE = Path("/opt/runspindle-fleet")
+MIXED_SLOT_FLAG = Path("/etc/runspindle-fleet/enable-four-mixed-slots")
 THIRD_SLOT_FLAG = Path("/etc/runspindle-fleet/enable-third-ordinary-slot")
 
 
-def configured_slots() -> tuple[int, ...]:
+def enabled(path: Path) -> bool:
     try:
-        flag = THIRD_SLOT_FLAG.lstat()
+        flag = path.lstat()
     except FileNotFoundError:
-        return (0, 1)
+        return False
     if not stat.S_ISREG(flag.st_mode) or flag.st_uid != 0 or flag.st_mode & 0o022:
-        raise RuntimeError("Unsafe third-slot enablement file")
-    return (0, 1, 2)
+        raise RuntimeError("Unsafe fleet enablement file")
+    return True
+
+
+def configured_slots() -> tuple[int, ...]:
+    if enabled(MIXED_SLOT_FLAG):
+        if enabled(THIRD_SLOT_FLAG):
+            raise RuntimeError("Conflicting ordinary and mixed fleet profiles")
+        return (0, 1, 2, 3)
+    return (0, 1, 2) if enabled(THIRD_SLOT_FLAG) else (0, 1)
+
+
+def existing_slots() -> tuple[int, ...]:
+    return tuple(slot for slot in range(4) if (ROOT / "slots" / str(slot)).is_dir())
 
 
 def run(
@@ -45,6 +58,10 @@ def unit(slot: int) -> str:
 
 def network() -> None:
     slots = configured_slots()
+    if len(slots) == 4 and any(
+        observe(slot).get("ActiveState") not in ("inactive", "failed") for slot in slots
+    ):
+        raise RuntimeError("Mixed fleet networking changes require all guests to stop")
     interfaces = ", ".join(f'"rsvm{slot}"' for slot in slots)
     rules = [
         "table inet runspindle_fleet {",
@@ -282,7 +299,10 @@ def observe(slot: int) -> dict[str, Any]:
     return fields
 
 
-def start(slot: int, identity: str) -> None:
+def start(slot: int, identity: str, *, light=False) -> None:
+    slots = configured_slots()
+    if slot not in slots or (light and (len(slots) != 4 or slot not in (2, 3))) or (slot == 3 and not light):
+        raise RuntimeError("Invalid slot or memory profile")
     directory = ROOT / "slots" / str(slot)
     serial = directory / "serial.log"
     if serial.exists() or serial.is_symlink():
@@ -336,7 +356,7 @@ def start(slot: int, identity: str) -> None:
         "-p",
         "RuntimeMaxSec=1500",
         "-p",
-        "MemoryMax=7G",
+        "MemoryMax=3G" if light else "MemoryMax=7G",
         "-p",
         "TasksMax=128",
         "/usr/bin/qemu-system-x86_64",
@@ -348,9 +368,9 @@ def start(slot: int, identity: str) -> None:
         "-cpu",
         "host",
         "-smp",
-        "4",
+        "2" if light else "4",
         "-m",
-        "6144",
+        "2560" if light else "6144",
         "-nodefaults",
         "-no-user-config",
         "-display",
@@ -449,7 +469,7 @@ def stop(slot: int, identity: str) -> None:
 
 
 def teardown() -> None:
-    slots = (0, 1, 2) if (ROOT / "slots" / "2").is_dir() else configured_slots()
+    slots = tuple(sorted(set(configured_slots()) | set(existing_slots())))
     for slot in slots:
         if observe(slot).get("ActiveState") in ("active", "activating", "deactivating"):
             raise RuntimeError("Guest still active; refusing network teardown")
@@ -498,20 +518,22 @@ def main() -> None:
         print(json.dumps({"status": "applied"}))
         return
     enabled = {str(slot) for slot in configured_slots()}
-    existing = enabled | {"2"} if (ROOT / "slots" / "2").is_dir() else enabled
+    existing = enabled | {str(slot) for slot in existing_slots()}
     if command == "observe" and len(sys.argv) == 3 and sys.argv[2] in existing:
         print(json.dumps(observe(int(sys.argv[2]))))
         return
     if (
-        command not in ("start", "stop")
+        command not in ("start", "start-light", "stop")
         or len(sys.argv) != 4
-        or sys.argv[2] not in (enabled if command == "start" else existing)
+        or sys.argv[2] not in (existing if command == "stop" else enabled)
         or not re.fullmatch("[0-9a-f]{32}", sys.argv[3])
     ):
         raise SystemExit("Unsupported fixed-scope operation")
     slot = int(sys.argv[2])
     if command == "start":
         start(slot, sys.argv[3])
+    elif command == "start-light":
+        start(slot, sys.argv[3], light=True)
     elif command == "stop":
         stop(slot, sys.argv[3])
     print(json.dumps(observe(slot)))

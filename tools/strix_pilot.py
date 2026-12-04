@@ -32,6 +32,8 @@ from tools.runner_fleet.github_jobs import DEMO, DIRECT_REPOSITORIES, LAB, NEXT,
 SUPPORT = Path("/home/standard/Projects/runspindle-platform-automatic-fleet-20261118")
 LIGHT_SUPPORT = Path("/home/standard/Projects/runspindle-platform-strix-three-slot-support-20261120")
 LIGHT_SUPPORT_SHA = "51a31d553af6ae0b88aac4a2e393d4daf5396f07"
+MIXED_SLOT_FLAG = Path("/etc/runspindle-fleet/enable-four-mixed-slots")
+MIXED_SLOT_HELPER_SHA = "bc1a6f63e21ea7e17ac3a85ab7eaf105f8fc11ea90d251a7b74feed755054516"
 LIGHT_SLOT_FLAG = Path("/etc/runspindle-fleet/enable-light-slot")
 THIRD_SLOT_FLAG = Path("/etc/runspindle-fleet/enable-third-ordinary-slot")
 THIRD_SLOT_HELPER_SHA = "703d272c802926b97ddc8f7064ce0f09202c2998deed445236b439fa4e201cef"
@@ -73,6 +75,12 @@ COMPACT_MEMORY_LIMIT = 4608 * 1024**2
 COMPACT_PROFILE_FLAG = Path("/etc/runspindle-fleet/enable-compact-profile")
 PARALLEL_HOST_MEMORY_RESERVE = 2 * GIB
 THREE_ORDINARY_HOST_MEMORY_RESERVE = 4 * GIB
+MIXED_MEMORY_LIMIT = 3 * GIB
+MIXED_LIGHT_WORKFLOWS = {
+    "newdarwindev/runspindle": "eb5a41165220044dd63431d506e528c564fb6133",
+    "newdarwindev/runspindle-platform": "1224fd80383058a9c4eafad9bfdab8410cd56933",
+    "newdarwindev/runspindle-core": "df2d28230a3388c4b7e8e007f080551bfbfcd9cb",
+}
 VACANT_SLOT_POLL_SECONDS = 60
 CAPACITY_DEFERRED = 4
 CAPACITY_RECHECK = 5
@@ -706,6 +714,34 @@ def third_ordinary_slot_enabled():
     return enabled
 
 
+def mixed_slots_enabled():
+    enabled = enabled_flag(MIXED_SLOT_FLAG)
+    if enabled and (third_ordinary_slot_enabled() or light_slot_enabled()):
+        raise RoutingError("mixed slots require a single host profile")
+    return enabled
+
+
+def mixed_light_job(route, job, workflow_blob):
+    return (
+        route is not None
+        and workflow_blob == MIXED_LIGHT_WORKFLOWS.get(route.repository)
+        and job.get("name") in ("validation / quality", "validation / strix-linux-x64")
+    )
+
+
+def mixed_slot(occupied, light):
+    """Allow three ordinary guests, or up to two ordinary and two light guests."""
+    slots = {row["slot"] for row in occupied}
+    ordinary = sum(row["details"].get("memory_limit_bytes") != MIXED_MEMORY_LIMIT for row in occupied)
+    if light and ordinary <= 2:
+        for slot in (3, 2):
+            if slot not in slots:
+                return slot, True
+    if ordinary >= (2 if ordinary < len(occupied) else 3):
+        return None, False
+    return next((slot for slot in (0, 1, 2) if slot not in slots), None), False
+
+
 def prepared_demo_job(enabled, repository, job, workflow_blob):
     return (
         enabled and repository == DEMO and job.get("name") == "verify"
@@ -988,6 +1024,8 @@ def parallel_memory_group(slot, expected_limit=None):
     allowed_limits = {slot_memory_limit(slot)}
     if slot in (0, 1):
         allowed_limits.add(COMPACT_MEMORY_LIMIT)
+    if mixed_slots_enabled() and slot in (2, 3):
+        allowed_limits.update((MIXED_MEMORY_LIMIT, STANDARD_GUEST_MEMORY_LIMIT))
     try:
         if (expected_limit not in allowed_limits
                 or int((group / "memory.max").read_text()) != expected_limit):
@@ -1002,6 +1040,8 @@ def reserve_guest_disk(used_slots, disk_free, extra_disk):
     reserve = (SINGLE_DISK_RESERVE, PARALLEL_DISK_RESERVE, THREE_SLOT_DISK_RESERVE)[
         min(len(used_slots), 2)
     ]
+    if len(used_slots) == 3:
+        reserve += ORDINARY_GUEST_DISK_ALLOWANCE
     if disk_free < reserve + extra_disk:
         raise CapacityUnavailable(
             f"fleet and pool lack the disk reserve for {len(used_slots) + 1} slots "
@@ -1068,7 +1108,8 @@ def run(args):
         raise RuntimeError("expected kali-strix1")
     third_ordinary = third_ordinary_slot_enabled()
     light_enabled = light_slot_enabled()
-    expanded = light_enabled or third_ordinary
+    mixed = mixed_slots_enabled()
+    expanded = light_enabled or third_ordinary or mixed
     prepared_layer = light_enabled and enabled_flag(DEMO_LAYER_FLAG)
     compact_enabled = light_enabled and enabled_flag(COMPACT_PROFILE_FLAG)
     if compact_enabled:
@@ -1096,13 +1137,17 @@ def run(args):
         validate_state_directory, verify_guest_lifetime, verify_host_lifetime_policy,
     )
     from runner_fleet.state import State
+    if mixed:
+        from tools.runner_fleet import backend
+        from tools.runner_fleet.state import State
 
     installed_helper = backend.helper
     compact_identity = None
+    light_identity = None
     host_helper.run = network_read
 
     def verify_network():
-        if third_ordinary:
+        if third_ordinary or mixed:
             return installed_helper("verify-network")
         return host_helper.verify_network()
 
@@ -1111,6 +1156,8 @@ def run(args):
             return verify_network()
         if command not in ("observe", "start", "stop"):
             raise RuntimeError("unsupported fleet helper operation")
+        if command == "start" and light_identity is not None and values[1] == light_identity:
+            command = "start-light"
         if command == "start" and compact_identity is not None and values[1] == compact_identity:
             command = "start-compact"
         return installed_helper(command, *values)
@@ -1130,8 +1177,10 @@ def run(args):
         return found[0], attempt.workflow_blob
 
     manager_stopped()
-    if third_ordinary:
-        if backend.digest(backend.HELPER) != THIRD_SLOT_HELPER_SHA:
+    if mixed and args.lane not in ("direct", "cleanup"):
+        raise RoutingError("mixed slot profile requires the direct watch command")
+    if third_ordinary or mixed:
+        if backend.digest(backend.HELPER) != (MIXED_SLOT_HELPER_SHA if mixed else THIRD_SLOT_HELPER_SHA):
             raise RoutingError("third-slot host helper differs from the reviewed revision")
         verify_network()
     else:
@@ -1200,6 +1249,9 @@ def run(args):
                 eligible_slots = (2, 0, 1)
             used_slots = {peer["slot"] for peer in occupied}
             slot = next((choice for choice in eligible_slots if choice not in used_slots), None)
+            mixed_light = False
+            if mixed:
+                slot, mixed_light = mixed_slot(occupied, mixed_light_job(route, job, workflow_blob))
             if slot is None:
                 raise CapacityUnavailable("no eligible guest slot is available")
             extra_disk = CORE_SEED_DISK_EXTRA * sum(
@@ -1221,9 +1273,13 @@ def run(args):
                 compact_enabled and batch and slot in (0, 1)
                 and (light_job or compact_profile_job(repo, job, workflow_blob))
             )
-            memory_limit = COMPACT_MEMORY_LIMIT if compact else slot_memory_limit(slot)
+            memory_limit = slot_memory_limit(slot)
+            if mixed:
+                memory_limit = MIXED_MEMORY_LIMIT if mixed_light else STANDARD_GUEST_MEMORY_LIMIT
+            elif compact:
+                memory_limit = COMPACT_MEMORY_LIMIT
             host_memory_reserve = (
-                THREE_ORDINARY_HOST_MEMORY_RESERVE if third_ordinary
+                THREE_ORDINARY_HOST_MEMORY_RESERVE if third_ordinary or mixed
                 else PARALLEL_HOST_MEMORY_RESERVE
             )
             memory_needed = memory_limit + host_memory_reserve
@@ -1268,7 +1324,7 @@ def run(args):
                 if backend.digest(IMAGE) != IMAGE_SHA or DEMO_LAYER.lstat().st_nlink != 1:
                     raise RoutingError("prepared Demo backing identity differs")
                 image, image_sha, manifest = DEMO_LAYER, DEMO_LAYER_SHA, DEMO_LAYER_MANIFEST
-            reservation = {"capacity": 3, "eligible_slots": (slot,)} if expanded and batch else {}
+            reservation = {"capacity": 4 if mixed else 3, "eligible_slots": (slot,)} if expanded and batch else {}
             resource = state.reserve(job | {"repository": repo.removeprefix("newdarwindev/")}, details={
                 "isolated_direct_pilot": True, "image_sha256": image_sha, "run_id": args.run_id,
                 "direct_batch": batch, "memory_limit_bytes": memory_limit,
@@ -1278,6 +1334,8 @@ def run(args):
             slot, identity, name = resource["slot"], resource["id"], resource["runner_name"]
             if compact:
                 compact_identity = identity
+            if mixed_light:
+                light_identity = identity
             directory = STATE_DIRECTORY / "resources" / identity
             directory.mkdir(mode=0o700, exist_ok=True)
             with (directory / "candidate.json").open("xb") as stream:
@@ -1328,7 +1386,10 @@ def run(args):
                         raise TimeoutError("disposable guest did not become ready")
                     time.sleep(2)
                 elapsed("boot_and_ready")
-                machine.isolation(resource, check_tooling=False)
+                if mixed:
+                    machine.isolation(resource, check_tooling=False, slots=(0, 1, 2, 3))
+                else:
+                    machine.isolation(resource, check_tooling=False)
                 elapsed("isolation")
                 print("Guest online and isolation verified", flush=True)
                 if batch and expanded:
@@ -1702,7 +1763,10 @@ def next_queued_job(
             eligible = [
                 job["id"] for job in jobs
                 if (index, run_id, job["id"]) not in exclude
-                and (not light_only or light_profile_job(route, job, attempt.workflow_blob))
+                and (
+                    not light_only
+                    or (mixed_light_job if mixed_slots_enabled() else light_profile_job)(route, job, attempt.workflow_blob)
+                )
                 and (
                     not compact_only
                     or light_profile_job(route, job, attempt.workflow_blob)
@@ -1759,7 +1823,8 @@ def next_queued_job(
 
     eligible_indexes = (
         index for index in indexes
-        if light_workflow(routes[index])
+        if (mixed_slots_enabled() and routes[index].repository in MIXED_LIGHT_WORKFLOWS)
+        or light_workflow(routes[index])
         or light_aggregate_workflow(routes[index], routes[index].workflow_blob)
     )
     # Check two repositories at once while keeping their round-robin order.
@@ -1857,7 +1922,8 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None):
     if routes_path.parent != FLEET_STATE or FLEET_STATE.resolve(strict=True) != FLEET_STATE:
         raise RoutingError("parallel dispatch requires the canonical fleet state directory")
     light_enabled = light_slot_enabled()
-    capacity = 3 if third_ordinary_slot_enabled() or light_enabled else 2
+    mixed = mixed_slots_enabled()
+    capacity = 4 if mixed else 3 if third_ordinary_slot_enabled() or light_enabled else 2
     batch = uuid4().hex
     process_context = get_context("fork")
     batch_stopping = process_context.Event()
@@ -1938,14 +2004,14 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None):
                     workers[worker] = candidate
                     if light_workflow(routes[index]):
                         light_workers.add(worker)
-                    if capacity == 3 and len(workers) == 2:
+                    if (capacity == 3 and len(workers) == 2) or mixed:
                         next_poll = 0
                     attempted.add(candidate)
                     candidate = None
                 elif workers and len(workers) < capacity and (
                     light_fallback or time.monotonic() >= next_poll
                 ):
-                    light_only = len(workers) == 1 and light_fallback
+                    light_only = (mixed and len(workers) == 3) or (len(workers) == 1 and light_fallback)
                     if light_enabled and len(workers) == 2:
                         possible_light_worker = light_workers or any(
                             light_aggregate_workflow(routes[index], routes[index].workflow_blob)

@@ -19,7 +19,7 @@ class DirectRoutingTest(unittest.TestCase):
     def setUp(self):
         flags = TemporaryDirectory()
         self.addCleanup(flags.cleanup)
-        for name in ("LIGHT_SLOT_FLAG", "THIRD_SLOT_FLAG"):
+        for name in ("LIGHT_SLOT_FLAG", "THIRD_SLOT_FLAG", "MIXED_SLOT_FLAG"):
             self.enterContext(patch.object(strix_pilot, name, Path(flags.name) / name))
         self.quota_delay = strix_pilot.github_rate_limit_delay
         quota = patch.object(strix_pilot, "github_rate_limit_delay", return_value=0)
@@ -841,6 +841,26 @@ class DirectRoutingTest(unittest.TestCase):
         self.assertFalse(ready(peer, "current", "host", False))
         self.assertFalse(ready(peer | {"phase": "starting"}, "current", "host", True))
         self.assertTrue(ready(peer | {"phase": "registered"}, "current", "core", True))
+
+    def test_mixed_profile_allows_four_with_two_light_or_three_ordinary(self):
+        def occupant(slot, limit):
+            return {"slot": slot, "details": {"memory_limit_bytes": limit}}
+
+        ordinary, light = strix_pilot.STANDARD_GUEST_MEMORY_LIMIT, strix_pilot.MIXED_MEMORY_LIMIT
+        heavy_peers = [occupant(0, ordinary), occupant(1, ordinary)]
+        self.assertEqual(strix_pilot.mixed_slot(heavy_peers, False), (2, False))
+        self.assertEqual(strix_pilot.mixed_slot(heavy_peers, True), (3, True))
+        self.assertEqual(strix_pilot.mixed_slot(heavy_peers + [occupant(3, light)], True), (2, True))
+        self.assertEqual(strix_pilot.mixed_slot(heavy_peers + [occupant(3, light)], False), (None, False))
+        self.assertEqual(strix_pilot.mixed_slot(heavy_peers + [occupant(2, ordinary)], True), (None, False))
+
+    def test_mixed_light_can_only_use_reviewed_partitions(self):
+        repo = "newdarwindev/runspindle-core"
+        digest = strix_pilot.MIXED_LIGHT_WORKFLOWS[repo]
+        route = Route(repo, 101, 201, digest)
+        self.assertTrue(strix_pilot.mixed_light_job(route, {"name": "validation / quality"}, digest))
+        self.assertFalse(strix_pilot.mixed_light_job(route, {"name": "validation / quality"}, "b" * 40))
+        self.assertFalse(strix_pilot.mixed_light_job(route, {"name": "validation / auth_1"}, digest))
 
     def test_lab_light_profile_requires_its_qualified_workflow(self):
         workflow = "fb048fa31ecec128f2518f847eb67d04307e3705"

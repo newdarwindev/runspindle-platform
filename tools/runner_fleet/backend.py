@@ -306,7 +306,9 @@ class Backend:
         if result.returncode:
             raise RuntimeError("verified preparation transfer failed")
 
-    def create(self, resource, prepare=False):
+    def create(self, resource, prepare=False, *, network_mode="provision"):
+        if network_mode not in ("provision", "verify"):
+            raise ValueError("Unsupported network lifecycle")
         if prepare and (
             not isinstance(self.preparation_source_sha, str)
             or not re.fullmatch(r"[0-9a-f]{40}", self.preparation_source_sha)
@@ -348,7 +350,7 @@ class Backend:
             image_sha256=image_sha,
             boot_deadline=time.time() + 240,
         )
-        helper("network")  # Firewall applied before any guest process exists.
+        helper("verify-network" if network_mode == "verify" else "network")
         observed = helper("observe", resource["slot"])
         if observed.get("ActiveState") in ("active", "activating", "deactivating"):
             raise RuntimeError("Unreconciled occupied slot")
@@ -480,7 +482,11 @@ class Backend:
         )
         return result.returncode == 0
 
-    def isolation(self, resource, check_tooling=True):
+    def isolation(self, resource, check_tooling=True, *, slots=(0, 1)):
+        slot = resource["slot"]
+        if type(slot) is not int or slot not in slots:
+            raise ValueError("Unknown Strix slot")
+        peers = [f"10.231.{peer}.2" for peer in slots if peer != slot]
         # Both canaries must be alive from host before denial is meaningful.
         for address, port in [
             (f"10.231.{resource['slot']}.1", 18081),
@@ -493,8 +499,9 @@ import json, os, pathlib, socket
 checks = {}
 for name, address, port in [
     ('host', 'GATEWAY', 18081), ('lan', '198.18.231.2', 18082),
-    ('management', 'GATEWAY', 22), ('peer', 'PEER', 22),
-    ('internet', '1.1.1.1', 443), ('dns', '1.1.1.1', 53)]:
+    ('management', 'GATEWAY', 22),
+    ('internet', '1.1.1.1', 443), ('dns', '1.1.1.1', 53),
+    *((f'peer_{address}', address, 22) for address in PEERS)]:
     try:
         with socket.create_connection((address, port), timeout=1): pass
         checks[name] = False
@@ -509,9 +516,7 @@ checks['ipv6_disabled'] = pathlib.Path('/proc/sys/net/ipv6/conf/all/disable_ipv6
 print(json.dumps(checks))
 raise SystemExit(0 if all(checks.values()) else 2)
 GUEST
-""".replace("GATEWAY", f"10.231.{resource['slot']}.1").replace(
-            "PEER", f"10.231.{1 - resource['slot']}.2"
-        )
+""".replace("GATEWAY", f"10.231.{slot}.1").replace("PEERS", json.dumps(peers))
         result = self.ssh(resource, script, timeout=25, check=False)
         (self.directory(resource) / "isolation.json").write_text(result.stdout)
         if result.returncode:
