@@ -11,8 +11,8 @@ from urllib.parse import quote
 
 from . import state as _state
 from .backend import Backend, execute, helper
-from .model import choose_jobs, matching_lane
 from .memory import PROFILES, available_gib, profile, required_gib
+from .model import choose_jobs, matching_lane
 
 # Durable SQLite adapter retains its dynamic JSON contract.
 State: Any = _state.State
@@ -398,13 +398,17 @@ class Manager:
     ) -> dict[str, Any]:
         return cast(
             dict[str, Any],
-            self.state.reserve(job, details={"memory_profile": memory_profile or profile(job)}),
+            self.state.reserve(
+                job, details={"memory_profile": memory_profile or profile(job)}
+            ),
         )
 
     def memory_available(self, candidate: str, active: list[dict[str, Any]]) -> bool:
         observed = {r["slot"]: helper("observe", r["slot"]) for r in active}
         required = required_gib(
-            candidate, active, observed,
+            candidate,
+            active,
+            observed,
             self.cfg["hosts"]["strix"]["reserve_memory_gib"],
         )
         return available_gib() >= required
@@ -444,7 +448,8 @@ class Manager:
             # A runner may claim any matching queued job, not necessarily the
             # requested one. Size for the largest currently eligible claim.
             compatible = [
-                profile(other) for other in queue
+                profile(other)
+                for other in queue
                 if matching_lane(self.cfg, "strix", other.get("labels")) is not None
             ]
             memory_profile = max(

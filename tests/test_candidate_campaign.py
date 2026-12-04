@@ -246,7 +246,10 @@ class QueueTests(unittest.TestCase):
                 }
                 for n in (1, 2, 3)
             ]
-            with patch.object(m, "inventory", return_value=(jobs, [])):
+            with (
+                patch.object(m, "inventory", return_value=(jobs, [])),
+                patch.object(m, "memory_available", return_value=True),
+            ):
                 cast(Callable[[], None], m.tick)()
             self.assertEqual(len(m.state.active()), 2)
             self.assertEqual(cast(Mock, m.backend.create).call_count, 2)

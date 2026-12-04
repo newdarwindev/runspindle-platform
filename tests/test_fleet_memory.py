@@ -5,11 +5,11 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from runner_fleet.memory import PROFILES, profile, required_gib
+from tools.runner_fleet.memory import PROFILES, profile, required_gib
 
 
 class MemoryTests(unittest.TestCase):
-    def test_measured_jobs_and_unknown_jobs(self):
+    def test_measured_jobs_and_unknown_jobs(self) -> None:
         cases = [
             ("runspindle", "validation / quality", "light"),
             ("runspindle", "validation / rust", "medium"),
@@ -25,12 +25,12 @@ class MemoryTests(unittest.TestCase):
                     profile({"repository": repository, "name": name}), expected
                 )
 
-    def test_active_headroom_is_charged_without_double_counting_resident_pages(self):
+    def test_active_headroom_is_charged_without_double_counting_resident_pages(
+        self,
+    ) -> None:
         active = [{"slot": 0, "details": {"memory_profile": "light"}}]
         self.assertEqual(
-            required_gib(
-                "light", active, {0: {"MemoryCurrent": str(2 * 1024**3)}}, 4
-            ),
+            required_gib("light", active, {0: {"MemoryCurrent": str(2 * 1024**3)}}, 4),
             8,
         )
         self.assertEqual(required_gib("full", active, {0: {}}, 4), 14)

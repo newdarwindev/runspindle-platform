@@ -1,12 +1,13 @@
 """Conservative Strix guest sizes and admission with unrelated workloads intact."""
 
 from pathlib import Path
+from typing import Any
 
 # GiB. The full profile remains the fallback for an unfamiliar job.
 PROFILES = {"light": (2560, 3), "medium": (4096, 5), "full": (6144, 7)}
 
 
-def profile(job: dict) -> str:
+def profile(job: dict[str, Any]) -> str:
     repo, name = job.get("repository"), job.get("name")
     if not isinstance(name, str) or not name.startswith("validation / "):
         return "full"
@@ -47,12 +48,12 @@ def available_gib(path: Path = Path("/proc/meminfo")) -> float:
 
 def required_gib(
     candidate: str,
-    active: list[dict],
-    observed: dict[int, dict],
+    active: list[dict[str, Any]],
+    observed: dict[int, dict[str, Any]],
     host_reserve_gib: int,
 ) -> float:
     """MemAvailable already excludes resident pages; hold unused guest headroom."""
-    required = host_reserve_gib + PROFILES[candidate][1]
+    required: float = host_reserve_gib + PROFILES[candidate][1]
     for resource in active:
         name = resource.get("details", {}).get("memory_profile", "full")
         cap = PROFILES.get(name, PROFILES["full"])[1]

@@ -119,9 +119,8 @@ def preflight(cfg, directory):
 
     def memory() -> dict[str, Any]:
         available = available_gib()
-        required = (
-            cfg["hosts"]["strix"]["reserve_memory_gib"]
-            + max(2 * PROFILES["light"][1], PROFILES["full"][1])
+        required = cfg["hosts"]["strix"]["reserve_memory_gib"] + max(
+            2 * PROFILES["light"][1], PROFILES["full"][1]
         )
         if available < required:
             raise RuntimeError(

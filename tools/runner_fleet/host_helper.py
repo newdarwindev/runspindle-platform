@@ -17,8 +17,8 @@ from pathlib import Path
 from typing import Any
 
 # This file is installed and executed as a standalone root-owned helper.
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from runner_fleet.memory import PROFILES
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+from tools.runner_fleet.memory import PROFILES  # noqa: E402
 
 ROOT = Path("/var/lib/runspindle-fleet")
 CODE = Path("/opt/runspindle-fleet")

@@ -230,7 +230,9 @@ class QueueManager(Manager):
         }
         self.arm_deadline = lambda: None
 
-    def reserve_job(self, job: dict[str, Any]) -> dict[str, Any]:
+    def reserve_job(
+        self, job: dict[str, Any], memory_profile: str | None = None
+    ) -> dict[str, Any]:
         return cast(
             dict[str, Any],
             self.state.reserve(
@@ -238,9 +240,14 @@ class QueueManager(Manager):
                 details={
                     "candidate_campaign": self.backend.campaign_id,
                     "candidate_sha256": self.backend.plan["image_sha256"],
+                    "memory_profile": "full",
                 },
             ),
         )
+
+    def memory_available(self, candidate: str, active: list[dict[str, Any]]) -> bool:
+        # This bounded campaign always boots the full candidate guest.
+        return super().memory_available("full", active)
 
     def can_admit(self) -> bool:
         return (

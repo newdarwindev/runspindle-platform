@@ -313,8 +313,10 @@ class ManagerTests(unittest.TestCase):
                 "id": 1,
                 "labels": config()["lanes"]["strix-linux-x64"]["labels"],
             }
-            with (patch.object(manager, "inventory", return_value=([job], [])),
-                  patch.object(manager, "memory_available", return_value=True)):
+            with (
+                patch.object(manager, "inventory", return_value=([job], [])),
+                patch.object(manager, "memory_available", return_value=True),
+            ):
                 manager.tick()  # default drained
                 backend.create.assert_not_called()
                 manager.state.set("drained", False)
@@ -323,7 +325,7 @@ class ManagerTests(unittest.TestCase):
                 self.assertEqual(manager.state.active()[0]["phase"], "uncertain")
                 self.assertEqual(manager.state.get("peak_slots"), 1)
 
-    def test_memory_pressure_leaves_job_queued_without_reservation(self):
+    def test_memory_pressure_leaves_job_queued_without_reservation(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             manager, backend = self.manager(directory)
             job = {
@@ -341,15 +343,23 @@ class ManagerTests(unittest.TestCase):
             backend.create.assert_not_called()
             self.assertEqual(manager.state.active(), [])
 
-    def test_runner_uses_largest_compatible_queued_profile(self):
+    def test_runner_uses_largest_compatible_queued_profile(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             manager, backend = self.manager(directory)
             labels = config()["lanes"]["strix-linux-x64"]["labels"]
             queue = [
-                {"repository": "runspindle-platform", "id": 5,
-                 "name": "validation / quality", "labels": labels},
-                {"repository": "runspindle-core", "id": 6,
-                 "name": "validation / auth_3", "labels": labels},
+                {
+                    "repository": "runspindle-platform",
+                    "id": 5,
+                    "name": "validation / quality",
+                    "labels": labels,
+                },
+                {
+                    "repository": "runspindle-core",
+                    "id": 6,
+                    "name": "validation / auth_3",
+                    "labels": labels,
+                },
             ]
             manager.state.set("drained", False)
             with (
@@ -358,8 +368,9 @@ class ManagerTests(unittest.TestCase):
             ):
                 manager.tick()
             self.assertEqual(len(manager.state.active()), 2)
-            self.assertEqual([call.args[0] for call in memory.call_args_list],
-                             ["full", "full"])
+            self.assertEqual(
+                [call.args[0] for call in memory.call_args_list], ["full", "full"]
+            )
             self.assertEqual(
                 [r["details"]["memory_profile"] for r in manager.state.active()],
                 ["full", "full"],
