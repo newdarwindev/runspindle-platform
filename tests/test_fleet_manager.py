@@ -341,6 +341,31 @@ class ManagerTests(unittest.TestCase):
             backend.create.assert_not_called()
             self.assertEqual(manager.state.active(), [])
 
+    def test_runner_uses_largest_compatible_queued_profile(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager, backend = self.manager(directory)
+            labels = config()["lanes"]["strix-linux-x64"]["labels"]
+            queue = [
+                {"repository": "runspindle-platform", "id": 5,
+                 "name": "validation / quality", "labels": labels},
+                {"repository": "runspindle-core", "id": 6,
+                 "name": "validation / auth_3", "labels": labels},
+            ]
+            manager.state.set("drained", False)
+            with (
+                patch.object(manager, "inventory", return_value=(queue, [])),
+                patch.object(manager, "memory_available", return_value=True) as memory,
+            ):
+                manager.tick()
+            self.assertEqual(len(manager.state.active()), 2)
+            self.assertEqual([call.args[0] for call in memory.call_args_list],
+                             ["full", "full"])
+            self.assertEqual(
+                [r["details"]["memory_profile"] for r in manager.state.active()],
+                ["full", "full"],
+            )
+            self.assertEqual(backend.create.call_count, 2)
+
     def test_old_queued_run_completion_is_watched_beyond_recent_runs(self):
         with tempfile.TemporaryDirectory() as directory:
             manager, backend = self.manager(directory)
