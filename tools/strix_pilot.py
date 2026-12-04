@@ -1930,12 +1930,24 @@ def next_queued_job(
                 return candidate
         return None
 
-    eligible_indexes = (
-        index for index in indexes
-        if (mixed_slots_enabled() and routes[index].repository in MIXED_LIGHT_WORKFLOWS)
-        or light_workflow(routes[index])
-        or light_aggregate_workflow(routes[index], routes[index].workflow_blob)
-    )
+    mixed = mixed_slots_enabled()
+    if mixed:
+        slim_routes = {
+            (f"newdarwindev/{repository}", blob)
+            for (repository, blob), profiles in MIXED_JOB_PROFILES.items()
+            if MIXED_SLIM_LIMIT in profiles
+        }
+        eligible_indexes = (
+            index for index in indexes if any(
+                (routes[index].repository, blob) in slim_routes
+                for blob in (routes[index].workflow_blob, *routes[index].additional_workflow_blobs)
+            )
+        )
+    else:
+        eligible_indexes = (
+            index for index in indexes if light_workflow(routes[index])
+            or light_aggregate_workflow(routes[index], routes[index].workflow_blob)
+        )
     # Check two repositories at once while keeping their round-robin order.
     # Join the readers before returning to the scheduler's fork boundary.
     with ThreadPoolExecutor(max_workers=2) as readers:

@@ -671,6 +671,26 @@ class DirectRoutingTest(unittest.TestCase):
                 (1, 700, 900),
             )
 
+    def test_mixed_queue_discovers_slim_jobs_on_approved_alternate_workflows(self):
+        blob = "eb5a41165220044dd63431d506e528c564fb6133"
+        route = Route(
+            "newdarwindev/runspindle", 101, 201, "d" * 40, additional_workflow_blobs=(blob,),
+        )
+        attempt = Mock(workflow_blob=blob)
+        with (
+            patch.object(strix_pilot, "mixed_slots_enabled", return_value=True),
+            patch.object(strix_pilot, "inventory", return_value=[{"id": 700}]),
+            patch.object(strix_pilot, "queued_jobs", return_value=(attempt, [
+                {"id": 899, "name": "validation / rust"},
+                {"id": 900, "name": "validation / component"},
+            ])) as jobs,
+        ):
+            self.assertEqual(
+                strix_pilot.next_queued_job([self.route, route], 0, light_only=True),
+                (1, 700, 900),
+            )
+            self.assertEqual(jobs.call_args.args[1], route)
+
     def test_prepared_demo_image_requires_flag_repository_job_and_exact_workflow(self):
         eligible = strix_pilot.prepared_demo_job
         verify = {"name": "verify"}
