@@ -11,7 +11,8 @@ from urllib.parse import quote
 
 from . import state as _state
 from .backend import Backend, execute, helper
-from .model import choose_jobs
+from .model import choose_jobs, matching_lane
+from .memory import PROFILES, available_gib, profile, required_gib
 
 # Durable SQLite adapter retains its dynamic JSON contract.
 State: Any = _state.State
@@ -392,8 +393,21 @@ class Manager:
         except Exception as error:
             self.state.update(resource, "uncertain", error=str(error))
 
-    def reserve_job(self, job: dict[str, Any]) -> dict[str, Any]:
-        return cast(dict[str, Any], self.state.reserve(job))
+    def reserve_job(
+        self, job: dict[str, Any], memory_profile: str | None = None
+    ) -> dict[str, Any]:
+        return cast(
+            dict[str, Any],
+            self.state.reserve(job, details={"memory_profile": memory_profile or profile(job)}),
+        )
+
+    def memory_available(self, candidate: str, active: list[dict[str, Any]]) -> bool:
+        observed = {r["slot"]: helper("observe", r["slot"]) for r in active}
+        required = required_gib(
+            candidate, active, observed,
+            self.cfg["hosts"]["strix"]["reserve_memory_gib"],
+        )
+        return available_gib() >= required
 
     def can_admit(self) -> bool:
         return not self.state.get("drained", True) and not self.state.get("error")
@@ -427,7 +441,19 @@ class Manager:
         for job in selected:
             if not self.can_admit():
                 break
-            resource = self.reserve_job(job)
+            # A runner may claim any matching queued job, not necessarily the
+            # requested one. Size for the largest currently eligible claim.
+            compatible = [
+                profile(other) for other in queue
+                if matching_lane(self.cfg, "strix", other.get("labels")) is not None
+            ]
+            memory_profile = max(
+                compatible or [profile(job)], key=lambda name: PROFILES[name][1]
+            )
+            if not self.memory_available(memory_profile, active):
+                continue
+            resource = self.reserve_job(job, memory_profile)
+            active.append(resource)
             self.consumed.add((job["repository"], job["id"]))
             # Cursor is persisted alongside each actual reservation, before boot.
             index = self.cfg["repositories"].index(job["repository"])

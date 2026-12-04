@@ -41,7 +41,14 @@ activation or requirement change.
 
 ## Execution boundary
 
-Two fixed slots each reserve 4 vCPU and 6 GiB. Starting, cleaning and uncertain
+Two fixed slots each reserve 4 vCPU. Measured light validation jobs use a
+2.5 GiB guest with a 3 GiB cgroup cap; medium jobs use 4/5 GiB, and Core's
+heavy shards and unfamiliar jobs retain the 6/7 GiB full profile. The 4 GiB
+host reserve and each active guest's unused cgroup headroom are charged against
+`MemAvailable` before a new reservation. SDP VMs remain running and consume
+host memory normally. A runner can claim any matching queued job, so admission
+uses the largest profile in the current matching queue; an unexpected later
+claim remains a job failure to diagnose. Starting, cleaning and uncertain
 resources occupy capacity. SQLite WAL transactions persist reservations before
 external effects; an exclusive process lock prevents competing managers.
 Dedicated unprivileged VM accounts run QEMU through bounded transient systemd
