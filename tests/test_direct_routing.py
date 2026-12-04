@@ -17,6 +17,10 @@ from tools.runner_fleet.github_jobs import CONSOLE, CONSOLE_LANES, LAB, NEXT, At
 
 class DirectRoutingTest(unittest.TestCase):
     def setUp(self):
+        flags = TemporaryDirectory()
+        self.addCleanup(flags.cleanup)
+        for name in ("LIGHT_SLOT_FLAG", "THIRD_SLOT_FLAG"):
+            self.enterContext(patch.object(strix_pilot, name, Path(flags.name) / name))
         self.quota_delay = strix_pilot.github_rate_limit_delay
         quota = patch.object(strix_pilot, "github_rate_limit_delay", return_value=0)
         quota.start()
