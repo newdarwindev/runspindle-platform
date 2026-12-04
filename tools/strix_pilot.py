@@ -81,10 +81,52 @@ SLIM_FILL_COOLDOWN_SECONDS = 300
 MIXED_MEMORY_LIMIT = 3 * GIB
 MIXED_MEDIUM_LIMIT = 4608 * 1024**2
 MIXED_FLEET_MEMORY_LIMIT = 21 * GIB
-MIXED_LIGHT_WORKFLOWS = {
-    "newdarwindev/runspindle": "eb5a41165220044dd63431d506e528c564fb6133",
-    "newdarwindev/runspindle-platform": "1224fd80383058a9c4eafad9bfdab8410cd56933",
-    "newdarwindev/runspindle-core": "df2d28230a3388c4b7e8e007f080551bfbfcd9cb",
+# Only exact repository/workflow/job combinations with measured headroom
+# qualify for a smaller VM. Workflows can name identical jobs in other repos.
+MIXED_JOB_PROFILES = {
+    ("runspindle", "eb5a41165220044dd63431d506e528c564fb6133"): {
+        MIXED_SLIM_LIMIT: (
+            "validation / component", "validation / quality", "validation / strix-linux-x64",
+            *(f"validation / mutation_{index}" for index in range(1, 5)),
+        ),
+        MIXED_MEMORY_LIMIT: ("validation / rust",),
+    },
+    ("runspindle-platform", "1224fd80383058a9c4eafad9bfdab8410cd56933"): {
+        MIXED_SLIM_LIMIT: (
+            "validation / quality", "validation / rust", "validation / strix-linux-x64",
+            *(f"validation / mutation_{index}" for index in range(1, 5)),
+        ),
+        MIXED_MEDIUM_LIMIT: ("validation / component",),
+    },
+    ("runspindle-core", "df2d28230a3388c4b7e8e007f080551bfbfcd9cb"): {
+        MIXED_SLIM_LIMIT: (
+            "validation / component", "validation / quality", "validation / strix-linux-x64",
+        ),
+    },
+    ("runspindle-browser", "ef7080f2f8d334f5e9353e06fe187afd8e1065b1"): {
+        MIXED_SLIM_LIMIT: (
+            "validation / component", "validation / quality", "validation / rust",
+            "validation / strix-linux-x64",
+        ),
+    },
+    ("runspindle-console", "dcd890f5ade00e4c9a77cf511d6cedac38303597"): {
+        MIXED_SLIM_LIMIT: (
+            "validation / component", "validation / mutation_1", "validation / strix-linux-x64",
+        ),
+        MIXED_MEMORY_LIMIT: ("validation / quality",),
+    },
+    ("runspindle-refinery", "afd9d52e77f3e858609e26e42d64ba3b3a27a8ca"): {
+        MIXED_SLIM_LIMIT: (
+            "validation / component", "validation / quality", "validation / mutation_1",
+            "validation / mutation_2", "validation / strix-linux-x64",
+        ),
+    },
+    ("runspindle-host", "b6e8d66404f7f425aaf617099f7c4c104b0d933c"): {
+        MIXED_SLIM_LIMIT: ("scaffold-structure",),
+    },
+    ("runspindle-platform", "2527359d13479c2ac1577067abe33b3e299c2e46"): {
+        MIXED_SLIM_LIMIT: ("scaffold-structure",),
+    },
 }
 VACANT_SLOT_POLL_SECONDS = 60
 CAPACITY_DEFERRED = 4
@@ -727,29 +769,11 @@ def mixed_slots_enabled():
 
 
 def mixed_job_memory(route, job, workflow_blob):
-    if route is None or not workflow_blob or MIXED_LIGHT_WORKFLOWS.get(route.repository) != workflow_blob:
-        return STANDARD_GUEST_MEMORY_LIMIT
-
-    name = job.get("name")
-    mutation = name in {f"validation / mutation_{index}" for index in range(1, 5)}
-    if name == "validation / strix-linux-x64":
-        return MIXED_SLIM_LIMIT
-    if name == "validation / quality":
-        return MIXED_MEMORY_LIMIT
-    if route.repository == "newdarwindev/runspindle-platform":
-        if mutation or name == "validation / rust":
-            return MIXED_SLIM_LIMIT
-        if name == "validation / component":
-            return MIXED_MEDIUM_LIMIT
-    if route.repository == "newdarwindev/runspindle":
-        if mutation:
-            return MIXED_SLIM_LIMIT
-        if name == "validation / component":
-            return MIXED_MEMORY_LIMIT
-        if name == "validation / rust":
-            return MIXED_MEDIUM_LIMIT
-    if route.repository == "newdarwindev/runspindle-core" and name == "validation / component":
-        return MIXED_MEMORY_LIMIT
+    if route and route.repository.startswith("newdarwindev/"):
+        key = (route.repository.removeprefix("newdarwindev/"), workflow_blob)
+        for memory_limit, jobs in MIXED_JOB_PROFILES.get(key, {}).items():
+            if job.get("name") in jobs:
+                return memory_limit
     return STANDARD_GUEST_MEMORY_LIMIT
 
 
@@ -758,9 +782,7 @@ def mixed_slim_job(route, job, workflow_blob):
 
 
 def mixed_slot(occupied, memory_limit):
-    """Reserve the fourth concurrent guest for the smallest qualified class."""
-    if len(occupied) >= 3 and memory_limit != MIXED_SLIM_LIMIT:
-        return None
+    """Place the guest within the fleet limit and the helper’s slot constraints."""
     reserved = sum(
         row["details"].get("memory_limit_bytes", STANDARD_GUEST_MEMORY_LIMIT) for row in occupied
     )
@@ -1150,15 +1172,18 @@ def observe_capacity(directory, storage_identity):
     }
 
 
-def admission_budget(directory, occupied_slots, extra_disk, storage_identity):
+def admission_budget(directory, occupied_slots, extra_disk, storage_identity, *, minimum_memory=SINGLE_MEMORY_RESERVE):
     """Measure headroom for the next guest under the admission lock."""
     try:
         budget = observe_capacity(directory, storage_identity)
     except (OSError, ValueError, KeyError, IndexError, TypeError, StopIteration,
             subprocess.SubprocessError) as error:
         raise CapacityUnavailable("runner capacity is temporarily unavailable") from error
-    if not occupied_slots and budget["available_memory"] < SINGLE_MEMORY_RESERVE:
-        raise InsufficientMemory("first guest requires 13 GiB available RAM")
+    if not occupied_slots and budget["available_memory"] < minimum_memory:
+        raise InsufficientMemory(
+            "first guest exceeds the RAM budget "
+            f"(available_bytes={budget['available_memory']} required_bytes={minimum_memory})"
+        )
     if budget["root_free"] < ROOT_FREE_RESERVE:
         raise CapacityUnavailable(
             "root filesystem is below the 30 GiB runner reserve "
@@ -1328,7 +1353,10 @@ def run(args):
             extra_disk = CORE_SEED_DISK_EXTRA * sum(
                 peer["details"].get("guest_disk_gib") == CORE_SEED_DISK_GIB for peer in active
             )
-            budget, disk_reserve = admission_budget(STATE_DIRECTORY, used_slots, extra_disk, storage_identity)
+            memory_options = {"minimum_memory": mixed_limit + THREE_ORDINARY_HOST_MEMORY_RESERVE} if mixed else {}
+            budget, disk_reserve = admission_budget(
+                STATE_DIRECTORY, used_slots, extra_disk, storage_identity, **memory_options,
+            )
             disk_free = min(budget["pool_free"], budget["filesystem_free"])
             seed_threshold = disk_reserve + extra_disk + CORE_SEED_DISK_EXTRA
             core_seed = (
@@ -2127,8 +2155,8 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None, s
                     candidate = next_queued_job(
                         routes, (cursor + 1) % len(routes), exclude=excluded, **queue_options,
                     )
-                    if candidate is None and filling_slim and len(workers) < 3:
-                        # An empty slim queue should never idle available capacity.
+                    if candidate is None and mixed and light_only:
+                        # If no slim job is ready, let admission check other profiles.
                         slim_fill_until = 0
                         light_only = False
                         candidate = next_queued_job(

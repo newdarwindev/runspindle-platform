@@ -868,7 +868,7 @@ class DirectRoutingTest(unittest.TestCase):
         self.assertFalse(ready(peer | {"phase": "starting"}, "current", "host", True))
         self.assertTrue(ready(peer | {"phase": "registered"}, "current", "core", True))
 
-    def test_mixed_profile_bounds_sum_and_reserves_the_fourth_slot_for_light_jobs(self):
+    def test_mixed_profile_bounds_sum_and_places_the_fourth_guest_by_budget(self):
         def occupant(slot, limit):
             return {"slot": slot, "details": {"memory_limit_bytes": limit}}
 
@@ -878,28 +878,32 @@ class DirectRoutingTest(unittest.TestCase):
         heavy = [occupant(0, ordinary), occupant(1, ordinary)]
         self.assertEqual(strix_pilot.mixed_slot(heavy, ordinary), 2)
         self.assertEqual(strix_pilot.mixed_slot(heavy, light), 3)
-        self.assertIsNone(strix_pilot.mixed_slot(heavy + [occupant(3, light)], light))
+        self.assertEqual(strix_pilot.mixed_slot(heavy + [occupant(3, light)], light), 2)
         self.assertEqual(strix_pilot.mixed_slot(heavy + [occupant(3, light)], slim), 2)
         self.assertEqual(strix_pilot.mixed_slot([occupant(n, slim) for n in (3, 2, 0)], slim), 1)
         self.assertIsNone(strix_pilot.mixed_slot(heavy + [occupant(3, light)], medium))
         self.assertIsNone(strix_pilot.mixed_slot(heavy + [occupant(2, ordinary)], light))
         self.assertEqual(strix_pilot.mixed_slot([occupant(3, light), occupant(2, light)], light), 0)
         self.assertIsNone(strix_pilot.mixed_slot([occupant(n, light) for n in (0, 1, 2)], medium))
+        self.assertEqual(strix_pilot.mixed_slot([occupant(n, slim) for n in (3, 2, 0)], light), 1)
 
     def test_historical_budgets_are_pinned_by_repository_workflow_and_partition(self):
         def budget(repo, partition, digest=None):
-            repo = "newdarwindev/" + repo
-            digest = digest or strix_pilot.MIXED_LIGHT_WORKFLOWS[repo]
-            route = Route(repo, 101, 201, digest)
+            digest = digest or next(blob for name, blob in strix_pilot.MIXED_JOB_PROFILES if name == repo)
+            route = Route("newdarwindev/" + repo, 101, 201, digest)
             return strix_pilot.mixed_job_memory(route, {"name": "validation / " + partition}, digest)
 
         ordinary, light = strix_pilot.STANDARD_GUEST_MEMORY_LIMIT, strix_pilot.MIXED_MEMORY_LIMIT
         medium = strix_pilot.MIXED_MEDIUM_LIMIT
         self.assertEqual(budget("runspindle", "mutation_4"), strix_pilot.MIXED_SLIM_LIMIT)
-        self.assertEqual(budget("runspindle", "rust"), medium)
+        self.assertEqual(budget("runspindle", "rust"), light)
+        self.assertEqual(budget("runspindle", "component"), strix_pilot.MIXED_SLIM_LIMIT)
+        self.assertEqual(budget("runspindle-browser", "rust"), strix_pilot.MIXED_SLIM_LIMIT)
+        platform_blob = "1224fd80383058a9c4eafad9bfdab8410cd56933"
+        self.assertEqual(budget("runspindle-host", "rust", platform_blob), ordinary)
         self.assertEqual(budget("runspindle-platform", "component"), medium)
         self.assertEqual(budget("runspindle-platform", "rust"), strix_pilot.MIXED_SLIM_LIMIT)
-        self.assertEqual(budget("runspindle-core", "component"), light)
+        self.assertEqual(budget("runspindle-core", "component"), strix_pilot.MIXED_SLIM_LIMIT)
         self.assertEqual(budget("runspindle-core", "rust"), ordinary)
         self.assertEqual(budget("runspindle-core", "auth_1"), ordinary)
         self.assertEqual(budget("runspindle-core", "mutation_1"), ordinary)
@@ -929,13 +933,18 @@ class DirectRoutingTest(unittest.TestCase):
     def test_pressure_window_prefers_slim_through_four_admissions(self):
         self.assert_mixed_fill(slim_fill=True)
 
-    def assert_mixed_fill(self, *, slim_fill):
+    def test_fourth_slot_falls_back_to_another_measured_profile(self):
+        self.assert_mixed_fill(slim_fill=True, fourth_is_slim=False)
+
+    def assert_mixed_fill(self, *, slim_fill, fourth_is_slim=True):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             candidates = [(0, 700 + index, 900 + index) for index in range(4)]
             def queued(routes, cursor, exclude, *, light_only=False):
                 job = next((job for job in candidates if job not in exclude), None)
                 if job is not None:
+                    if job == candidates[-1] and not fourth_is_slim:
+                        return None if light_only else job
                     self.assertEqual(light_only, slim_fill or job == candidates[-1])
                 return job
 
@@ -1088,7 +1097,7 @@ class DirectRoutingTest(unittest.TestCase):
             self.assertEqual(statuses, {0, 1})
 
     def admission(self, occupied, fleet, pool, *, root=31 * 1024**3,
-                  memory=14 * 1024**3, metadata=4, mode="rw", extra=0):
+                  memory=14 * 1024**3, metadata=4, mode="rw", extra=0, **options):
         chunk = 64 * 1024
         total = 120 * 1024**3 // chunk
         sectors = total * (chunk // 512)
@@ -1101,7 +1110,14 @@ class DirectRoutingTest(unittest.TestCase):
             patch.object(Path, "read_text", return_value=f"MemAvailable: {memory // 1024} kB"),
             patch.object(strix_pilot.shutil, "disk_usage", return_value=Mock(free=root)),
         ):
-            return strix_pilot.admission_budget(Path("/synthetic"), occupied, extra, storage)
+            return strix_pilot.admission_budget(Path("/synthetic"), occupied, extra, storage, **options)
+
+    def test_mixed_first_guest_uses_its_own_cap_and_host_reserve(self):
+        gib = strix_pilot.GIB
+        required = strix_pilot.MIXED_SLIM_LIMIT + strix_pilot.THREE_ORDINARY_HOST_MEMORY_RESERVE
+        self.admission(set(), 60 * gib, 60 * gib, memory=required, minimum_memory=required)
+        with self.assertRaises(strix_pilot.InsufficientMemory):
+            self.admission(set(), 60 * gib, 60 * gib, memory=required - 1024, minimum_memory=required)
 
     def test_admission_checks_both_storage_legs_at_each_occupancy(self):
         gib = 1024**3
