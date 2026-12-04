@@ -862,6 +862,37 @@ class DirectRoutingTest(unittest.TestCase):
         self.assertFalse(strix_pilot.mixed_light_job(route, {"name": "validation / quality"}, "b" * 40))
         self.assertFalse(strix_pilot.mixed_light_job(route, {"name": "validation / auth_1"}, digest))
 
+    def test_mixed_scheduler_fills_four_and_checks_light_jobs_for_the_last_slot(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            candidates = [(0, 700 + index, 900 + index) for index in range(4)]
+            def queued(routes, cursor, exclude, *, light_only=False):
+                job = next((job for job in candidates if job not in exclude), None)
+                if job is not None:
+                    self.assertEqual(light_only, job == candidates[-1])
+                return job
+
+            def worker(args):
+                (root / str(args.job_id)).touch()
+                deadline = time.monotonic() + 8
+                while time.monotonic() < deadline:
+                    if all((root / str(job[-1])).exists() for job in candidates):
+                        return 0
+                    time.sleep(0.02)
+                return 2
+
+            with (
+                patch.object(strix_pilot, "FLEET_STATE", root),
+                patch.object(strix_pilot, "mixed_slots_enabled", return_value=True),
+                patch.object(strix_pilot, "light_slot_enabled", return_value=False),
+                patch.object(strix_pilot, "run", side_effect=worker),
+                patch.object(strix_pilot, "next_queued_job", side_effect=queued),
+            ):
+                statuses, _ = strix_pilot.run_parallel(
+                    root / "routes.json", [self.route], candidates[0], Event(),
+                )
+            self.assertEqual(statuses, {0})
+
     def test_lab_light_profile_requires_its_qualified_workflow(self):
         workflow = "fb048fa31ecec128f2518f847eb67d04307e3705"
         self.assertTrue(strix_pilot.light_workflow(Route(strix_pilot.LAB, 101, 201, workflow)))
