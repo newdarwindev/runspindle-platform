@@ -19,7 +19,13 @@ class ManagerTests(unittest.TestCase):
         cfg = config()
         self.assertEqual(tuple(cfg["repositories"]), REPOSITORIES)
         with self.assertRaises(ValueError):
-            validate_config(cfg | {"repositories": cfg["repositories"] + ["Kozinas/tmux_ssh_local_translate"]})
+            validate_config(
+                cfg
+                | {
+                    "repositories": cfg["repositories"]
+                    + ["Kozinas/tmux_ssh_local_translate"]
+                }
+            )
 
     def manager(self, directory: str) -> tuple[Manager, Mock]:
         backend = Mock()
