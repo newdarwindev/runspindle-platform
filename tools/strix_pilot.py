@@ -76,6 +76,8 @@ COMPACT_PROFILE_FLAG = Path("/etc/runspindle-fleet/enable-compact-profile")
 PARALLEL_HOST_MEMORY_RESERVE = 2 * GIB
 THREE_ORDINARY_HOST_MEMORY_RESERVE = 4 * GIB
 MIXED_SLIM_LIMIT = 2304 * 1024**2
+SLIM_FILL_SECONDS = 120
+SLIM_FILL_COOLDOWN_SECONDS = 300
 MIXED_MEMORY_LIMIT = 3 * GIB
 MIXED_MEDIUM_LIMIT = 4608 * 1024**2
 MIXED_FLEET_MEMORY_LIMIT = 21 * GIB
@@ -1081,6 +1083,23 @@ def reserve_guest_disk(used_slots, disk_free, extra_disk):
     return reserve
 
 
+def available_memory():
+    return next(
+        int(line.split()[1]) * 1024 for line in Path("/proc/meminfo").read_text().splitlines()
+        if line.startswith("MemAvailable:")
+    )
+
+
+def slim_fill_has_headroom(available):
+    """Prefer four slim guests only when substituting a heavy guest would not fit."""
+    reserve = THREE_ORDINARY_HOST_MEMORY_RESERVE
+    return (
+        reserve + 4 * MIXED_SLIM_LIMIT
+        <= available
+        < reserve + 3 * MIXED_SLIM_LIMIT + STANDARD_GUEST_MEMORY_LIMIT
+    )
+
+
 def observe_capacity(directory, storage_identity):
     disks = storage_identity(directory)
     table = subprocess.check_output(
@@ -1100,10 +1119,7 @@ def observe_capacity(directory, storage_identity):
             or not 0 <= meta_used * 5 < meta_total * 4):
         raise ValueError("shared thin pool usage exceeds the admission limits")
     filesystem_free = min(disks.values())
-    memory = next(
-        int(line.split()[1]) * 1024 for line in Path("/proc/meminfo").read_text().splitlines()
-        if line.startswith("MemAvailable:")
-    )
+    memory = available_memory()
     if memory <= 0 or filesystem_free < 0:
         raise ValueError("unusable memory or filesystem reading")
     return {
@@ -1962,7 +1978,7 @@ def run_worker(args):
         raise SystemExit(2) from error
 
 
-def run_parallel(routes_path, routes, first, stopping, *, verified_image=None):
+def run_parallel(routes_path, routes, first, stopping, *, verified_image=None, slim_fill=False):
     # Workers inherit the fleet lock, keeping other controllers excluded even
     # if the watcher dies. Each worker opens its own SQLite connection.
     if routes_path.parent != FLEET_STATE or FLEET_STATE.resolve(strict=True) != FLEET_STATE:
@@ -1970,6 +1986,7 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None):
     light_enabled = light_slot_enabled()
     mixed = mixed_slots_enabled()
     capacity = 4 if mixed else 3 if third_ordinary_slot_enabled() or light_enabled else 2
+    slim_fill_until = time.monotonic() + SLIM_FILL_SECONDS if mixed and slim_fill else 0
     batch = uuid4().hex
     process_context = get_context("fork")
     batch_stopping = process_context.Event()
@@ -2054,6 +2071,8 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None):
                     workers[worker] = candidate
                     if light_workflow(routes[index]):
                         light_workers.add(worker)
+                    if len(workers) == capacity:
+                        slim_fill_until = 0
                     if (capacity == 3 and len(workers) == 2) or mixed:
                         next_poll = 0
                     attempted.add(candidate)
@@ -2061,8 +2080,9 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None):
                 elif workers and len(workers) < capacity and (
                     light_fallback or time.monotonic() >= next_poll
                 ):
+                    filling_slim = mixed and time.monotonic() < slim_fill_until
                     light_only = (
-                        mixed and (len(workers) == 3 or deferred_memory_candidate is not None)
+                        mixed and (filling_slim or len(workers) == 3 or deferred_memory_candidate is not None)
                     ) or (len(workers) == 1 and light_fallback)
                     if light_enabled and len(workers) == 2:
                         possible_light_worker = light_workers or any(
@@ -2088,6 +2108,13 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None):
                     candidate = next_queued_job(
                         routes, (cursor + 1) % len(routes), exclude=excluded, **queue_options,
                     )
+                    if candidate is None and filling_slim and len(workers) < 3:
+                        # An empty slim queue should never idle available capacity.
+                        slim_fill_until = 0
+                        light_only = False
+                        candidate = next_queued_job(
+                            routes, (general_index + 1) % len(routes), exclude=excluded,
+                        )
                     if candidate:
                         if light_only:
                             light_index = candidate[0]
@@ -2132,6 +2159,7 @@ def watch(routes_path, stopping, *, reuse_boot_digest=False):
     needs_cursor = True
     rate_limit_delay = 300
     verified_image = None
+    next_slim_fill = 0
     while not stopping.is_set():
         try:
             pending_repositories = run(argparse.Namespace(lane="cleanup"))
@@ -2148,7 +2176,20 @@ def watch(routes_path, stopping, *, reuse_boot_digest=False):
                  and (previous_workflow is None or route.workflow_id == previous_workflow)),
                 0,
             )
-            candidate = next_queued_job(routes, cursor)
+            slim_fill = False
+            candidate = None
+            if mixed_slots_enabled() and time.monotonic() >= next_slim_fill:
+                try:
+                    has_headroom = slim_fill_has_headroom(available_memory())
+                except (OSError, ValueError, StopIteration):
+                    has_headroom = False
+                if has_headroom:
+                    candidate = next_queued_job(routes, cursor, light_only=True)
+                    slim_fill = candidate is not None
+                    if slim_fill:
+                        next_slim_fill = time.monotonic() + SLIM_FILL_COOLDOWN_SECONDS
+            if candidate is None:
+                candidate = next_queued_job(routes, cursor)
             if stopping.is_set():
                 break
             if candidate is None:
@@ -2174,6 +2215,7 @@ def watch(routes_path, stopping, *, reuse_boot_digest=False):
                 verified_image = None
             statuses, (previous_repository, previous_workflow) = run_parallel(
                 routes_path, routes, candidate, stopping, verified_image=verified_image,
+                **({"slim_fill": True} if slim_fill else {}),
             )
             if 3 in statuses:
                 raise GitHubRateLimited("GitHub rate-limited a parallel worker")

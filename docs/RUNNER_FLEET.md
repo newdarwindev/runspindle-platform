@@ -249,6 +249,10 @@ for those tiers are 2.5, 4, and 6 GiB respectively. The 2.25 GiB slim
 cgroup with 1.75 GiB of guest RAM is restricted to pinned aggregates,
 Runspindle and Platform mutations, and Platform Rust. When admission
 rejects a job on RAM, the dispatcher looks for that smaller class.
+If a fresh batch has enough RAM for four slim guests but would fall short
+with an ordinary guest, the dispatcher can open with slim jobs for up to
+two minutes, at most once every five minutes. It resumes normal ordering
+as soon as all slots are assigned or the slim queue runs out.
 Different repositories may overlap guest boot after the launch has a
 verified cgroup. Jobs still pass the same isolation and repository
 registration checks before enrollment. Changing the mixed

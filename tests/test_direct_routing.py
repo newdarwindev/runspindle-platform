@@ -890,14 +890,27 @@ class DirectRoutingTest(unittest.TestCase):
         self.assertFalse(ready(peer, "other", "runspindle-core", True, overlap_boot=True))
         self.assertFalse(ready(peer, "batch", "runspindle-core", True))
 
+    def test_slim_fill_requires_four_slim_budgets_but_not_full_mixed_budget(self):
+        gib = strix_pilot.GIB
+        self.assertFalse(strix_pilot.slim_fill_has_headroom(13 * gib - 1))
+        self.assertTrue(strix_pilot.slim_fill_has_headroom(13 * gib))
+        self.assertTrue(strix_pilot.slim_fill_has_headroom(16 * gib))
+        self.assertFalse(strix_pilot.slim_fill_has_headroom(18 * gib))
+
     def test_mixed_scheduler_fills_four_and_checks_light_jobs_for_the_last_slot(self):
+        self.assert_mixed_fill(slim_fill=False)
+
+    def test_pressure_window_prefers_slim_through_four_admissions(self):
+        self.assert_mixed_fill(slim_fill=True)
+
+    def assert_mixed_fill(self, *, slim_fill):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             candidates = [(0, 700 + index, 900 + index) for index in range(4)]
             def queued(routes, cursor, exclude, *, light_only=False):
                 job = next((job for job in candidates if job not in exclude), None)
                 if job is not None:
-                    self.assertEqual(light_only, job == candidates[-1])
+                    self.assertEqual(light_only, slim_fill or job == candidates[-1])
                 return job
 
             def worker(args):
@@ -917,7 +930,7 @@ class DirectRoutingTest(unittest.TestCase):
                 patch.object(strix_pilot, "next_queued_job", side_effect=queued),
             ):
                 statuses, _ = strix_pilot.run_parallel(
-                    root / "routes.json", [self.route], candidates[0], Event(),
+                    root / "routes.json", [self.route], candidates[0], Event(), slim_fill=slim_fill,
                 )
             self.assertEqual(statuses, {0})
 
