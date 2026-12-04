@@ -1142,6 +1142,12 @@ class DirectRoutingTest(unittest.TestCase):
             self.assertEqual(statuses, {0, strix_pilot.CAPACITY_DEFERRED})
 
     def test_small_ram_shortfall_gets_early_retry_while_peer_remains_live(self):
+        self.assert_early_parallel_retry(strix_pilot.NearMemoryLimit, "CAPACITY_RECHECK_SECONDS")
+
+    def test_starting_peer_gets_early_retry_while_peer_remains_live(self):
+        self.assert_early_parallel_retry(strix_pilot.PeerStarting, "PEER_STARTING_RECHECK_SECONDS")
+
+    def assert_early_parallel_retry(self, temporary_error, retry_interval):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             first, second = (0, 700, 900), (0, 700, 901)
@@ -1152,7 +1158,7 @@ class DirectRoutingTest(unittest.TestCase):
                 if args.job_id == second[2]:
                     if not deferred.exists():
                         deferred.touch()
-                        raise strix_pilot.NearMemoryLimit("test headroom")
+                        raise temporary_error("test temporary admission deferral")
                     finished.touch()
                     return 0
                 deadline = time.monotonic() + 7
@@ -1166,7 +1172,7 @@ class DirectRoutingTest(unittest.TestCase):
             with (
                 patch.object(strix_pilot, "FLEET_STATE", root),
                 patch.object(strix_pilot, "light_slot_enabled", return_value=False),
-                patch.object(strix_pilot, "CAPACITY_RECHECK_SECONDS", 0),
+                patch.object(strix_pilot, retry_interval, 0),
                 patch.object(strix_pilot, "run", side_effect=job),
                 patch.object(strix_pilot, "next_queued_job", side_effect=queued),
             ):

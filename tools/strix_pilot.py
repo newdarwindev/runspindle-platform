@@ -74,6 +74,8 @@ VACANT_SLOT_POLL_SECONDS = 60
 CAPACITY_DEFERRED = 4
 CAPACITY_RECHECK = 5
 MEMORY_DEFERRED = 6
+PEER_STARTING = 7
+PEER_STARTING_RECHECK_SECONDS = 5
 CAPACITY_RECHECK_SECONDS = 15
 RAM_RECHECK_SHORTFALL = 768 * 1024**2
 CANARY = "newdarwindev/runspindle-strix-ci-canary"
@@ -1802,7 +1804,10 @@ def run_worker(args):
     except GitHubRateLimited as error:
         print(str(error), flush=True)
         raise SystemExit(3) from error
-    except (PeerStarting, NearMemoryLimit) as error:
+    except PeerStarting as error:
+        deferred(error, "peer_starting")
+        raise SystemExit(PEER_STARTING) from error
+    except NearMemoryLimit as error:
         deferred(error, "capacity_recheck")
         raise SystemExit(CAPACITY_RECHECK) from error
     except InsufficientMemory as error:
@@ -1851,7 +1856,9 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None):
                     if not worker.is_alive():
                         worker.join()
                         code = worker.exitcode
-                        deferred = code in (CAPACITY_DEFERRED, CAPACITY_RECHECK, MEMORY_DEFERRED)
+                        deferred = code in (
+                            CAPACITY_DEFERRED, CAPACITY_RECHECK, MEMORY_DEFERRED, PEER_STARTING,
+                        )
                         statuses.add(CAPACITY_DEFERRED if deferred else code)
                         finished = workers.pop(worker)
                         light_workers.discard(worker)
@@ -1873,6 +1880,8 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None):
                                 memory_alternative_tried = True
                                 deferred_memory_candidate = finished
                                 next_poll = 0
+                            elif code == PEER_STARTING:
+                                next_poll = now + PEER_STARTING_RECHECK_SECONDS
                             elif code == CAPACITY_RECHECK:
                                 next_poll = now + CAPACITY_RECHECK_SECONDS
                             else:
