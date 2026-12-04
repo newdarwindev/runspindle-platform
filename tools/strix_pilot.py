@@ -3,7 +3,7 @@
 import argparse
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack, closing, nullcontext
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 import fcntl
 from functools import lru_cache
 import hashlib
@@ -1031,11 +1031,29 @@ def peer_ready_for_admission(peer, batch, repository, overlap_preparation, *, ov
     if peer["details"].get("direct_batch") != batch:
         return False
     phase = peer["phase"]
-    boot_ready = overlap_boot and phase == "starting" and peer["details"].get("boot_admitted") is True
-    return phase == "registered" or (
-        overlap_preparation and (phase == "isolated" or boot_ready)
-        and peer["repository"] != repository
+    boot_ready = overlap_boot and phase in ("starting", "isolated") and peer["details"].get("boot_admitted") is True
+    return phase == "registered" or boot_ready or (
+        overlap_preparation and phase == "isolated" and peer["repository"] != repository
     )
+
+
+def verify_owned_runners(active, repository, runners_path):
+    short = repository.removeprefix("newdarwindev/")
+    owned = {
+        row["runner_name"]: row["details"].get("runner_id") for row in active
+        if row["repository"] == short
+    }
+    if any(owned.get(row["name"]) != row["id"] for row in inventory(api, runners_path, "runners")):
+        raise RoutingError("another runner is already registered")
+
+
+@contextmanager
+def repository_registration(state, directory, route, runners_path):
+    """Serialize registration through the durable runner-ID write, not guest boot."""
+    with (directory / f"registration-{route.repository_id}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        verify_owned_runners(state.active(), route.repository, runners_path)
+        yield
 
 
 def peer_has_stopped(peer, guest):
@@ -1366,11 +1384,8 @@ def run(args):
                     f"available_bytes={available} required_bytes={memory_needed})"
                 )
             verify_network()
-            owned = {r["runner_name"]: r["details"].get("runner_id") for r in active
-                     if r["repository"] == repo.removeprefix("newdarwindev/")}
-            if any(owned.get(row["name"]) != row["id"]
-                   for row in inventory(api, runners_path, "runners")):
-                raise RoutingError("another runner is already registered")
+            if not mixed:
+                verify_owned_runners(active, repo, runners_path)
             prepared = prepared_demo_job(prepared_layer, repo, job, workflow_blob)
             image, image_sha, manifest = IMAGE, IMAGE_SHA, MANIFEST
             if prepared:
@@ -1570,9 +1585,13 @@ def run(args):
                     ))
                     start_listener(ssh, admit=admit)
                 else:
+                    guard = nullcontext
+                    if mixed:
+                        guard = lambda: repository_registration(state, STATE_DIRECTORY, route, runners_path)
                     enroll_job(
                         api, api, ssh, route, args.run_id, args.job_id, name,
                         actor_ids={OWNER}, verify_guest=verify_guest, record_runner=record_runner,
+                        registration_guard=guard,
                     )
                 elapsed("enrollment")
                 admission.close()

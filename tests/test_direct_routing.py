@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from dataclasses import asdict
 import hashlib
 import fcntl
@@ -361,6 +362,31 @@ class DirectRoutingTest(unittest.TestCase):
                 )
             record.assert_called_once_with(52)
             listen.assert_not_called()
+
+    def test_registration_guard_covers_runner_id_write_and_releases_before_listener(self):
+        actions = []
+
+        @contextmanager
+        def guard():
+            actions.append("lock")
+            yield
+            actions.append("unlock")
+
+        def configure(*args, **kwargs):
+            actions.append("configure")
+            return 52
+
+        with (
+            patch.object(direct_routing, "configure", side_effect=configure),
+            patch.object(direct_routing, "start_listener", side_effect=lambda *a, **k: actions.append("listen")),
+        ):
+            direct_routing.enroll_job(
+                self.read, Mock(), Mock(), self.route, 300, 401,
+                "runspindle-fleet-" + "f" * 32, actor_ids={42},
+                verify_guest=Mock(), record_runner=lambda value: actions.append(value),
+                registration_guard=guard,
+            )
+        self.assertEqual(actions, ["lock", "configure", 52, "unlock", "listen"])
 
     def test_additional_workflow_revision_is_bound_to_attempt(self):
         route = Route(self.route.repository, 100, 200, "a" * 40, ["b" * 40])
@@ -879,14 +905,14 @@ class DirectRoutingTest(unittest.TestCase):
         self.assertEqual(budget("runspindle-core", "mutation_1"), ordinary)
         self.assertEqual(budget("runspindle-core", "quality", "b" * 40), ordinary)
 
-    def test_boot_overlap_requires_verified_start_and_a_different_repository(self):
+    def test_boot_overlap_requires_verified_start_in_the_same_batch(self):
         details = {"direct_batch": "batch"}
         peer = {"details": details, "phase": "starting", "repository": "runspindle"}
         ready = strix_pilot.peer_ready_for_admission
         self.assertFalse(ready(peer, "batch", "runspindle-core", True, overlap_boot=True))
         details["boot_admitted"] = True
         self.assertTrue(ready(peer, "batch", "runspindle-core", True, overlap_boot=True))
-        self.assertFalse(ready(peer, "batch", "runspindle", True, overlap_boot=True))
+        self.assertTrue(ready(peer, "batch", "runspindle", True, overlap_boot=True))
         self.assertFalse(ready(peer, "other", "runspindle-core", True, overlap_boot=True))
         self.assertFalse(ready(peer, "batch", "runspindle-core", True))
 

@@ -253,7 +253,8 @@ If a fresh batch has enough RAM for four slim guests but would fall short
 with an ordinary guest, the dispatcher can open with slim jobs for up to
 two minutes, at most once every five minutes. It resumes normal ordering
 as soon as all slots are assigned or the slim queue runs out.
-Different repositories may overlap guest boot after the launch has a
-verified cgroup. Jobs still pass the same isolation and repository
-registration checks before enrollment. Changing the mixed
+Jobs may overlap guest boot after the launch has a verified cgroup.
+GitHub registration is serialized per repository until the runner ID
+is recorded in the host ledger. Jobs pass isolation, runner inventory,
+and exact job identity checks before the listener starts. Changing the mixed
 network while any slot is live is refused.

@@ -1,5 +1,6 @@
 """Admission checks for a repository's disposable Strix runner."""
 
+from contextlib import nullcontext
 import re
 
 from .github_jobs import DEMO, LAB, NEXT, PARTITIONS, RoutingError, inventory, observe_push, positive
@@ -73,7 +74,7 @@ def queued_jobs(api, route, run_id, *, actor_ids, confirm_attempt=True):
 
 
 def enroll_job(read_api, runner_api, ssh, route, run_id, job_id, runner_name, *,
-               actor_ids, verify_guest, record_runner):
+               actor_ids, verify_guest, record_runner, registration_guard=nullcontext):
     """Enroll one isolated guest under the fleet lock and durable reservation."""
     attempt, jobs = queued_jobs(read_api, route, run_id, actor_ids=actor_ids)
     intended = next((job for job in jobs if job["id"] == job_id), None)
@@ -89,9 +90,10 @@ def enroll_job(read_api, runner_api, ssh, route, run_id, job_id, runner_name, *,
         ):
             raise RoutingError("requested job changed before listener startup")
 
-    runner_id = configure(
-        runner_api, ssh, route.repository, route.repository_id, runner_name, label, admit=admit,
-    )
-    record_runner(runner_id)
+    with registration_guard():
+        runner_id = configure(
+            runner_api, ssh, route.repository, route.repository_id, runner_name, label, admit=admit,
+        )
+        record_runner(runner_id)
     start_listener(ssh, admit=admit)
     return runner_id
