@@ -1102,7 +1102,7 @@ class DirectRoutingTest(unittest.TestCase):
             with (
                 patch.object(strix_pilot, "FLEET_STATE", root),
                 patch.object(strix_pilot, "light_slot_enabled", return_value=True),
-                patch.object(strix_pilot, "enabled_flag", return_value=True),
+                patch.object(strix_pilot, "enabled_flag", side_effect=lambda path: path == strix_pilot.COMPACT_PROFILE_FLAG),
                 patch.object(strix_pilot, "run", side_effect=worker),
                 patch.object(strix_pilot, "next_queued_job", side_effect=[deferred, compact, None]) as queue,
             ):
