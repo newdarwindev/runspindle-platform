@@ -33,6 +33,8 @@ SUPPORT = Path("/home/standard/Projects/runspindle-platform-automatic-fleet-2026
 LIGHT_SUPPORT = Path("/home/standard/Projects/runspindle-platform-strix-three-slot-support-20261120")
 LIGHT_SUPPORT_SHA = "51a31d553af6ae0b88aac4a2e393d4daf5396f07"
 LIGHT_SLOT_FLAG = Path("/etc/runspindle-fleet/enable-light-slot")
+THIRD_SLOT_FLAG = Path("/etc/runspindle-fleet/enable-third-ordinary-slot")
+THIRD_SLOT_HELPER_SHA = "b72a457160c01ec0163895d4ad50bfb619839be5f171c0e8059997ca98dc6efa"
 LIGHT_WORKFLOWS = {
     NEXT: "43ee0025394d8d2d4cd3d69f4822381d541b1fe4",
     LAB: "fb048fa31ecec128f2518f847eb67d04307e3705",
@@ -70,6 +72,7 @@ STANDARD_GUEST_MEMORY_LIMIT = 7 * 1024**3
 COMPACT_MEMORY_LIMIT = 4608 * 1024**2
 COMPACT_PROFILE_FLAG = Path("/etc/runspindle-fleet/enable-compact-profile")
 PARALLEL_HOST_MEMORY_RESERVE = 2 * GIB
+THREE_ORDINARY_HOST_MEMORY_RESERVE = 5 * GIB
 VACANT_SLOT_POLL_SECONDS = 60
 CAPACITY_DEFERRED = 4
 CAPACITY_RECHECK = 5
@@ -696,6 +699,13 @@ def light_slot_enabled():
     return enabled_flag(LIGHT_SLOT_FLAG)
 
 
+def third_ordinary_slot_enabled():
+    enabled = enabled_flag(THIRD_SLOT_FLAG)
+    if enabled and light_slot_enabled():
+        raise RoutingError("the third slot must use one memory profile")
+    return enabled
+
+
 def prepared_demo_job(enabled, repository, job, workflow_blob):
     return (
         enabled and repository == DEMO and job.get("name") == "verify"
@@ -820,6 +830,8 @@ def light_profile_job(route, job, workflow_blob):
 
 
 def slot_memory_limit(slot):
+    if third_ordinary_slot_enabled():
+        return STANDARD_GUEST_MEMORY_LIMIT
     if slot == 2:
         return LIGHT_MEMORY_LIMIT
     return GUEST_MEMORY_LIMIT if light_slot_enabled() else STANDARD_GUEST_MEMORY_LIMIT
@@ -1054,9 +1066,11 @@ def admission_budget(directory, occupied_slots, extra_disk, storage_identity):
 def run(args):
     if socket.gethostname().split(".")[0] != "kali-strix1":
         raise RuntimeError("expected kali-strix1")
-    expanded = light_slot_enabled()
-    prepared_layer = expanded and enabled_flag(DEMO_LAYER_FLAG)
-    compact_enabled = expanded and enabled_flag(COMPACT_PROFILE_FLAG)
+    third_ordinary = third_ordinary_slot_enabled()
+    light_enabled = light_slot_enabled()
+    expanded = light_enabled or third_ordinary
+    prepared_layer = light_enabled and enabled_flag(DEMO_LAYER_FLAG)
+    compact_enabled = light_enabled and enabled_flag(COMPACT_PROFILE_FLAG)
     if compact_enabled:
         support, expected = COMPACT_SUPPORT, COMPACT_SUPPORT_SHA
     elif prepared_layer:
@@ -1087,16 +1101,20 @@ def run(args):
     compact_identity = None
     host_helper.run = network_read
 
+    def verify_network():
+        if third_ordinary:
+            return installed_helper("verify-network")
+        return host_helper.verify_network()
+
     def read_only_helper(command, *values):
         if command == "verify-network":
-            return host_helper.verify_network()
+            return verify_network()
         if command not in ("observe", "start", "stop"):
             raise RuntimeError("unsupported fleet helper operation")
         if command == "start" and compact_identity is not None and values[1] == compact_identity:
             command = "start-compact"
         return installed_helper(command, *values)
 
-    backend.helper = read_only_helper
     route = getattr(args, "route", None)
     if args.lane == "host":
         route = Route(HOST, REPOS[HOST], HOST_WORKFLOW, args.workflow_blob)
@@ -1112,10 +1130,16 @@ def run(args):
         return found[0], attempt.workflow_blob
 
     manager_stopped()
-    verify_host_lifetime_policy()
+    if third_ordinary:
+        if backend.digest(backend.HELPER) != THIRD_SLOT_HELPER_SHA:
+            raise RoutingError("third-slot host helper differs from the reviewed revision")
+        verify_network()
+    else:
+        verify_host_lifetime_policy()
     validate_state_directory(STATE_DIRECTORY)
     state = State(STATE_DIRECTORY)
     runners_path = f"/repos/{repo}/actions/runners"
+    backend.helper = read_only_helper
     try:
         batch = getattr(args, "batch", None)
         with (nullcontext() if batch else state.lock()), ExitStack() as admission:
@@ -1170,8 +1194,10 @@ def run(args):
             if IMAGE.lstat().st_nlink != 1:
                 raise RoutingError("guest backing image must have one link for original retention")
             job, workflow_blob = lookup()
-            light_job = expanded and batch and light_profile_job(route, job, workflow_blob)
-            eligible_slots = (2, 0, 1) if light_job else (0, 1)
+            light_job = light_enabled and batch and light_profile_job(route, job, workflow_blob)
+            eligible_slots = (0, 1, 2) if third_ordinary and batch else (0, 1)
+            if light_job:
+                eligible_slots = (2, 0, 1)
             used_slots = {peer["slot"] for peer in occupied}
             slot = next((choice for choice in eligible_slots if choice not in used_slots), None)
             if slot is None:
@@ -1190,13 +1216,17 @@ def run(args):
                 and disk_free >= seed_threshold
             )
             # Reserve the guest cgroup limit in full, as well as the
-            # peer's unused limit, and 2 GiB for the host in parallel mode.
+            # peer's unused limit, and the host reserve for this profile.
             compact = (
                 compact_enabled and batch and slot in (0, 1)
                 and (light_job or compact_profile_job(repo, job, workflow_blob))
             )
             memory_limit = COMPACT_MEMORY_LIMIT if compact else slot_memory_limit(slot)
-            memory_needed = memory_limit + PARALLEL_HOST_MEMORY_RESERVE
+            host_memory_reserve = (
+                THREE_ORDINARY_HOST_MEMORY_RESERVE if third_ordinary
+                else PARALLEL_HOST_MEMORY_RESERVE
+            )
+            memory_needed = memory_limit + host_memory_reserve
             for peer in active:
                 guest = installed_helper("observe", peer["slot"])
                 if expanded and peer_has_stopped(peer, guest):
@@ -1222,11 +1252,11 @@ def run(args):
                 shortage = memory_needed - available
                 error = NearMemoryLimit if shortage <= RAM_RECHECK_SHORTFALL else InsufficientMemory
                 raise error(
-                    "parallel dispatch would consume the 2 GiB host RAM reserve "
+                    f"parallel dispatch would consume the {host_memory_reserve // GIB} GiB host RAM reserve "
                     f"(slot={slot} repository={repo} job={job['id']} "
                     f"available_bytes={available} required_bytes={memory_needed})"
                 )
-            host_helper.verify_network()
+            verify_network()
             owned = {r["runner_name"]: r["details"].get("runner_id") for r in active
                      if r["repository"] == repo.removeprefix("newdarwindev/")}
             if any(owned.get(row["name"]) != row["id"]
@@ -1826,7 +1856,8 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None):
     # if the watcher dies. Each worker opens its own SQLite connection.
     if routes_path.parent != FLEET_STATE or FLEET_STATE.resolve(strict=True) != FLEET_STATE:
         raise RoutingError("parallel dispatch requires the canonical fleet state directory")
-    capacity = 3 if light_slot_enabled() else 2
+    light_enabled = light_slot_enabled()
+    capacity = 3 if third_ordinary_slot_enabled() or light_enabled else 2
     batch = uuid4().hex
     process_context = get_context("fork")
     batch_stopping = process_context.Event()
@@ -1865,13 +1896,13 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None):
                         if deferred:
                             attempted.discard(finished)
                             if (
-                                capacity == 3 and len(workers) == 1
+                                light_enabled and len(workers) == 1
                                 and not light_workers and not light_workflow(routes[finished[0]])
                             ):
                                 light_fallback = True
                             now = time.monotonic()
                             if (
-                                code == MEMORY_DEFERRED and capacity == 3
+                                code == MEMORY_DEFERRED and light_enabled
                                 and not memory_alternative_tried
                                 and (len(workers) == 2 or (len(workers) == 1 and light_workers))
                             ):
@@ -1915,7 +1946,7 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None):
                     light_fallback or time.monotonic() >= next_poll
                 ):
                     light_only = len(workers) == 1 and light_fallback
-                    if len(workers) == 2:
+                    if light_enabled and len(workers) == 2:
                         possible_light_worker = light_workers or any(
                             light_aggregate_workflow(routes[index], routes[index].workflow_blob)
                             for index, _, _ in workers.values()

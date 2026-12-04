@@ -844,20 +844,26 @@ class DirectRoutingTest(unittest.TestCase):
         self.assertFalse(strix_pilot.light_workflow(Route(strix_pilot.LAB, 101, 201, "f" * 40)))
         self.assertFalse(strix_pilot.light_workflow(Route(strix_pilot.NEXT, 101, 201, workflow)))
 
-    def test_third_worker_can_start_while_two_general_workers_are_live(self):
+    def test_third_light_worker_can_start_while_two_general_workers_are_live(self):
+        self.assert_third_worker_runs(light=True)
+
+    def test_third_ordinary_worker_can_start_while_two_general_workers_are_live(self):
+        self.assert_third_worker_runs(light=False)
+
+    def assert_third_worker_runs(self, *, light):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             routes = [self.route, Route(
                 strix_pilot.NEXT, 101, 201, strix_pilot.LIGHT_WORKFLOWS[strix_pilot.NEXT],
             )]
-            first, second, third = (0, 700, 900), (0, 700, 901), (1, 701, 902)
+            first, second, third = (0, 700, 900), (0, 700, 901), (1 if light else 0, 701, 902)
 
             def queued(approved, cursor, exclude, *, light_only=False, active_single_runs=()):
                 if second not in exclude:
                     self.assertFalse(light_only)
                     return second
                 if third not in exclude:
-                    self.assertTrue(light_only)
+                    self.assertEqual(light_only, light)
                     return third
                 return None
 
@@ -872,7 +878,8 @@ class DirectRoutingTest(unittest.TestCase):
 
             with (
                 patch.object(strix_pilot, "FLEET_STATE", root),
-                patch.object(strix_pilot, "light_slot_enabled", return_value=True),
+                patch.object(strix_pilot, "light_slot_enabled", return_value=light),
+                patch.object(strix_pilot, "third_ordinary_slot_enabled", return_value=not light),
                 patch.object(strix_pilot, "run", side_effect=worker),
                 patch.object(strix_pilot, "next_queued_job", side_effect=queued),
             ):

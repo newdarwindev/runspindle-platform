@@ -213,3 +213,21 @@ offline ledger. Its live entry point remains disabled: server assignment
 enforcement and complete external-writer fencing are unavailable. Synthetic
 checks do not qualify GitHub assignment or enable campaign execution. Ordinary
 repository-queue behavior, workflows and operational state are unchanged.
+
+### Strix direct-dispatch capacity
+
+The optional root-owned `/etc/runspindle-fleet/enable-third-ordinary-slot`
+selects three ordinary disposable slots for the direct dispatcher. It is
+mutually exclusive with the light-slot profile. All three ordinary VMs have
+four vCPUs, 6 GiB of guest RAM and a 7 GiB cgroup limit. Admission charges
+unconsumed peer cgroup allowances and leaves 5 GiB of available host memory
+in parallel mode. The three-slot disk reserve is 99 GiB, with a separate
+30 GiB root floor. Workflow approvals and per-job labels still apply.
+
+Activation requires a drained dispatcher, the matching installed host helper,
+the dedicated slot 2 TAP and proxy, successful network preflight, and normal
+guest isolation checks. The third slot remains usable for reconciliation after
+the flag is removed. Rollback drains all guests before restoring the previous
+helper, network and dispatcher revision. A scheduler test checks three-way
+execution for both slot profiles. Host qualification requires overlapping
+isolated guests and verified teardown on the deployed revision.
