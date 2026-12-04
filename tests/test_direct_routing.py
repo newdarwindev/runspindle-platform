@@ -848,10 +848,13 @@ class DirectRoutingTest(unittest.TestCase):
 
         ordinary, light = strix_pilot.STANDARD_GUEST_MEMORY_LIMIT, strix_pilot.MIXED_MEMORY_LIMIT
         medium = strix_pilot.MIXED_MEDIUM_LIMIT
+        slim = strix_pilot.MIXED_SLIM_LIMIT
         heavy = [occupant(0, ordinary), occupant(1, ordinary)]
         self.assertEqual(strix_pilot.mixed_slot(heavy, ordinary), 2)
         self.assertEqual(strix_pilot.mixed_slot(heavy, light), 3)
-        self.assertEqual(strix_pilot.mixed_slot(heavy + [occupant(3, light)], light), 2)
+        self.assertIsNone(strix_pilot.mixed_slot(heavy + [occupant(3, light)], light))
+        self.assertEqual(strix_pilot.mixed_slot(heavy + [occupant(3, light)], slim), 2)
+        self.assertEqual(strix_pilot.mixed_slot([occupant(n, slim) for n in (3, 2, 0)], slim), 1)
         self.assertIsNone(strix_pilot.mixed_slot(heavy + [occupant(3, light)], medium))
         self.assertIsNone(strix_pilot.mixed_slot(heavy + [occupant(2, ordinary)], light))
         self.assertEqual(strix_pilot.mixed_slot([occupant(3, light), occupant(2, light)], light), 0)
@@ -866,15 +869,26 @@ class DirectRoutingTest(unittest.TestCase):
 
         ordinary, light = strix_pilot.STANDARD_GUEST_MEMORY_LIMIT, strix_pilot.MIXED_MEMORY_LIMIT
         medium = strix_pilot.MIXED_MEDIUM_LIMIT
-        self.assertEqual(budget("runspindle", "mutation_4"), light)
+        self.assertEqual(budget("runspindle", "mutation_4"), strix_pilot.MIXED_SLIM_LIMIT)
         self.assertEqual(budget("runspindle", "rust"), medium)
         self.assertEqual(budget("runspindle-platform", "component"), medium)
-        self.assertEqual(budget("runspindle-platform", "rust"), light)
+        self.assertEqual(budget("runspindle-platform", "rust"), strix_pilot.MIXED_SLIM_LIMIT)
         self.assertEqual(budget("runspindle-core", "component"), light)
         self.assertEqual(budget("runspindle-core", "rust"), ordinary)
         self.assertEqual(budget("runspindle-core", "auth_1"), ordinary)
         self.assertEqual(budget("runspindle-core", "mutation_1"), ordinary)
         self.assertEqual(budget("runspindle-core", "quality", "b" * 40), ordinary)
+
+    def test_boot_overlap_requires_verified_start_and_a_different_repository(self):
+        details = {"direct_batch": "batch"}
+        peer = {"details": details, "phase": "starting", "repository": "runspindle"}
+        ready = strix_pilot.peer_ready_for_admission
+        self.assertFalse(ready(peer, "batch", "runspindle-core", True, overlap_boot=True))
+        details["boot_admitted"] = True
+        self.assertTrue(ready(peer, "batch", "runspindle-core", True, overlap_boot=True))
+        self.assertFalse(ready(peer, "batch", "runspindle", True, overlap_boot=True))
+        self.assertFalse(ready(peer, "other", "runspindle-core", True, overlap_boot=True))
+        self.assertFalse(ready(peer, "batch", "runspindle-core", True))
 
     def test_mixed_scheduler_fills_four_and_checks_light_jobs_for_the_last_slot(self):
         with TemporaryDirectory() as directory:

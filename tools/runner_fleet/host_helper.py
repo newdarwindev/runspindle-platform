@@ -302,15 +302,16 @@ def observe(slot: int) -> dict[str, Any]:
 def start(slot: int, identity: str, *, profile="ordinary") -> None:
     slots = configured_slots()
     if (
-        slot not in slots or profile not in ("ordinary", "medium", "light")
+        slot not in slots or profile not in ("ordinary", "medium", "light", "slim")
         or (profile != "ordinary" and len(slots) != 4)
-        or (slot == 3 and profile != "light")
+        or (slot == 3 and profile not in ("light", "slim"))
     ):
         raise RuntimeError("Invalid slot or memory profile")
     ram_mib, cgroup_limit, vcpus = {
         "ordinary": ("6144", "7G", "4"),
         "medium": ("4096", "4608M", "4"),
         "light": ("2560", "3G", "2"),
+        "slim": ("1792", "2304M", "2"),
     }[profile]
     directory = ROOT / "slots" / str(slot)
     serial = directory / "serial.log"
@@ -532,7 +533,7 @@ def main() -> None:
         print(json.dumps(observe(int(sys.argv[2]))))
         return
     if (
-        command not in ("start", "start-light", "start-medium", "stop")
+        command not in ("start", "start-light", "start-medium", "start-slim", "stop")
         or len(sys.argv) != 4
         or sys.argv[2] not in (existing if command == "stop" else enabled)
         or not re.fullmatch("[0-9a-f]{32}", sys.argv[3])
@@ -543,6 +544,8 @@ def main() -> None:
         start(slot, sys.argv[3])
     elif command == "start-light":
         start(slot, sys.argv[3], profile="light")
+    elif command == "start-slim":
+        start(slot, sys.argv[3], profile="slim")
     elif command == "start-medium":
         start(slot, sys.argv[3], profile="medium")
     elif command == "stop":

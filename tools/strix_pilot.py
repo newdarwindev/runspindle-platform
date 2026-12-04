@@ -33,7 +33,7 @@ SUPPORT = Path("/home/standard/Projects/runspindle-platform-automatic-fleet-2026
 LIGHT_SUPPORT = Path("/home/standard/Projects/runspindle-platform-strix-three-slot-support-20261120")
 LIGHT_SUPPORT_SHA = "51a31d553af6ae0b88aac4a2e393d4daf5396f07"
 MIXED_SLOT_FLAG = Path("/etc/runspindle-fleet/enable-four-mixed-slots")
-MIXED_SLOT_HELPER_SHA = "ba0141dd02c38f1837e528f45d5869270bdb9069a8d57b7ad5136d2df7a409e9"
+MIXED_SLOT_HELPER_SHA = "29cdfc1a8f10372af78ceb77f34070aa405b0dcc5ffd2f106cf85752aebf3943"
 LIGHT_SLOT_FLAG = Path("/etc/runspindle-fleet/enable-light-slot")
 THIRD_SLOT_FLAG = Path("/etc/runspindle-fleet/enable-third-ordinary-slot")
 THIRD_SLOT_HELPER_SHA = "703d272c802926b97ddc8f7064ce0f09202c2998deed445236b439fa4e201cef"
@@ -75,6 +75,7 @@ COMPACT_MEMORY_LIMIT = 4608 * 1024**2
 COMPACT_PROFILE_FLAG = Path("/etc/runspindle-fleet/enable-compact-profile")
 PARALLEL_HOST_MEMORY_RESERVE = 2 * GIB
 THREE_ORDINARY_HOST_MEMORY_RESERVE = 4 * GIB
+MIXED_SLIM_LIMIT = 2304 * 1024**2
 MIXED_MEMORY_LIMIT = 3 * GIB
 MIXED_MEDIUM_LIMIT = 4608 * 1024**2
 MIXED_FLEET_MEMORY_LIMIT = 21 * GIB
@@ -729,15 +730,19 @@ def mixed_job_memory(route, job, workflow_blob):
 
     name = job.get("name")
     mutation = name in {f"validation / mutation_{index}" for index in range(1, 5)}
-    if name in ("validation / quality", "validation / strix-linux-x64"):
+    if name == "validation / strix-linux-x64":
+        return MIXED_SLIM_LIMIT
+    if name == "validation / quality":
         return MIXED_MEMORY_LIMIT
     if route.repository == "newdarwindev/runspindle-platform":
         if mutation or name == "validation / rust":
-            return MIXED_MEMORY_LIMIT
+            return MIXED_SLIM_LIMIT
         if name == "validation / component":
             return MIXED_MEDIUM_LIMIT
     if route.repository == "newdarwindev/runspindle":
-        if mutation or name == "validation / component":
+        if mutation:
+            return MIXED_SLIM_LIMIT
+        if name == "validation / component":
             return MIXED_MEMORY_LIMIT
         if name == "validation / rust":
             return MIXED_MEDIUM_LIMIT
@@ -746,19 +751,21 @@ def mixed_job_memory(route, job, workflow_blob):
     return STANDARD_GUEST_MEMORY_LIMIT
 
 
-def mixed_light_job(route, job, workflow_blob):
-    return mixed_job_memory(route, job, workflow_blob) == MIXED_MEMORY_LIMIT
+def mixed_slim_job(route, job, workflow_blob):
+    return mixed_job_memory(route, job, workflow_blob) == MIXED_SLIM_LIMIT
 
 
 def mixed_slot(occupied, memory_limit):
-    """Bound reserved guest memory and keep the fourth slot lightweight."""
+    """Reserve the fourth concurrent guest for the smallest qualified class."""
+    if len(occupied) >= 3 and memory_limit != MIXED_SLIM_LIMIT:
+        return None
     reserved = sum(
         row["details"].get("memory_limit_bytes", STANDARD_GUEST_MEMORY_LIMIT) for row in occupied
     )
     if reserved + memory_limit > MIXED_FLEET_MEMORY_LIMIT:
         return None
     used = {row["slot"] for row in occupied}
-    eligible = (3, 2, 0, 1) if memory_limit == MIXED_MEMORY_LIMIT else (0, 1, 2)
+    eligible = (3, 2, 0, 1) if memory_limit in (MIXED_SLIM_LIMIT, MIXED_MEMORY_LIMIT) else (0, 1, 2)
     return next((slot for slot in eligible if slot not in used), None)
 
 
@@ -1018,11 +1025,13 @@ def compact_profile_job(repository, job, workflow_blob):
     return False
 
 
-def peer_ready_for_admission(peer, batch, repository, overlap_preparation):
+def peer_ready_for_admission(peer, batch, repository, overlap_preparation, *, overlap_boot=False):
     if peer["details"].get("direct_batch") != batch:
         return False
-    return peer["phase"] == "registered" or (
-        overlap_preparation and peer["phase"] == "isolated"
+    phase = peer["phase"]
+    boot_ready = overlap_boot and phase == "starting" and peer["details"].get("boot_admitted") is True
+    return phase == "registered" or (
+        overlap_preparation and (phase == "isolated" or boot_ready)
         and peer["repository"] != repository
     )
 
@@ -1045,7 +1054,7 @@ def parallel_memory_group(slot, expected_limit=None):
     if slot in (0, 1):
         allowed_limits.add(COMPACT_MEMORY_LIMIT)
     if mixed_slots_enabled():
-        allowed_limits = {MIXED_MEMORY_LIMIT}
+        allowed_limits = {MIXED_SLIM_LIMIT, MIXED_MEMORY_LIMIT}
         if slot in (0, 1, 2):
             allowed_limits.update((MIXED_MEDIUM_LIMIT, STANDARD_GUEST_MEMORY_LIMIT))
     try:
@@ -1166,6 +1175,7 @@ def run(args):
     installed_helper = backend.helper
     compact_identity = None
     light_identity = None
+    slim_identity = None
     medium_identity = None
     host_helper.run = network_read
 
@@ -1179,6 +1189,8 @@ def run(args):
             return verify_network()
         if command not in ("observe", "start", "stop"):
             raise RuntimeError("unsupported fleet helper operation")
+        if command == "start" and slim_identity is not None and values[1] == slim_identity:
+            command = "start-slim"
         if command == "start" and light_identity is not None and values[1] == light_identity:
             command = "start-light"
         if command == "start" and medium_identity is not None and values[1] == medium_identity:
@@ -1243,7 +1255,7 @@ def run(args):
                 unready = [
                     peer for peer in active
                     if not peer_ready_for_admission(
-                        peer, batch, repo.removeprefix("newdarwindev/"), expanded,
+                        peer, batch, repo.removeprefix("newdarwindev/"), expanded, overlap_boot=mixed,
                     )
                 ]
                 if unready and all(
@@ -1359,6 +1371,8 @@ def run(args):
             slot, identity, name = resource["slot"], resource["id"], resource["runner_name"]
             if compact:
                 compact_identity = identity
+            if mixed and memory_limit == MIXED_SLIM_LIMIT:
+                slim_identity = identity
             if mixed and memory_limit == MIXED_MEMORY_LIMIT:
                 light_identity = identity
             if mixed and memory_limit == MIXED_MEDIUM_LIMIT:
@@ -1407,6 +1421,11 @@ def run(args):
                 verify_guest_lifetime(slot)
                 if batch:
                     parallel_memory_group(slot, memory_limit)
+                    if mixed:
+                        # Later admissions verify the live owner and account for
+                        # the entire remaining peer budget before launching.
+                        state.update(resource, "starting", boot_admitted=True)
+                        admission.close()
                 deadline = time.monotonic() + 220
                 while not machine.ready(resource):
                     if time.monotonic() >= deadline:
@@ -1792,7 +1811,7 @@ def next_queued_job(
                 if (index, run_id, job["id"]) not in exclude
                 and (
                     not light_only
-                    or (mixed_light_job if mixed_slots_enabled() else light_profile_job)(route, job, attempt.workflow_blob)
+                    or (mixed_slim_job if mixed_slots_enabled() else light_profile_job)(route, job, attempt.workflow_blob)
                 )
                 and (
                     not compact_only
