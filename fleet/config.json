@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "owner": "newdarwindev",
-  "repositories": ["runspindle", "runspindle-core", "runspindle-host", "runspindle-browser", "runspindle-tether", "runspindle-refinery", "runspindle-console", "runspindle-platform"],
+  "repositories": ["runspindle", "runspindle-core", "runspindle-host", "runspindle-browser", "runspindle-tether", "runspindle-refinery", "runspindle-console", "runspindle-platform", "homelike-kpi-conky"],
   "poll_seconds": 30,
   "job_timeout_seconds": 900,
   "queue_timeout_seconds": 1800,

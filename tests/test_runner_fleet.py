@@ -20,6 +20,7 @@ from runner_fleet.model import (
     config,
     empty_report,
     matching_lane,
+    validate_config,
 )
 from runner_fleet.preflight import inspect_host
 
@@ -83,16 +84,27 @@ class SchedulingTests(unittest.TestCase):
             self.job(repo, identity=i)
             for i, repo in enumerate(self.cfg["repositories"], start=1)
         ]
+        all_jobs = jobs[:]
         cursor = 0
         seen = []
-        for _ in range(4):
+        for offset in range(0, len(jobs), 2):
             selected, cursor = choose_jobs(self.cfg, "strix", jobs, [], cursor)
-            self.assertEqual(len(selected), 2)
+            self.assertEqual(len(selected), min(2, len(jobs)))
             seen.extend(j["repository"] for j in selected)
+            jobs = [job for job in jobs if job not in selected]
         self.assertEqual(seen, self.cfg["repositories"])
+        jobs = all_jobs
         self.assertEqual(choose_jobs(self.cfg, "strix", jobs, [{}, {}])[0], [])
         self.assertEqual(len(choose_jobs(self.cfg, "strix", jobs, [{}])[0]), 1)
         self.assertEqual(choose_jobs(self.cfg, "strix", jobs, [], drained=True)[0], [])
+
+    def test_clean_room_allowlist_remains_exact(self):
+        self.assertIn("homelike-kpi-conky", self.cfg["repositories"])
+        for unexpected in ("other-repo", "Kozinas/homelike-kpi-conky"):
+            changed = json.loads(json.dumps(self.cfg))
+            changed["repositories"].append(unexpected)
+            with self.assertRaisesRegex(ValueError, "allowlist"):
+                validate_config(changed)
 
     def test_duplicate_and_already_reserved_jobs_cannot_reserve_again(self):
         job = self.job("runspindle", identity=123)
@@ -218,9 +230,9 @@ class EvidenceTests(unittest.TestCase):
             "failed",
         )
 
-    def test_24_cells_and_nine_scenarios_blocked_by_default(self):
+    def test_allowlisted_cells_and_nine_scenarios_blocked_by_default(self):
         report = empty_report(self.cfg, {})
-        self.assertEqual(len(report["coverage"]), 24)
+        self.assertEqual(len(report["coverage"]), len(config()["repositories"]) * 3)
         self.assertEqual(len(report["scenarios"]), 9)
         self.assertEqual({x["status"] for x in report["coverage"]}, {"blocked"})
 

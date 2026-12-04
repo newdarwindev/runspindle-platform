@@ -111,7 +111,7 @@ source fixes, preserved original/capture locations, and the separate approval
 needed to reconcile an already uncertain build reservation.
 
 The manager polls every 30 seconds, selecting explicitly labelled trusted
-`main`/`ci/*` push/manual jobs round-robin across the eight repositories. Labels
+`main`/`ci/*` push/manual jobs round-robin across the nine allowlisted repositories. Labels
 cannot bind a runner to one queued job: the actual claimed job, SHA and runner
 ID are persisted independently from the triggering queue reservation. Runners
 register repository-scoped, ephemeral, with updates disabled against the pinned
@@ -219,3 +219,8 @@ offline ledger. Its live entry point remains disabled: server assignment
 enforcement and complete external-writer fencing are unavailable. Synthetic
 checks do not qualify GitHub assignment or enable campaign execution. Ordinary
 repository-queue behavior, workflows and operational state are unchanged.
+
+The owner-authorized clean-room repository `newdarwindev/homelike-kpi-conky`
+is included in the versioned allowlist. Source configuration alone does not
+prove that the installed Strix dispatcher has been refreshed. Verify installed
+`fleet/config.json` and `tools/runner_fleet/model.py` before claiming activation.
