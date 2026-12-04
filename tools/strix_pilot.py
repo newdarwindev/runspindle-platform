@@ -34,7 +34,7 @@ LIGHT_SUPPORT = Path("/home/standard/Projects/runspindle-platform-strix-three-sl
 LIGHT_SUPPORT_SHA = "51a31d553af6ae0b88aac4a2e393d4daf5396f07"
 LIGHT_SLOT_FLAG = Path("/etc/runspindle-fleet/enable-light-slot")
 THIRD_SLOT_FLAG = Path("/etc/runspindle-fleet/enable-third-ordinary-slot")
-THIRD_SLOT_HELPER_SHA = "b72a457160c01ec0163895d4ad50bfb619839be5f171c0e8059997ca98dc6efa"
+THIRD_SLOT_HELPER_SHA = "703d272c802926b97ddc8f7064ce0f09202c2998deed445236b439fa4e201cef"
 LIGHT_WORKFLOWS = {
     NEXT: "43ee0025394d8d2d4cd3d69f4822381d541b1fe4",
     LAB: "fb048fa31ecec128f2518f847eb67d04307e3705",

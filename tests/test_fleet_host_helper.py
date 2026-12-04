@@ -13,6 +13,17 @@ from runner_fleet import host_helper
 
 
 class OwnershipTests(unittest.TestCase):
+    def test_observe_dispatches_to_the_configured_third_slot(self):
+        with (
+            patch.object(host_helper.os, "geteuid", return_value=0),
+            patch.object(host_helper.sys, "argv", ["host_helper.py", "observe", "2"]),
+            patch.object(host_helper, "configured_slots", return_value=(0, 1, 2)),
+            patch.object(host_helper, "observe", return_value={"slot": 2}) as observe,
+            patch("builtins.print"),
+        ):
+            host_helper.main()
+            observe.assert_called_once_with(2)
+
     def test_stale_stop_rejected_before_external_operation(self):
         with (
             patch.object(

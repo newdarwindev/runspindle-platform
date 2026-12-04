@@ -497,7 +497,7 @@ def main() -> None:
         network()
         print(json.dumps({"status": "applied"}))
         return
-    enabled = {str(slot) for slot in slots}
+    enabled = {str(slot) for slot in configured_slots()}
     existing = enabled | {"2"} if (ROOT / "slots" / "2").is_dir() else enabled
     if command == "observe" and len(sys.argv) == 3 and sys.argv[2] in existing:
         print(json.dumps(observe(int(sys.argv[2]))))
