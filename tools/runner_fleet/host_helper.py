@@ -299,10 +299,19 @@ def observe(slot: int) -> dict[str, Any]:
     return fields
 
 
-def start(slot: int, identity: str, *, light=False) -> None:
+def start(slot: int, identity: str, *, profile="ordinary") -> None:
     slots = configured_slots()
-    if slot not in slots or (light and (len(slots) != 4 or slot not in (2, 3))) or (slot == 3 and not light):
+    if (
+        slot not in slots or profile not in ("ordinary", "medium", "light")
+        or (profile != "ordinary" and len(slots) != 4)
+        or (slot == 3 and profile != "light")
+    ):
         raise RuntimeError("Invalid slot or memory profile")
+    ram_mib, cgroup_limit, vcpus = {
+        "ordinary": ("6144", "7G", "4"),
+        "medium": ("4096", "4608M", "4"),
+        "light": ("2560", "3G", "2"),
+    }[profile]
     directory = ROOT / "slots" / str(slot)
     serial = directory / "serial.log"
     if serial.exists() or serial.is_symlink():
@@ -356,7 +365,7 @@ def start(slot: int, identity: str, *, light=False) -> None:
         "-p",
         "RuntimeMaxSec=1500",
         "-p",
-        "MemoryMax=3G" if light else "MemoryMax=7G",
+        f"MemoryMax={cgroup_limit}",
         "-p",
         "TasksMax=128",
         "/usr/bin/qemu-system-x86_64",
@@ -368,9 +377,9 @@ def start(slot: int, identity: str, *, light=False) -> None:
         "-cpu",
         "host",
         "-smp",
-        "2" if light else "4",
+        vcpus,
         "-m",
-        "2560" if light else "6144",
+        ram_mib,
         "-nodefaults",
         "-no-user-config",
         "-display",
@@ -523,7 +532,7 @@ def main() -> None:
         print(json.dumps(observe(int(sys.argv[2]))))
         return
     if (
-        command not in ("start", "start-light", "stop")
+        command not in ("start", "start-light", "start-medium", "stop")
         or len(sys.argv) != 4
         or sys.argv[2] not in (existing if command == "stop" else enabled)
         or not re.fullmatch("[0-9a-f]{32}", sys.argv[3])
@@ -533,7 +542,9 @@ def main() -> None:
     if command == "start":
         start(slot, sys.argv[3])
     elif command == "start-light":
-        start(slot, sys.argv[3], light=True)
+        start(slot, sys.argv[3], profile="light")
+    elif command == "start-medium":
+        start(slot, sys.argv[3], profile="medium")
     elif command == "stop":
         stop(slot, sys.argv[3])
     print(json.dumps(observe(slot)))

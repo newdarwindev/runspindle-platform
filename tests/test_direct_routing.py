@@ -842,25 +842,39 @@ class DirectRoutingTest(unittest.TestCase):
         self.assertFalse(ready(peer | {"phase": "starting"}, "current", "host", True))
         self.assertTrue(ready(peer | {"phase": "registered"}, "current", "core", True))
 
-    def test_mixed_profile_allows_four_with_two_light_or_three_ordinary(self):
+    def test_mixed_profile_bounds_sum_and_reserves_the_fourth_slot_for_light_jobs(self):
         def occupant(slot, limit):
             return {"slot": slot, "details": {"memory_limit_bytes": limit}}
 
         ordinary, light = strix_pilot.STANDARD_GUEST_MEMORY_LIMIT, strix_pilot.MIXED_MEMORY_LIMIT
-        heavy_peers = [occupant(0, ordinary), occupant(1, ordinary)]
-        self.assertEqual(strix_pilot.mixed_slot(heavy_peers, False), (2, False))
-        self.assertEqual(strix_pilot.mixed_slot(heavy_peers, True), (3, True))
-        self.assertEqual(strix_pilot.mixed_slot(heavy_peers + [occupant(3, light)], True), (2, True))
-        self.assertEqual(strix_pilot.mixed_slot(heavy_peers + [occupant(3, light)], False), (None, False))
-        self.assertEqual(strix_pilot.mixed_slot(heavy_peers + [occupant(2, ordinary)], True), (None, False))
+        medium = strix_pilot.MIXED_MEDIUM_LIMIT
+        heavy = [occupant(0, ordinary), occupant(1, ordinary)]
+        self.assertEqual(strix_pilot.mixed_slot(heavy, ordinary), 2)
+        self.assertEqual(strix_pilot.mixed_slot(heavy, light), 3)
+        self.assertEqual(strix_pilot.mixed_slot(heavy + [occupant(3, light)], light), 2)
+        self.assertIsNone(strix_pilot.mixed_slot(heavy + [occupant(3, light)], medium))
+        self.assertIsNone(strix_pilot.mixed_slot(heavy + [occupant(2, ordinary)], light))
+        self.assertEqual(strix_pilot.mixed_slot([occupant(3, light), occupant(2, light)], light), 0)
+        self.assertIsNone(strix_pilot.mixed_slot([occupant(n, light) for n in (0, 1, 2)], medium))
 
-    def test_mixed_light_can_only_use_reviewed_partitions(self):
-        repo = "newdarwindev/runspindle-core"
-        digest = strix_pilot.MIXED_LIGHT_WORKFLOWS[repo]
-        route = Route(repo, 101, 201, digest)
-        self.assertTrue(strix_pilot.mixed_light_job(route, {"name": "validation / quality"}, digest))
-        self.assertFalse(strix_pilot.mixed_light_job(route, {"name": "validation / quality"}, "b" * 40))
-        self.assertFalse(strix_pilot.mixed_light_job(route, {"name": "validation / auth_1"}, digest))
+    def test_historical_budgets_are_pinned_by_repository_workflow_and_partition(self):
+        def budget(repo, partition, digest=None):
+            repo = "newdarwindev/" + repo
+            digest = digest or strix_pilot.MIXED_LIGHT_WORKFLOWS[repo]
+            route = Route(repo, 101, 201, digest)
+            return strix_pilot.mixed_job_memory(route, {"name": "validation / " + partition}, digest)
+
+        ordinary, light = strix_pilot.STANDARD_GUEST_MEMORY_LIMIT, strix_pilot.MIXED_MEMORY_LIMIT
+        medium = strix_pilot.MIXED_MEDIUM_LIMIT
+        self.assertEqual(budget("runspindle", "mutation_4"), light)
+        self.assertEqual(budget("runspindle", "rust"), medium)
+        self.assertEqual(budget("runspindle-platform", "component"), medium)
+        self.assertEqual(budget("runspindle-platform", "rust"), light)
+        self.assertEqual(budget("runspindle-core", "component"), light)
+        self.assertEqual(budget("runspindle-core", "rust"), ordinary)
+        self.assertEqual(budget("runspindle-core", "auth_1"), ordinary)
+        self.assertEqual(budget("runspindle-core", "mutation_1"), ordinary)
+        self.assertEqual(budget("runspindle-core", "quality", "b" * 40), ordinary)
 
     def test_mixed_scheduler_fills_four_and_checks_light_jobs_for_the_last_slot(self):
         with TemporaryDirectory() as directory:

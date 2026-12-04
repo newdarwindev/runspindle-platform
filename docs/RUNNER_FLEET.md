@@ -234,16 +234,16 @@ isolated guests and verified teardown on the deployed revision.
 
 The Strix-only mixed profile uses the root-owned
 `/etc/runspindle-fleet/enable-four-mixed-slots` flag in place of either
-previous expansion flag. Slots 0 and 1 run ordinary guests. Slot 2 can run
-an ordinary guest or a lightweight guest. Slot 3 only accepts lightweight
-guests. Admission allows up to three ordinary guests, or at most two
-ordinary and two lightweight guests. A lightweight guest uses two vCPUs,
-2.5 GiB of guest RAM and a 3 GiB cgroup cap. The 4 GiB host reserve and
-30 GiB root floor remain enforced. Admission of four guests requires at
-least 124 GiB in the fleet and thin-pool budget.
+previous expansion flag. Slots 0–2 accept any configured memory tier.
+Slot 3 accepts only lightweight guests. Admission caps the sum of guest
+cgroup limits at 21 GiB and separately checks available RAM against the new
+guest limit, unused peer limits, and a 4 GiB host reserve. The 30 GiB root
+floor and 124 GiB four-guest storage reserve still apply.
 
-The mixed profile uses existing exact-job admission and separates guest
-networking per slot. It only applies the smaller profile to the quality
-and receipt aggregate partitions of the pinned validation revisions in
-Runspindle, Core and Platform. Other jobs continue to use the ordinary
-profile. Changing the mixed network while any slot is live is refused.
+The pinned Runspindle and Platform validation workflows use the 3 GiB
+cgroup tier for quality, aggregation, and mutations. Runspindle component,
+Platform Rust, and Core component also use it. The 4.5 GiB tier covers
+Runspindle Rust and Platform component. Core Rust, auth and mutations, and
+any unclassified job retain the 7 GiB cgroup tier. The guest RAM sizes
+for the three tiers are 2.5, 4, and 6 GiB respectively. Changing the mixed
+network while any slot is live is refused.

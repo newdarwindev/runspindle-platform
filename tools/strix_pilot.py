@@ -33,7 +33,7 @@ SUPPORT = Path("/home/standard/Projects/runspindle-platform-automatic-fleet-2026
 LIGHT_SUPPORT = Path("/home/standard/Projects/runspindle-platform-strix-three-slot-support-20261120")
 LIGHT_SUPPORT_SHA = "51a31d553af6ae0b88aac4a2e393d4daf5396f07"
 MIXED_SLOT_FLAG = Path("/etc/runspindle-fleet/enable-four-mixed-slots")
-MIXED_SLOT_HELPER_SHA = "bc1a6f63e21ea7e17ac3a85ab7eaf105f8fc11ea90d251a7b74feed755054516"
+MIXED_SLOT_HELPER_SHA = "ba0141dd02c38f1837e528f45d5869270bdb9069a8d57b7ad5136d2df7a409e9"
 LIGHT_SLOT_FLAG = Path("/etc/runspindle-fleet/enable-light-slot")
 THIRD_SLOT_FLAG = Path("/etc/runspindle-fleet/enable-third-ordinary-slot")
 THIRD_SLOT_HELPER_SHA = "703d272c802926b97ddc8f7064ce0f09202c2998deed445236b439fa4e201cef"
@@ -76,6 +76,8 @@ COMPACT_PROFILE_FLAG = Path("/etc/runspindle-fleet/enable-compact-profile")
 PARALLEL_HOST_MEMORY_RESERVE = 2 * GIB
 THREE_ORDINARY_HOST_MEMORY_RESERVE = 4 * GIB
 MIXED_MEMORY_LIMIT = 3 * GIB
+MIXED_MEDIUM_LIMIT = 4608 * 1024**2
+MIXED_FLEET_MEMORY_LIMIT = 21 * GIB
 MIXED_LIGHT_WORKFLOWS = {
     "newdarwindev/runspindle": "eb5a41165220044dd63431d506e528c564fb6133",
     "newdarwindev/runspindle-platform": "1224fd80383058a9c4eafad9bfdab8410cd56933",
@@ -721,25 +723,43 @@ def mixed_slots_enabled():
     return enabled
 
 
+def mixed_job_memory(route, job, workflow_blob):
+    if route is None or not workflow_blob or MIXED_LIGHT_WORKFLOWS.get(route.repository) != workflow_blob:
+        return STANDARD_GUEST_MEMORY_LIMIT
+
+    name = job.get("name")
+    mutation = name in {f"validation / mutation_{index}" for index in range(1, 5)}
+    if name in ("validation / quality", "validation / strix-linux-x64"):
+        return MIXED_MEMORY_LIMIT
+    if route.repository == "newdarwindev/runspindle-platform":
+        if mutation or name == "validation / rust":
+            return MIXED_MEMORY_LIMIT
+        if name == "validation / component":
+            return MIXED_MEDIUM_LIMIT
+    if route.repository == "newdarwindev/runspindle":
+        if mutation or name == "validation / component":
+            return MIXED_MEMORY_LIMIT
+        if name == "validation / rust":
+            return MIXED_MEDIUM_LIMIT
+    if route.repository == "newdarwindev/runspindle-core" and name == "validation / component":
+        return MIXED_MEMORY_LIMIT
+    return STANDARD_GUEST_MEMORY_LIMIT
+
+
 def mixed_light_job(route, job, workflow_blob):
-    return (
-        route is not None
-        and workflow_blob == MIXED_LIGHT_WORKFLOWS.get(route.repository)
-        and job.get("name") in ("validation / quality", "validation / strix-linux-x64")
+    return mixed_job_memory(route, job, workflow_blob) == MIXED_MEMORY_LIMIT
+
+
+def mixed_slot(occupied, memory_limit):
+    """Bound reserved guest memory and keep the fourth slot lightweight."""
+    reserved = sum(
+        row["details"].get("memory_limit_bytes", STANDARD_GUEST_MEMORY_LIMIT) for row in occupied
     )
-
-
-def mixed_slot(occupied, light):
-    """Allow three ordinary guests, or up to two ordinary and two light guests."""
-    slots = {row["slot"] for row in occupied}
-    ordinary = sum(row["details"].get("memory_limit_bytes") != MIXED_MEMORY_LIMIT for row in occupied)
-    if light and ordinary <= 2:
-        for slot in (3, 2):
-            if slot not in slots:
-                return slot, True
-    if ordinary >= (2 if ordinary < len(occupied) else 3):
-        return None, False
-    return next((slot for slot in (0, 1, 2) if slot not in slots), None), False
+    if reserved + memory_limit > MIXED_FLEET_MEMORY_LIMIT:
+        return None
+    used = {row["slot"] for row in occupied}
+    eligible = (3, 2, 0, 1) if memory_limit == MIXED_MEMORY_LIMIT else (0, 1, 2)
+    return next((slot for slot in eligible if slot not in used), None)
 
 
 def prepared_demo_job(enabled, repository, job, workflow_blob):
@@ -1024,8 +1044,10 @@ def parallel_memory_group(slot, expected_limit=None):
     allowed_limits = {slot_memory_limit(slot)}
     if slot in (0, 1):
         allowed_limits.add(COMPACT_MEMORY_LIMIT)
-    if mixed_slots_enabled() and slot in (2, 3):
-        allowed_limits.update((MIXED_MEMORY_LIMIT, STANDARD_GUEST_MEMORY_LIMIT))
+    if mixed_slots_enabled():
+        allowed_limits = {MIXED_MEMORY_LIMIT}
+        if slot in (0, 1, 2):
+            allowed_limits.update((MIXED_MEDIUM_LIMIT, STANDARD_GUEST_MEMORY_LIMIT))
     try:
         if (expected_limit not in allowed_limits
                 or int((group / "memory.max").read_text()) != expected_limit):
@@ -1144,6 +1166,7 @@ def run(args):
     installed_helper = backend.helper
     compact_identity = None
     light_identity = None
+    medium_identity = None
     host_helper.run = network_read
 
     def verify_network():
@@ -1158,6 +1181,8 @@ def run(args):
             raise RuntimeError("unsupported fleet helper operation")
         if command == "start" and light_identity is not None and values[1] == light_identity:
             command = "start-light"
+        if command == "start" and medium_identity is not None and values[1] == medium_identity:
+            command = "start-medium"
         if command == "start" and compact_identity is not None and values[1] == compact_identity:
             command = "start-compact"
         return installed_helper(command, *values)
@@ -1249,9 +1274,9 @@ def run(args):
                 eligible_slots = (2, 0, 1)
             used_slots = {peer["slot"] for peer in occupied}
             slot = next((choice for choice in eligible_slots if choice not in used_slots), None)
-            mixed_light = False
             if mixed:
-                slot, mixed_light = mixed_slot(occupied, mixed_light_job(route, job, workflow_blob))
+                mixed_limit = mixed_job_memory(route, job, workflow_blob)
+                slot = mixed_slot(occupied, mixed_limit)
             if slot is None:
                 raise CapacityUnavailable("no eligible guest slot is available")
             extra_disk = CORE_SEED_DISK_EXTRA * sum(
@@ -1275,7 +1300,7 @@ def run(args):
             )
             memory_limit = slot_memory_limit(slot)
             if mixed:
-                memory_limit = MIXED_MEMORY_LIMIT if mixed_light else STANDARD_GUEST_MEMORY_LIMIT
+                memory_limit = mixed_limit
             elif compact:
                 memory_limit = COMPACT_MEMORY_LIMIT
             host_memory_reserve = (
@@ -1334,8 +1359,10 @@ def run(args):
             slot, identity, name = resource["slot"], resource["id"], resource["runner_name"]
             if compact:
                 compact_identity = identity
-            if mixed_light:
+            if mixed and memory_limit == MIXED_MEMORY_LIMIT:
                 light_identity = identity
+            if mixed and memory_limit == MIXED_MEDIUM_LIMIT:
+                medium_identity = identity
             directory = STATE_DIRECTORY / "resources" / identity
             directory.mkdir(mode=0o700, exist_ok=True)
             with (directory / "candidate.json").open("xb") as stream:
@@ -1977,6 +2004,10 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None):
                                 memory_alternative_tried = True
                                 deferred_memory_candidate = finished
                                 next_poll = 0
+                            elif mixed and code in (MEMORY_DEFERRED, CAPACITY_RECHECK) and not memory_alternative_tried:
+                                memory_alternative_tried = True
+                                deferred_memory_candidate = finished
+                                next_poll = 0
                             elif code == PEER_STARTING:
                                 next_poll = now + PEER_STARTING_RECHECK_SECONDS
                             elif code == CAPACITY_RECHECK:
@@ -2011,7 +2042,9 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None):
                 elif workers and len(workers) < capacity and (
                     light_fallback or time.monotonic() >= next_poll
                 ):
-                    light_only = (mixed and len(workers) == 3) or (len(workers) == 1 and light_fallback)
+                    light_only = (
+                        mixed and (len(workers) == 3 or deferred_memory_candidate is not None)
+                    ) or (len(workers) == 1 and light_fallback)
                     if light_enabled and len(workers) == 2:
                         possible_light_worker = light_workers or any(
                             light_aggregate_workflow(routes[index], routes[index].workflow_blob)
