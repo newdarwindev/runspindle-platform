@@ -72,6 +72,36 @@ class DirectRoutingTest(unittest.TestCase):
         with self.assertRaisesRegex(RoutingError, "identity or label"):
             direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
 
+    def test_statusline_route_requires_owner_push_exact_blob_and_single_job(self):
+        repo = github_jobs.STATUSLINE
+        repo_id = github_jobs.STATUSLINE_REPOSITORY_ID
+        workflow = github_jobs.STATUSLINE_WORKFLOW_ID
+        blob = github_jobs.STATUSLINE_WORKFLOW_BLOB
+        self.route = Route(repo, repo_id, workflow, blob)
+        repository = {"id": repo_id, "full_name": repo, "private": False}
+        self.run.update(
+            path=self.route.workflow_path, workflow_id=workflow, head_branch="main",
+            repository=repository, head_repository=repository,
+        )
+        self.job.update(
+            name="statusline-test", labels=["runspindle-strix-direct-300-1-statusline-test"],
+        )
+        _, queued = direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+        self.assertEqual(queued, [self.job])
+        for event, branch in (("pull_request", "main"), ("push", "ci/untested")):
+            with patch.dict(self.run, event=event, head_branch=branch):
+                with self.assertRaisesRegex(RoutingError, "approved route"):
+                    direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+        with self.assertRaisesRegex(RoutingError, "actor"):
+            direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={43})
+        with patch.dict(self.job, name="unreviewed"):
+            with self.assertRaisesRegex(RoutingError, "job inventory"):
+                direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+        for rejected in ((repo_id + 1, workflow, blob), (repo_id, workflow + 1, blob),
+                         (repo_id, workflow, "a" * 40)):
+            with self.assertRaisesRegex(RoutingError, "unreviewed status-line"):
+                Route(repo, *rejected)
+
     def test_workbench_route_pins_source_jobs_and_registration(self):
         repo = github_jobs.WORKBENCH
         repo_id = github_jobs.WORKBENCH_REPOSITORY_ID

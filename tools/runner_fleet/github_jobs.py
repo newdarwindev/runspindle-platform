@@ -32,7 +32,11 @@ NEXT = "newdarwindev/runspindle-next-experiment"
 WORKBENCH = "newdarwindev/dots-local-sidecar-cloud-infrastructure"
 WORKBENCH_REPOSITORY_ID = 1440769126
 WORKBENCH_WORKFLOW_ID = 441474835
-DIRECT_REPOSITORIES = PUBLIC_REPOSITORIES | {NEXT, WORKBENCH}
+STATUSLINE = "newdarwindev/custom-estimated-thread-cost"
+STATUSLINE_REPOSITORY_ID = 1484041371
+STATUSLINE_WORKFLOW_ID = 441484722
+STATUSLINE_WORKFLOW_BLOB = "1f316ae71975cf21dea1b51979ce101f7b32aa72"
+DIRECT_REPOSITORIES = PUBLIC_REPOSITORIES | {NEXT, WORKBENCH, STATUSLINE}
 PARTITIONS = ("quality", "component", "rust", "mutation_1", "mutation_2", "mutation_3", "mutation_4")
 SOURCE_PATH = ".github/workflows/validation.yml"
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -96,6 +100,13 @@ class Route:
             or self.workflow_id != WORKBENCH_WORKFLOW_ID
         ):
             raise RoutingError("unreviewed Workbench workflow")
+        if self.repository == STATUSLINE and (
+            self.repository_id != STATUSLINE_REPOSITORY_ID
+            or self.workflow_id != STATUSLINE_WORKFLOW_ID
+            or self.workflow_blob != STATUSLINE_WORKFLOW_BLOB
+            or self.additional_workflow_blobs
+        ):
+            raise RoutingError("unreviewed status-line validation")
         if self.console_lane is not None and (
             self.repository_id != 1456481885
             or self.workflow_blob != self.console_lane[2]
@@ -149,6 +160,8 @@ class Route:
             return False
         if self.repository == WORKBENCH:
             return branch == "feat/lima-remote-desktop"
+        if self.repository == STATUSLINE:
+            return branch == "main"
         if self.platform_ci:
             return branch == "main"
         if branch == "main":
