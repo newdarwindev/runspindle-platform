@@ -207,7 +207,7 @@ def main(argv: list[str] | None = None) -> None:
     require_build_runtime(
         cfg["lanes"]["strix-linux-x64"]["memory_gib"],
         cfg["hosts"]["strix"]["reserve_memory_gib"],
-        cfg["hosts"]["strix"]["capacity"],
+        1,  # Image preparation reserves and boots exactly one guest.
     )
     state_directory = Path.home() / ".local/state/runspindle-fleet"
     require_build_storage(ROOT, state_directory)
