@@ -349,8 +349,8 @@ def probe(
                 f"Need {minimum // 1024**3} GiB free including 30 GiB reserve"
             )
         available = available_memory()
-        if available < 11 * 1024**3:
-            raise RuntimeError("Need 11 GiB memory available including host reserve")
+        if available < 3 * 1024**3:
+            raise RuntimeError("Need 3 GiB memory available including host reserve")
         nonce = uuid.uuid4().hex
         directory = parent / nonce
         directory.mkdir(mode=0o700)

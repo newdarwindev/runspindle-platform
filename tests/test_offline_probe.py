@@ -285,9 +285,9 @@ class OfflineProbeTests(unittest.TestCase):
             patch.object(probe, "image_path", return_value=image),
             patch("os.access", return_value=True),
             patch.object(probe, "MIN_FREE", 0),
-            patch.object(probe, "available_memory", return_value=1024**3),
+            patch.object(probe, "available_memory", return_value=3 * 1024**3 - 1),
             patch.object(probe, "command") as command,
-            self.assertRaisesRegex(RuntimeError, "11 GiB"),
+            self.assertRaisesRegex(RuntimeError, "3 GiB"),
         ):
             probe.probe(image, hashlib.sha256(b"content").hexdigest(), self.root)
         command.assert_not_called()

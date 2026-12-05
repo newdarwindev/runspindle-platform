@@ -6,6 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from tools.runner_fleet.memory import PROFILES, profile, required_gib
+from tools.runner_fleet.model import config
 
 
 class MemoryTests(unittest.TestCase):
@@ -29,11 +30,15 @@ class MemoryTests(unittest.TestCase):
         self,
     ) -> None:
         active = [{"slot": 0, "details": {"memory_profile": "light"}}]
+        reserve = config()["hosts"]["strix"]["reserve_memory_gib"]
+        self.assertEqual(reserve, 2)
         self.assertEqual(
-            required_gib("light", active, {0: {"MemoryCurrent": str(2 * 1024**3)}}, 4),
-            8,
+            required_gib(
+                "light", active, {0: {"MemoryCurrent": str(2 * 1024**3)}}, reserve
+            ),
+            6,
         )
-        self.assertEqual(required_gib("full", active, {0: {}}, 4), 14)
+        self.assertEqual(required_gib("full", active, {0: {}}, reserve), 12)
         self.assertEqual(PROFILES["full"], (6144, 7))
 
 

@@ -20,9 +20,10 @@ cloud-init root user, not the normal runner account; quality tools and Rust are
 prepended to PATH. No GitHub identity, check result or runner metadata is invented.
 
 Replay retains 1 GiB guest RAM, a 4 GiB host address-space cap, a 240-second
-guest supervisor with five-second kill grace, no core dumps and an 11 GiB
-available-host-memory requirement. The revised per-writer disk limits and
-39 GiB storage admission are specified below; tooling-only mode is unchanged.
+guest supervisor with five-second kill grace, no core dumps and a 3 GiB
+available-host-memory requirement (1 GiB guest plus 2 GiB host reserve). The
+revised per-writer disk limits and 39 GiB storage admission are specified below;
+tooling-only mode is unchanged.
 Validation may exceed these bounds or fail because a required environment is
 missing. Such outcomes stay failed; Temporal, architecture and mutation gates
 are not downgraded. Complete guest output, seed and overlay remain retained.
