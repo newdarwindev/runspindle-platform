@@ -75,7 +75,9 @@ class SchedulingTests(unittest.TestCase):
             "name": lane,
             "workflow_path": ".github/workflows/fleet-qualification.yml",
             "head_repository": "newdarwindev/" + repo,
-            "head_branch": "main" if repo == "technical-explainer-video" else "ci/synthetic",
+            "head_branch": "main"
+            if repo == "technical-explainer-video"
+            else "ci/synthetic",
             "head_sha": "a" * 40,
             "event": "workflow_dispatch",
         }
@@ -123,7 +125,7 @@ class SchedulingTests(unittest.TestCase):
         unknown = dict(job, repository="langfuse-monitor-copy")
         self.assertEqual(choose_jobs(self.cfg, "strix", [unknown], [])[0], [])
 
-    def test_public_video_workflow_is_manual_main_strix_only(self):
+    def test_public_video_workflow_is_manual_main_strix_only(self) -> None:
         repo = "technical-explainer-video"
         job = self.job(repo)
         self.assertEqual(choose_jobs(self.cfg, "strix", [job], [])[0], [job])
