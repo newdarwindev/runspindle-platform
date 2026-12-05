@@ -1,12 +1,12 @@
 {
   "architecture": "linux/x86_64",
-  "cargo_archive_bytes": 120065224,
-  "cargo_archive_sha256": "5658f68ea71aa50173ecd0f720ed52302e44ee327fc67ca79a8215da84c1ba71",
+  "cargo_archive_bytes": 122670706,
+  "cargo_archive_sha256": "c7c05a6c3dc0cced87e1ef75815dadc3ff804aae63f7e7701a80e69f4052e8ed",
   "core": {
-    "commit": "ceabd0a92a944722ca774723b996298599f5b30b",
-    "lock_sha256": "5d3c2a8e223201eaab98abefa2546c3526237258cf6ddbd58878485e050247fa",
-    "source_archive_bytes": 149847,
-    "source_archive_sha256": "8918d3f4d43e66a6f24f7319c73cc0983bb6cf0aa8e0a36c1bc0111bfa9f65ed"
+    "commit": "8fd353625fb7724ae0aadd4b6ff16a36b4b3c898",
+    "lock_sha256": "5f87f4d4af8ba45a7d1744dcc075d7854b716b0b02f88a8e6f206a0692c65a9e",
+    "source_archive_bytes": 570165,
+    "source_archive_sha256": "958b20ec27b300a3ca87148066f70ef5f93744a701056d323ac8328e162b0022"
   },
   "crate_archives": {
     "adler2-2.0.1.crate": "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa",
@@ -24,6 +24,7 @@
     "block-buffer-0.10.4.crate": "3078c7629b62d3f0439517fa394996acacc5cbc91c5a20d8c658e77abd503a71",
     "bon-3.10.3.crate": "a05442cd7005532d0cfedec676b5b9333d2b4c7c3afabe2b1a9ce2742fbe2ee6",
     "bon-macros-3.10.3.crate": "93833e97ac7c46ba97045afcf247238c27057538fcf2f06344662ddd5f567be6",
+    "bumpalo-3.20.4.crate": "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db",
     "bytes-1.12.1.crate": "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04",
     "cc-1.11.2.crate": "33ef9e3e8154a45c7a95cff4c1299702106ad94062d7bb85fdc5d3a5afd91d45",
     "cfg-if-1.0.5.crate": "4e7648175b45a9a48536d676f68d918270699102aa8dab5496df06904c914600",
@@ -78,6 +79,7 @@
     "generic-array-0.14.7.crate": "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a",
     "gethostname-1.1.0.crate": "1bd49230192a3797a9a4d6abe9b3eed6f7fa4c8a8a4947977c6f80025f92cbd8",
     "getrandom-0.2.17.crate": "ff2abc00be7fca6ebc474524697ae276ad847ad0a6b3faa4bcb027e9a4614ad0",
+    "getrandom-0.3.4.crate": "899def5c37c4fd7b2664648c28120ecec138e4d395b459e5ca34f9cce2dd77fd",
     "getrandom-0.4.3.crate": "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099",
     "h2-0.4.20.crate": "7d29020232d6aa3fb1daca64c1127cf662cf97f254ae16c18c05b8ab635fc118",
     "hashbrown-0.14.5.crate": "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1",
@@ -109,6 +111,7 @@
     "itertools-0.14.0.crate": "2b192c782037fadd9cfa75548310488aabdbf3d2da73885b31bd0abd03351285",
     "itertools-0.15.0.crate": "8b4baf93f58d4425749ca49a51c50ebab072c5df6994d08fed93541c331481dc",
     "itoa-1.0.19.crate": "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4",
+    "js-sys-0.3.107.crate": "8dc09d2154098bbf4ef54eab6b117a3c24cbbffe94046b16ee6d6d4510584d3a",
     "lazy_static-1.5.1.crate": "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb",
     "leb128fmt-0.1.0.crate": "09edd9e8b54e49e587e4f6295a7d29c3ea94d469cb40ab8ca70b288248a81db2",
     "libc-0.2.191.crate": "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a",
@@ -132,6 +135,8 @@
     "objc2-io-kit-0.3.2.crate": "33fafba39597d6dc1fb709123dfa8289d39406734be322956a69f0931c73bb15",
     "once_cell-1.21.4.crate": "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50",
     "openssl-probe-0.2.2.crate": "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1",
+    "opentelemetry-0.31.0.crate": "b84bcd6ae87133e903af7ef497404dda70c60d0ea14895fc8a5e6722754fc2a0",
+    "opentelemetry_sdk-0.31.0.crate": "e14ae4f5991976fd48df6d843de219ca6d31b01daaab2dad5af2badeded372bd",
     "parking_lot-0.12.5.crate": "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a",
     "parking_lot_core-0.9.12.crate": "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1",
     "pbjson-0.9.0.crate": "e8edd1efdd8ab23ba9cb9ace3d9987a72663d5d7c9f74fa00b51d6213645cf6c",
@@ -146,6 +151,7 @@
     "portable-atomic-1.15.0.crate": "05c8b63e8d9609db387f0324918f81d68fe27748f084ef092fb35954d0539a85",
     "portable-atomic-util-0.2.8.crate": "10ab3eb7f3becc3a1cbc4f2c6f20267996cfc1a6467a873763411b136a122715",
     "potential_utf-0.1.6.crate": "d83eb9bc6d8e5cf568e7a1101d60ee05e81ed50ea106026f3d18deeb046d7661",
+    "ppv-lite86-0.2.21.crate": "85eae3c4ed2f50dcfe72643da4befc30deadb458a9b590d720cde2f2b1e97da9",
     "predicates-3.1.4.crate": "ada8f2932f28a27ee7b70dd6c1c39ea0675c55a36879ab92f3a715eaa1e63cfe",
     "predicates-core-1.0.10.crate": "cad38746f3166b4031b1a0d39ad9f954dd291e7854fcc0eed52ee41a0b50d144",
     "predicates-tree-1.0.13.crate": "d0de1b847b39c8131db0467e9df1ff60e6d0562ab8e9a16e568ad0fdb372e2f2",
@@ -162,9 +168,13 @@
     "pulldown-cmark-0.13.6.crate": "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b",
     "pulldown-cmark-to-cmark-22.0.3.crate": "84bbb29c624230c4bd1047bbdb2aa47e41c860e9665ce62ba9504eebe91bf867",
     "quote-1.0.47.crate": "1fbf4db142a473a8d80c26bbf18454ed458bf8d26c8219c331daecfdbd079001",
+    "r-efi-5.3.0.crate": "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f",
     "r-efi-6.0.0.crate": "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf",
     "rand-0.10.3.crate": "65c9fb96cbc91e3478eaae79a69fcd3f1ae4ad052e471fe6732fff548984b4af",
+    "rand-0.9.5.crate": "b9ef1d0d795eb7d84685bca4f72f3649f064e6641543d3a8c415898726a57b41",
+    "rand_chacha-0.9.0.crate": "d3022b5f1df60f26e1ffddd6c66e8aa15de382ae63b3a0c1bfc0e4d3e3f325cb",
     "rand_core-0.10.1.crate": "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69",
+    "rand_core-0.9.5.crate": "76afc826de14238e6e8c374ddcc1fa19e374fd8dd986b0d2af0d02377261d83c",
     "rand_pcg-0.10.2.crate": "caa0f4137e1c0a72f4c651489402276c8e8e1cf081f3b0ba156d2cbeef09e86a",
     "redox_syscall-0.5.18.crate": "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d",
     "regex-1.13.1.crate": "f020237b6c8eed93db2e2cb53c00c60a8e1bc73da7d073199a1180401450218d",
@@ -257,6 +267,11 @@
     "version_check-0.9.5.crate": "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a",
     "want-0.3.2.crate": "ec4cdd0dd910afe868b7ef477227d8d538b46b3075031afee8a9f2acb0a2ed0b",
     "wasi-0.11.1+wasi-snapshot-preview1.crate": "ccf3ec651a847eb01de73ccad15eb7d99f80485de043efb2f370cd654f4ea44b",
+    "wasip2-1.0.4+wasi-0.2.12.crate": "b67efb37e106e55ce722a510d6b5f9c17f083e5fc79afc2badeb12cc313d9487",
+    "wasm-bindgen-0.2.130.crate": "a0181c14ddd6c7b8b0b0132a5f1ea2f32be0d893cd3ea97b6e3b28886b8a3d1c",
+    "wasm-bindgen-macro-0.2.130.crate": "6e931a02a39abdbf66966fc35902b5ed58344750a70885bed4ebb3d8eaf28ed9",
+    "wasm-bindgen-macro-support-0.2.130.crate": "2ca4b54280e455bd831e33a6b8e734baf432fe63fbc35c42ac14ce67a043a53a",
+    "wasm-bindgen-shared-0.2.130.crate": "3b1f9c3798725016c6ee5f2f57869ec0831e8bbc0ab0310a86e787e97f41389e",
     "wasm-encoder-0.259.0.crate": "b1d0246511d901aacf25d2dc9111f0054947de5e093fe662099e709ff7530dc3",
     "wasm-metadata-0.259.0.crate": "4e7bf119eb01f4a246864c10bd87c8f26c566350abb25aa4d5273c415bbab338",
     "wasmparser-0.259.0.crate": "0f7c12eac7bb587801590f6a67ff0bc84d0748513864b71108e4b311cc3df694",
@@ -285,6 +300,7 @@
     "windows_x86_64_gnu-0.52.6.crate": "147a5c80aabfbf0c7d901cb5895d1de30ef2907eb21fbbab29ca94c5b08b1a78",
     "windows_x86_64_gnullvm-0.52.6.crate": "24d5b23dc417412679681396f2b49f3de8c1473deb516bd34410872eff51ed0d",
     "windows_x86_64_msvc-0.52.6.crate": "589f6da84c646204747d1270a2a5661ea66ed1cced2631d546fdfb155959f9ec",
+    "wit-bindgen-0.57.1.crate": "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e",
     "wit-bindgen-0.62.0.crate": "53cb4b5556c3a791e86838ea287782bdafa704d55b0e68b5b81a3a16b9ea5f4b",
     "wit-bindgen-core-0.62.0.crate": "72ad22a37ecbc0e1fdca34d2b670ba41368cb0920735643e00fdf39a16ee5431",
     "wit-bindgen-rust-0.62.0.crate": "84ba5213d4332c260a0d4e69e34b0f7e4b85ddae10b6ebfbac00d9c185ba628a",
@@ -306,10 +322,10 @@
     "zmij-1.0.23.crate": "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
   },
   "host": {
-    "commit": "a56e5d7c18611b07c1c28da425db7c14227b3e76",
-    "lock_sha256": "8bd0a218dc6f30c486005776cec1596934a3af4a4e98c7d8f837bb183ef26759",
-    "source_archive_bytes": 57746,
-    "source_archive_sha256": "ca7e148c7bd5f71dc5e99bc8310aae2c11e8bad393cd19713628ff2b503768b6"
+    "commit": "ae31618e7cddb6a72d933c2a3236b4b2d63cbe0b",
+    "lock_sha256": "1d73174df98c69aceeccaf70fd6e71d337ff83acdc7f32b44ad415bb88ba225d",
+    "source_archive_bytes": 233439,
+    "source_archive_sha256": "1874c95cf95bb421a56f67944aa88f238cb3a2f2760cd5c40ee09051477b8cc1"
   },
   "schema_version": 1
 }
