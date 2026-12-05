@@ -98,6 +98,13 @@ MIXED_JOB_PROFILES = {
         ),
         MIXED_MEDIUM_LIMIT: ("validation / component",),
     },
+    ("runspindle-platform", "8172c1ec7f9c028c8f1281d7756541a17982f911"): {
+        MIXED_SLIM_LIMIT: (
+            "validation / quality", "validation / strix-linux-x64",
+            "validation / mutation_1", "validation / mutation_2", "validation / mutation_4",
+        ),
+        MIXED_MEDIUM_LIMIT: ("validation / component",),
+    },
     ("runspindle-core", "df2d28230a3388c4b7e8e007f080551bfbfcd9cb"): {
         MIXED_SLIM_LIMIT: (
             "validation / component", "validation / quality", "validation / strix-linux-x64",

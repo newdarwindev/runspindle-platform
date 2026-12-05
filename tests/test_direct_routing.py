@@ -975,6 +975,17 @@ class DirectRoutingTest(unittest.TestCase):
         self.assertEqual(budget("runspindle-host", "rust", platform_blob), ordinary)
         self.assertEqual(budget("runspindle-platform", "component"), medium)
         self.assertEqual(budget("runspindle-platform", "rust"), strix_pilot.MIXED_SLIM_LIMIT)
+        packed_platform = "8172c1ec7f9c028c8f1281d7756541a17982f911"
+        for partition in (
+            "quality", "mutation_1", "mutation_2", "mutation_4", "strix-linux-x64"
+        ):
+            self.assertEqual(
+                budget("runspindle-platform", partition, packed_platform),
+                strix_pilot.MIXED_SLIM_LIMIT,
+            )
+        self.assertEqual(budget("runspindle-platform", "component", packed_platform), medium)
+        self.assertEqual(budget("runspindle-platform", "rust", packed_platform), ordinary)
+        self.assertEqual(budget("runspindle-platform", "mutation_3", packed_platform), ordinary)
         self.assertEqual(budget("runspindle-core", "component"), strix_pilot.MIXED_SLIM_LIMIT)
         self.assertEqual(budget("runspindle-core", "rust"), ordinary)
         self.assertEqual(budget("runspindle-core", "auth_1"), ordinary)
