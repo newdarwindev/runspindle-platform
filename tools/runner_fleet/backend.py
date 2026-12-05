@@ -40,7 +40,9 @@ OFFLINE_WHEELS = {
     ),
 }
 TETHER_UPSTREAM_WHEELS = Path("/srv/builds/runspindle-quality/tether-upstream-wheels")
-TETHER_UPSTREAM_SUMS = "9a290a4b53d612536795e7167fe9ee5988f641159982d57a1e25c9445dc04396"
+TETHER_UPSTREAM_SUMS = (
+    "9a290a4b53d612536795e7167fe9ee5988f641159982d57a1e25c9445dc04396"
+)
 TETHER_NODE_SHA256 = "ec040b616152ddaecc4d8324639e2097b320078aafbe3ed08bb90f92d09dda23"
 CONSOLE_UI_SHA256 = "d208a9d34bebc3460dd9d18a2405d3a7a1b2e7dac4cadb5eb093db8c958e3494"
 
@@ -329,13 +331,19 @@ class Backend:
         if result.returncode:
             raise RuntimeError("verified preparation transfer failed")
 
-    def _stage_archive(self, resource, source: Path, expected: str, target: str) -> None:
+    def _stage_archive(
+        self, resource: dict[str, Any], source: Path, expected: str, target: str
+    ) -> None:
         if source.is_symlink() or not source.is_file() or digest(source) != expected:
             raise RuntimeError("Pinned offline archive missing or changed")
         self.copy_prepared(resource, source, target)
 
     def _stage_wheelhouse(
-        self, resource, wheelhouse: Path, expected_sums: str, destination: str
+        self,
+        resource: dict[str, Any],
+        wheelhouse: Path,
+        expected_sums: str,
+        destination: str,
     ) -> None:
         manifest = wheelhouse / "SHA256SUMS"
         if wheelhouse.is_symlink() or manifest.is_symlink() or not manifest.is_file():
@@ -363,7 +371,7 @@ class Backend:
         for wheel in wheels:
             self.copy_prepared(resource, wheel, f"{destination}/wheels/{wheel.name}")
 
-    def stage_repository_inputs(self, resource) -> None:
+    def stage_repository_inputs(self, resource: dict[str, Any]) -> None:
         """Stage locked job inputs before repository-wide runner registration."""
         repo = resource["repository"]
         if repo in OFFLINE_WHEELS:
@@ -373,8 +381,10 @@ class Backend:
             )
         if repo == "runspindle-tether":
             self._stage_wheelhouse(
-                resource, TETHER_UPSTREAM_WHEELS,
-                TETHER_UPSTREAM_SUMS, "tether-upstream",
+                resource,
+                TETHER_UPSTREAM_WHEELS,
+                TETHER_UPSTREAM_SUMS,
+                "tether-upstream",
             )
             self._stage_archive(
                 resource,

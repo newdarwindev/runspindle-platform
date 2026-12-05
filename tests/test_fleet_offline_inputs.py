@@ -5,13 +5,13 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import patch
 
 from tools.runner_fleet.backend import Backend
 
 
 class OfflineInputsTests(unittest.TestCase):
-    def test_wheelhouse_verifies_every_wheel_before_first_transfer(self):
+    def test_wheelhouse_verifies_every_wheel_before_first_transfer(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             good = root / "good-1.0-py3-none-any.whl"
@@ -24,22 +24,26 @@ class OfflineInputsTests(unittest.TestCase):
             ).encode()
             (root / "SHA256SUMS").write_bytes(manifest)
             backend = Backend.__new__(Backend)
-            backend.copy_prepared = Mock()
-            with self.assertRaisesRegex(RuntimeError, "changed"):
-                backend._stage_wheelhouse(
-                    {"id": "synthetic"}, root, hashlib.sha256(manifest).hexdigest(),
-                    "browser-profile",
-                )
-            backend.copy_prepared.assert_not_called()
+            with patch.object(backend, "copy_prepared") as transfer:
+                with self.assertRaisesRegex(RuntimeError, "changed"):
+                    backend._stage_wheelhouse(
+                        {"id": "synthetic"},
+                        root,
+                        hashlib.sha256(manifest).hexdigest(),
+                        "browser-profile",
+                    )
+                transfer.assert_not_called()
 
-    def test_console_archive_requires_exact_digest(self):
+    def test_console_archive_requires_exact_digest(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             archive = root / "console-ui-cache-d208a9d3.tar.gz"
             archive.write_bytes(b"changed")
             backend = Backend.__new__(Backend)
             backend.state = SimpleNamespace(directory=root)
-            backend.copy_prepared = Mock()
-            with self.assertRaisesRegex(RuntimeError, "changed"):
-                backend.stage_repository_inputs({"repository": "runspindle-console"})
-            backend.copy_prepared.assert_not_called()
+            with patch.object(backend, "copy_prepared") as transfer:
+                with self.assertRaisesRegex(RuntimeError, "changed"):
+                    backend.stage_repository_inputs(
+                        {"repository": "runspindle-console"}
+                    )
+                transfer.assert_not_called()

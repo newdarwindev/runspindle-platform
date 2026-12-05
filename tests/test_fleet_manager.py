@@ -41,7 +41,7 @@ class ManagerTests(unittest.TestCase):
             backend.register.assert_not_called()
             self.assertEqual(manager.state.active()[0]["phase"], "uncertain")
 
-    def test_changed_offline_input_never_requests_registration_token(self):
+    def test_changed_offline_input_never_requests_registration_token(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             manager, backend = self.manager(directory)
             resource = self.resource(
