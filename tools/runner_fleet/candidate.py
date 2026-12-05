@@ -4,6 +4,7 @@ import argparse
 import json
 import re
 import signal
+import sys
 import time
 import uuid
 from contextlib import contextmanager
@@ -115,7 +116,7 @@ def verify_executor(plan: dict[str, Any]) -> dict[str, str]:
         or revision != plan["execution_source_sha"]
         or controller != plan["execution_controller_sha256"]
     ):
-        raise ValueError("Execution controller differs from approved clean source")
+        raise ValueError("Execution controller differs from reviewed clean source")
     return {"source_sha": revision, "controller_sha256": controller}
 
 
@@ -634,6 +635,13 @@ def main() -> int:
     args = parser.parse_args()
     p = validate_plan(json.loads(args.plan.read_text()), config())
     if args.execute:
+        print(
+            "WARNING: THIS CAMPAIGN REGISTERS EPHEMERAL RUNNERS THAT CAN CLAIM "
+            "ANY MATCHING QUEUED JOB IN THE EIGHT CONFIGURED REPOSITORIES. IT MAY "
+            "RUN JOBS OTHER THAN THE REQUESTED ONES AND LEAVES THE NORMAL FLEET "
+            "STOPPED AND DRAINED AFTER CLEANUP.",
+            file=sys.stderr,
+        )
         report = run_campaign(p, args.state_dir, args.acknowledge_repository_queue)
         print(json.dumps(report))
         return 0 if report["status"] == "passed" else 2
