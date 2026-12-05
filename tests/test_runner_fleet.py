@@ -111,7 +111,12 @@ class SchedulingTests(unittest.TestCase):
         job = self.job("langfuse-monitor")
         self.assertEqual(choose_jobs(self.cfg, "strix", [job], [])[0], [job])
         from runner_fleet.manager import trusted
-        run = {"event": "push", "head_branch": "main", "head_repository": {"full_name": "newdarwindev/langfuse-monitor"}}
+
+        run = {
+            "event": "push",
+            "head_branch": "main",
+            "head_repository": {"full_name": "newdarwindev/langfuse-monitor"},
+        }
         self.assertTrue(trusted(run, "newdarwindev/langfuse-monitor"))
         foreign = dict(run, head_repository={"full_name": "untrusted/langfuse-monitor"})
         self.assertFalse(trusted(foreign, "newdarwindev/langfuse-monitor"))
