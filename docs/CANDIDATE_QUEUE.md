@@ -6,7 +6,7 @@ recovery, candidate-image acceptance, or rollout qualification.
 ## Scope
 
 This command observes a temporary candidate fleet serving the existing repository
-queue. It does **not** isolate an exact workflow run. The plan must list all ten
+queue. It does **not** isolate an exact workflow run. The plan must list all eleven
 configured repositories, in configuration order, and explicitly acknowledge
 repository-wide server assignment. Execution requires a second CLI acknowledgment.
 
@@ -44,7 +44,7 @@ execution, show the operator this all-caps warning. A separate per-campaign
 approval is not required after review of the plan and warning:
 
 **WARNING: THIS CAMPAIGN REGISTERS EPHEMERAL RUNNERS THAT CAN CLAIM ANY MATCHING
-QUEUED JOB IN THE TEN CONFIGURED REPOSITORIES. IT MAY RUN JOBS OTHER THAN THE
+QUEUED JOB IN THE ELEVEN CONFIGURED REPOSITORIES. IT MAY RUN JOBS OTHER THAN THE
 REQUESTED ONES AND LEAVES THE NORMAL FLEET STOPPED AND DRAINED AFTER CLEANUP.**
 
     PYTHONPATH=tools python3 -m runner_fleet.candidate --plan /absolute/private/plan.json --execute --acknowledge-repository-queue
