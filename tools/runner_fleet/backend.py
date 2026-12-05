@@ -27,6 +27,22 @@ from .retention import (
 ROOT = Path("/var/lib/runspindle-fleet")
 HELPER = "/opt/runspindle-fleet/tools/runner_fleet/host_helper.py"
 GUEST_DISK_GIB = 24
+OFFLINE_WHEELS = {
+    "runspindle-browser": (
+        "browser-profile-wheels.rHUFxUbY",
+        "157cd92e4b14e91e7fc36fb16ed97a93598f385f7df06e2bbc850e95de2d7cac",
+        "browser-profile",
+    ),
+    "runspindle-tether": (
+        "tether-visual-cp312-linux-x64-v1",
+        "11ec4d2ecfa4c17ef0ab504940b45756916b9a8c1f6d279a1e6af35c229cf3a4",
+        "tether-visual",
+    ),
+}
+TETHER_UPSTREAM_WHEELS = Path("/srv/builds/runspindle-quality/tether-upstream-wheels")
+TETHER_UPSTREAM_SUMS = "9a290a4b53d612536795e7167fe9ee5988f641159982d57a1e25c9445dc04396"
+TETHER_NODE_SHA256 = "ec040b616152ddaecc4d8324639e2097b320078aafbe3ed08bb90f92d09dda23"
+CONSOLE_UI_SHA256 = "d208a9d34bebc3460dd9d18a2405d3a7a1b2e7dac4cadb5eb093db8c958e3494"
 
 
 def execute(
@@ -312,6 +328,67 @@ class Backend:
         )
         if result.returncode:
             raise RuntimeError("verified preparation transfer failed")
+
+    def _stage_archive(self, resource, source: Path, expected: str, target: str) -> None:
+        if source.is_symlink() or not source.is_file() or digest(source) != expected:
+            raise RuntimeError("Pinned offline archive missing or changed")
+        self.copy_prepared(resource, source, target)
+
+    def _stage_wheelhouse(
+        self, resource, wheelhouse: Path, expected_sums: str, destination: str
+    ) -> None:
+        manifest = wheelhouse / "SHA256SUMS"
+        if wheelhouse.is_symlink() or manifest.is_symlink() or not manifest.is_file():
+            raise RuntimeError("Pinned offline wheel manifest missing")
+        data = manifest.read_bytes()
+        if hashlib.sha256(data).hexdigest() != expected_sums:
+            raise RuntimeError("Pinned offline wheel manifest changed")
+        wheels = []
+        names = set()
+        for line in data.decode("ascii").splitlines():
+            sha, name = line.split("  ", 1)
+            if (
+                not re.fullmatch(r"[a-z0-9_.-]+\.whl", name)
+                or name in names
+                or not re.fullmatch(r"[0-9a-f]{64}", sha)
+            ):
+                raise RuntimeError("Invalid offline wheel inventory")
+            names.add(name)
+            wheel = wheelhouse / name
+            if wheel.is_symlink() or not wheel.is_file() or digest(wheel) != sha:
+                raise RuntimeError("Pinned offline wheel missing or changed")
+            wheels.append(wheel)
+        if not wheels:
+            raise RuntimeError("Empty offline wheel inventory")
+        for wheel in wheels:
+            self.copy_prepared(resource, wheel, f"{destination}/wheels/{wheel.name}")
+
+    def stage_repository_inputs(self, resource) -> None:
+        """Stage locked job inputs before repository-wide runner registration."""
+        repo = resource["repository"]
+        if repo in OFFLINE_WHEELS:
+            name, sums, destination = OFFLINE_WHEELS[repo]
+            self._stage_wheelhouse(
+                resource, self.state.directory / name, sums, destination
+            )
+        if repo == "runspindle-tether":
+            self._stage_wheelhouse(
+                resource, TETHER_UPSTREAM_WHEELS,
+                TETHER_UPSTREAM_SUMS, "tether-upstream",
+            )
+            self._stage_archive(
+                resource,
+                self.state.directory / "downloads/quality-node-modules.tar.gz",
+                TETHER_NODE_SHA256,
+                "quality-node-modules.tar.gz",
+            )
+        elif repo == "runspindle-console":
+            self._stage_archive(
+                resource,
+                self.state.directory / "console-ui-cache-d208a9d3.tar.gz",
+                CONSOLE_UI_SHA256,
+                "console-ui-cache.tar.gz",
+            )
 
     def create(self, resource, prepare=False):
         if prepare and (

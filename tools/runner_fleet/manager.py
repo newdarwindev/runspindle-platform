@@ -285,6 +285,7 @@ class Manager:
                     self.cleanup(resource, "boot timeout")
                 elif self.backend.ready(resource):
                     self.backend.isolation(resource)
+                    self.backend.stage_repository_inputs(resource)
                     full = f"{self.cfg['owner']}/{resource['repository']}"
                     token = gh(
                         f"repos/{full}/actions/runners/registration-token", "POST"

@@ -56,6 +56,13 @@ external effects; an exclusive process lock prevents competing managers.
 Dedicated unprivileged VM accounts run QEMU through bounded transient systemd
 units. Guests receive an ephemeral SSH public key and a repository registration
 token over SSH stdin. Account credentials remain in host-side `gh`.
+Before requesting a registration token, the manager stages the pinned Browser
+profile wheels, Tether visual/upstream wheels and Node archive, or Console UI
+cache when that repository has a queued job. It verifies every host input against
+the exact source-pinned digests and refuses registration if any input is missing
+or changed. The candidate manager uses the same path. These small inputs are
+copied into disposable guest disks and are not added to sealed image or root
+storage. The host input cache must remain available for normal fleet service.
 
 `host_helper.py` is installed root-owned under `/opt/runspindle-fleet`. Its
 accepted operations and slot paths are fixed. Fleet TAPs never bridge existing

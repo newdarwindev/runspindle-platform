@@ -41,6 +41,22 @@ class ManagerTests(unittest.TestCase):
             backend.register.assert_not_called()
             self.assertEqual(manager.state.active()[0]["phase"], "uncertain")
 
+    def test_changed_offline_input_never_requests_registration_token(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager, backend = self.manager(directory)
+            resource = self.resource(
+                manager, "starting", boot_deadline=time.time() + 30
+            )
+            backend.ready.return_value = True
+            backend.stage_repository_inputs.side_effect = RuntimeError(
+                "Pinned offline archive missing or changed"
+            )
+            with patch("runner_fleet.manager.gh") as api:
+                manager.advance(resource, [])
+                api.assert_not_called()
+            backend.register.assert_not_called()
+            self.assertEqual(manager.state.active()[0]["phase"], "uncertain")
+
     def test_failed_cleanup_preserves_capacity_until_reconciled(self):
         with tempfile.TemporaryDirectory() as directory:
             manager, backend = self.manager(directory)
