@@ -18,6 +18,7 @@ REPOSITORIES = (
     "runspindle-platform",
     "homelike-kpi-conky",
     "langfuse-monitor",
+    "technical-explainer-video",
 )
 SCENARIOS = (
     "repository_coverage",
@@ -100,6 +101,10 @@ def choose_jobs(
                     if j["repository"] == repo
                     and matching_lane(cfg, host, j["labels"]) is not None
                     and (host != "macbook" or admissible_mac_job(cfg, j))
+                    and (
+                        repo != "technical-explainer-video"
+                        or admissible_video_job(host, j)
+                    )
                 ),
                 None,
             )
@@ -112,6 +117,21 @@ def choose_jobs(
         else:
             break
     return selected, cursor
+
+
+def admissible_video_job(host: str, job: dict[str, Any]) -> bool:
+    """Only the public scaffold's trusted offline qualification can reserve Strix."""
+    revision = job.get("head_sha")
+    return (
+        host == "strix"
+        and job.get("head_repository") == "newdarwindev/technical-explainer-video"
+        and job.get("event") == "workflow_dispatch"
+        and job.get("head_branch") == "main"
+        and job.get("workflow_path") == ".github/workflows/fleet-qualification.yml"
+        and job.get("name") == "strix-linux-x64"
+        and isinstance(revision, str)
+        and re.fullmatch(r"[0-9a-f]{40}", revision) is not None
+    )
 
 
 def admissible_mac_job(cfg: dict[str, Any], job: dict[str, Any]) -> bool:
