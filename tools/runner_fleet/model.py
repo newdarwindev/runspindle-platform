@@ -16,6 +16,7 @@ REPOSITORIES = (
     "runspindle-refinery",
     "runspindle-console",
     "runspindle-platform",
+    "langfuse-monitor",
 )
 SCENARIOS = (
     "repository_coverage",
