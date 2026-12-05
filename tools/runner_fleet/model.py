@@ -17,6 +17,7 @@ REPOSITORIES = (
     "runspindle-console",
     "runspindle-platform",
     "homelike-kpi-conky",
+    "langfuse-monitor",
 )
 SCENARIOS = (
     "repository_coverage",

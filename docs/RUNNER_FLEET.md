@@ -113,7 +113,7 @@ source fixes, preserved original/capture locations, and the separate approval
 needed to reconcile an already uncertain build reservation.
 
 The manager polls every 30 seconds, selecting explicitly labelled trusted
-`main`/`ci/*` push/manual jobs round-robin across the nine allowlisted repositories. Labels
+`main`/`ci/*` push/manual jobs round-robin across the ten allowlisted repositories. Labels
 cannot bind a runner to one queued job: the actual claimed job, SHA and runner
 ID are persisted independently from the triggering queue reservation. Runners
 register repository-scoped, ephemeral, with updates disabled against the pinned
@@ -226,3 +226,9 @@ The owner-authorized clean-room repository `newdarwindev/homelike-kpi-conky`
 is included in the versioned allowlist. Source configuration alone does not
 prove that the installed Strix dispatcher has been refreshed. Verify installed
 `fleet/config.json` and `tools/runner_fleet/model.py` before claiming activation.
+
+The owner-requested `newdarwindev/langfuse-monitor` synthetic recording workflow
+is also included in the versioned allowlist. This source change does not prove
+installed Strix dispatcher state. Verify both installed `fleet/config.json` and
+`tools/runner_fleet/model.py`, then observe the exact GitHub job claim before
+reporting that Strix executed the recording.

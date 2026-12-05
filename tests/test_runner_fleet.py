@@ -106,6 +106,18 @@ class SchedulingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "allowlist"):
                 validate_config(changed)
 
+    def test_monitor_is_admitted_only_under_the_exact_owner_and_lane(self):
+        self.assertIn("langfuse-monitor", self.cfg["repositories"])
+        job = self.job("langfuse-monitor")
+        self.assertEqual(choose_jobs(self.cfg, "strix", [job], [])[0], [job])
+        from runner_fleet.manager import trusted
+        run = {"event": "push", "head_branch": "main", "head_repository": {"full_name": "newdarwindev/langfuse-monitor"}}
+        self.assertTrue(trusted(run, "newdarwindev/langfuse-monitor"))
+        foreign = dict(run, head_repository={"full_name": "untrusted/langfuse-monitor"})
+        self.assertFalse(trusted(foreign, "newdarwindev/langfuse-monitor"))
+        unknown = dict(job, repository="langfuse-monitor-copy")
+        self.assertEqual(choose_jobs(self.cfg, "strix", [unknown], [])[0], [])
+
     def test_duplicate_and_already_reserved_jobs_cannot_reserve_again(self):
         job = self.job("runspindle", identity=123)
         self.assertEqual(
