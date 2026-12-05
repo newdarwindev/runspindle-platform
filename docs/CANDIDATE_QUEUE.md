@@ -28,7 +28,7 @@ fork, new credential, permission change, or persistent service in this change.
 
 ## Preconditions and execution
 
-A separately authorized operator must drain the existing manager, let its work
+The operator must drain the existing manager, let its work
 finish, reconcile all resources/registrations, and stop it. This command refuses
 an active manager, occupied slots, unknown guest state, surviving fleet runners,
 or non-drained/error state. It holds the same exclusive reservation lock as the
@@ -39,8 +39,13 @@ From a reviewed clean platform checkout:
 
     PYTHONPATH=tools python3 -m runner_fleet.candidate --plan /absolute/private/plan.json
 
-This checks the plan and immutable candidate without running guests. To execute
-only after separate approval of all effects:
+This checks the plan and immutable candidate without running guests. Before
+execution, show the operator this all-caps warning. A separate per-campaign
+approval is not required after review of the plan and warning:
+
+**WARNING: THIS CAMPAIGN REGISTERS EPHEMERAL RUNNERS THAT CAN CLAIM ANY MATCHING
+QUEUED JOB IN THE EIGHT CONFIGURED REPOSITORIES. IT MAY RUN JOBS OTHER THAN THE
+REQUESTED ONES AND LEAVES THE NORMAL FLEET STOPPED AND DRAINED AFTER CLEANUP.**
 
     PYTHONPATH=tools python3 -m runner_fleet.candidate --plan /absolute/private/plan.json --execute --acknowledge-repository-queue
 
@@ -54,7 +59,7 @@ Required plan fields:
 - image_sha256, controller_sha256, recipe_sha256, tool_closure_sha256: exact
   64-character hashes from the reviewed candidate manifest.
 - image_source_sha: exact 40-character preparation source revision.
-- execution_source_sha and execution_controller_sha256: separately approved
+- execution_source_sha and execution_controller_sha256: reviewed
   clean wrapper checkout commit and controller-byte hash. These are not the
   image preparation source or preparation-controller digest. The command checks
   the execution checkout before execution, before each guest and after cleanup.
@@ -79,8 +84,8 @@ read-only verification each have a five-minute budget.
 
 Existing Backend operations may reapply fixed network isolation, start existing
 proxy/canary services, boot disposable guests, generate temporary SSH keys and
-register ephemeral repository runners using existing authentication. These are
-runtime effects requiring approval; source merge alone authorizes none of them.
+register ephemeral repository runners using existing authentication. The warning
+must precede these effects; source merge alone does not run the campaign.
 
 Cancellation/deadline cleanup targets only this campaign's atomically tagged
 reservations. It checks the actual claimed workflow SHA and attempt but never sends remote
@@ -111,4 +116,4 @@ between-poll claim discovery, actual versus requested identity, untrusted
 assignment, conservative independent-deadline arming, cancellation scope and
 cleanup uncertainty. Existing component tests remain mandatory. Live behavior,
 candidate image integration, service restoration and interrupted-host recovery
-remain unexecuted until separately authorized.
+remain unexecuted until an operator runs the reviewed command.

@@ -1,6 +1,6 @@
 """One unregistered guest observation; never queue activation or image promotion.
 
-Execution requires separate owner approval for the existing host network helper.
+Execution prints an all-caps warning about host network changes and retention.
 The default path verifies local identities only and performs no fleet mutation.
 """
 
@@ -14,6 +14,7 @@ import re
 import shlex
 import signal
 import stat
+import sys
 import time
 import uuid
 from pathlib import Path
@@ -390,6 +391,11 @@ def main() -> int:
     validate_state_directory(args.state_dir)
     verify_deployed_guard()
     verify_host_lifetime_policy()
+    print(
+        "WARNING: THIS PROBE CHANGES HOST NETWORK SETTINGS AND LEAVES THEM IN PLACE. "
+        "IT RETAINS A DISPOSABLE GUEST DISK SNAPSHOT AND LOGS FOR RECOVERY.",
+        file=sys.stderr,
+    )
     previous = signal.signal(signal.SIGTERM, terminated)
     state: State | None = None
     try:
