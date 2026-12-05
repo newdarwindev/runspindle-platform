@@ -16,7 +16,16 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from .model import REPOSITORIES
+CAMPAIGN_REPOSITORIES = (
+    "runspindle",
+    "runspindle-core",
+    "runspindle-host",
+    "runspindle-browser",
+    "runspindle-tether",
+    "runspindle-refinery",
+    "runspindle-console",
+    "runspindle-platform",
+)
 
 GIB = 1024**3
 # Conservative accounting allowances, not an enforced QEMU/host I/O quota.
@@ -53,7 +62,7 @@ class Target:
     job_id: int
 
     def validate(self) -> None:
-        if self.repository not in ["newdarwindev/" + r for r in REPOSITORIES]:
+        if self.repository not in ["newdarwindev/" + r for r in CAMPAIGN_REPOSITORIES]:
             raise ValueError("Repository outside the eight-repository scope")
         if not re.fullmatch(r"refs/heads/(main|ci/[A-Za-z0-9_./-]+)", self.ref):
             raise ValueError("Explicit main or ci branch required")
@@ -115,7 +124,7 @@ class Plan:
 
     def validate(self) -> None:
         if len(self.targets) != 8 or {t.repository for t in self.targets} != {
-            "newdarwindev/" + r for r in REPOSITORIES
+            "newdarwindev/" + r for r in CAMPAIGN_REPOSITORIES
         }:
             raise ValueError("Exactly one target per repository required")
         for target in self.targets:
