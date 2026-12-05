@@ -199,7 +199,9 @@ def idle_host(manager: "QueueManager") -> dict[str, str]:
 
 class CandidateBackend(Backend):
     def __init__(self, state: Any, plan: dict[str, Any], campaign_id: str) -> None:
-        cast(Callable[..., None], super().__init__)(state, Path(plan["image_path"]))
+        cast(Callable[..., None], super().__init__)(
+            state, Path(plan["image_path"]), discard_ci_guest_disk=True
+        )
         self.plan, self.campaign_id = plan, campaign_id
 
     def create(self, resource: dict[str, Any], prepare: bool = False) -> None:

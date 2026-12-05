@@ -14,6 +14,12 @@ from runner_fleet.model import config
 
 
 class ManagerTests(unittest.TestCase):
+    def test_normal_manager_uses_disposable_ci_disk_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = cast(Callable[..., Manager], Manager)(config(), directory)
+            self.assertTrue(manager.backend.discard_ci_guest_disk)
+            manager.state.db.close()
+
     def manager(self, directory: str) -> tuple[Manager, Mock]:
         backend = Mock()
         backend.directory.return_value = Path(directory)

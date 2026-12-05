@@ -106,7 +106,9 @@ class Manager:
     def __init__(self, cfg, directory, backend=None):
         self.cfg = cfg
         self.state = State(directory)
-        self.backend: Any = backend or cast(Callable[..., Any], Backend)(self.state)
+        self.backend: Any = backend or cast(Callable[..., Any], Backend)(
+            self.state, discard_ci_guest_disk=True
+        )
         self.stopping = False
         self.jobs = []
         self.consumed = set()

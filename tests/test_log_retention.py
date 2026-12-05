@@ -182,6 +182,58 @@ class RetentionTests(unittest.TestCase):
                 b"synthetic backing bytes",
             )
 
+    def test_disposable_ci_disk_is_discarded_without_touching_serial_log(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            machine, resource, slot, directory = self.fixture(root)
+            machine.discard_ci_guest_disk = True
+            original_serial_inode = (slot / "serial.log").stat().st_ino
+            with (
+                patch.object(backend, "ROOT", root),
+                patch.object(backend, "helper"),
+                patch.object(
+                    backend,
+                    "snapshot_guest_disk",
+                    side_effect=AssertionError("snapshot not allowed"),
+                ),
+            ):
+                machine.destroy(resource)
+            self.assertEqual(list(slot.iterdir()), [])
+            self.assertEqual(
+                next((root / "retained" / resource["id"]).glob("serial-original-*.log"))
+                .stat()
+                .st_ino,
+                original_serial_inode,
+            )
+            self.assertEqual(
+                (directory / "serial.log").read_bytes(), b"complete serial.log"
+            )
+            record = json.loads(
+                (directory / "discarded-disposable-ci-disk.json").read_text()
+            )
+            self.assertEqual(
+                record["sha256"], hashlib.sha256(b"complete disk.qcow2").hexdigest()
+            )
+            self.assertFalse(list(directory.glob("guest-retention-*/standalone.qcow2")))
+
+    def test_disposable_ci_disk_refuses_hardlink(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            machine, resource, slot, directory = self.fixture(root)
+            machine.discard_ci_guest_disk = True
+            os.link(slot / "disk.qcow2", root / "linked-disk.qcow2")
+            with (
+                patch.object(backend, "ROOT", root),
+                patch.object(backend, "helper"),
+                self.assertRaisesRegex(RuntimeError, "linked guest disk"),
+            ):
+                machine.destroy(resource)
+            self.assertEqual(
+                sorted(path.name for path in slot.iterdir()),
+                ["disk.qcow2", "seed.iso", "serial.log"],
+            )
+            self.assertFalse((directory / "discarded-disposable-ci-disk.json").exists())
+
     def test_failed_verification_preserves_original_and_slot_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

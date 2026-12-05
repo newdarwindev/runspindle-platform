@@ -233,10 +233,12 @@ class Backend:
         image: str | os.PathLike[str] | None = None,
         *,
         preparation_source_sha: str | None = None,
+        discard_ci_guest_disk: bool = False,
     ) -> None:
         self.state = state
         self.image = Path(image or ROOT / "images/qualified.qcow2")
         self.preparation_source_sha = preparation_source_sha
+        self.discard_ci_guest_disk = discard_ci_guest_disk
 
     def directory(self, resource: dict[str, Any]) -> Path:
         path = self.state.directory / "resources" / resource["id"]
@@ -715,18 +717,37 @@ echo $! > /home/runner/runner.pid
         if disk.is_symlink():
             raise RuntimeError("Linked guest disk retained; cleanup blocked")
         if disk.exists():
-            expected_base = resource.get("details", {}).get("image_sha256")
-            if not isinstance(expected_base, str):
-                raise RuntimeError("Missing reserved guest image identity")
-            snapshot_guest_disk(
-                disk,
-                self.image,
-                directory,
-                expected_base,
-                lambda argv: execute(argv, timeout=600, check=False),
-                maximum_size=GUEST_DISK_GIB * 1024**3,
-                original_directory=ROOT / "retained" / resource["id"],
-            )
+            if self.discard_ci_guest_disk:
+                if not disk.is_file() or disk.stat().st_nlink != 1:
+                    raise RuntimeError("Nonregular or linked guest disk retained")
+                capture_bytes(
+                    directory,
+                    "discarded-disposable-ci-disk.json",
+                    json.dumps(
+                        {
+                            "resource_id": resource["id"],
+                            "size": disk.stat().st_size,
+                            "sha256": file_digest(disk),
+                            "reason": "disposable CI runner disk; diagnostics may be discarded",
+                        },
+                        sort_keys=True,
+                    ).encode(),
+                )
+                disk.unlink()
+                sync_directory(disk.parent)
+            else:
+                expected_base = resource.get("details", {}).get("image_sha256")
+                if not isinstance(expected_base, str):
+                    raise RuntimeError("Missing reserved guest image identity")
+                snapshot_guest_disk(
+                    disk,
+                    self.image,
+                    directory,
+                    expected_base,
+                    lambda argv: execute(argv, timeout=600, check=False),
+                    maximum_size=GUEST_DISK_GIB * 1024**3,
+                    original_directory=ROOT / "retained" / resource["id"],
+                )
         serial = self.slot(resource) / "serial.log"
         if serial.is_symlink():
             raise RuntimeError("Linked serial log retained; cleanup blocked")

@@ -53,6 +53,7 @@ def plan() -> dict[str, Any]:
 class PlanTests(unittest.TestCase):
     def test_candidate_backend_refuses_preparation_before_effects(self) -> None:
         backend = CandidateBackend(Mock(), plan(), "synthetic-campaign")
+        self.assertTrue(backend.discard_ci_guest_disk)
         with (
             patch("tools.runner_fleet.candidate.verify_executor") as verify,
             patch("tools.runner_fleet.backend.Backend.create") as create,
