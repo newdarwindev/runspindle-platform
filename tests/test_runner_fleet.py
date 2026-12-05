@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, cast
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -26,6 +26,7 @@ from runner_fleet.preflight import inspect_host
 
 import fleet
 from tools.runner_fleet.backend import image_binding
+from tools.runner_fleet.manager import trusted
 
 
 class ImageBindingTests(unittest.TestCase):
@@ -106,20 +107,19 @@ class SchedulingTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "allowlist"):
                 validate_config(changed)
 
-    def test_monitor_is_admitted_only_under_the_exact_owner_and_lane(self):
+    def test_monitor_is_admitted_only_under_the_exact_owner_and_lane(self) -> None:
         self.assertIn("langfuse-monitor", self.cfg["repositories"])
         job = self.job("langfuse-monitor")
         self.assertEqual(choose_jobs(self.cfg, "strix", [job], [])[0], [job])
-        from runner_fleet.manager import trusted
-
         run = {
             "event": "push",
             "head_branch": "main",
             "head_repository": {"full_name": "newdarwindev/langfuse-monitor"},
         }
-        self.assertTrue(trusted(run, "newdarwindev/langfuse-monitor"))
+        check = cast(Callable[[dict[str, Any], str], bool], trusted)
+        self.assertTrue(check(run, "newdarwindev/langfuse-monitor"))
         foreign = dict(run, head_repository={"full_name": "untrusted/langfuse-monitor"})
-        self.assertFalse(trusted(foreign, "newdarwindev/langfuse-monitor"))
+        self.assertFalse(check(foreign, "newdarwindev/langfuse-monitor"))
         unknown = dict(job, repository="langfuse-monitor-copy")
         self.assertEqual(choose_jobs(self.cfg, "strix", [unknown], [])[0], [])
 
