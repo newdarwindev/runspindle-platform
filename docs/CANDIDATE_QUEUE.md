@@ -86,8 +86,8 @@ Admission charges the host reserve and each active guest's unused cgroup
 headroom. The known Root, Tether, and Console fleet qualification workflows
 use the medium 4 GiB guest / 5 GiB cgroup profile; unfamiliar jobs and Core's
 heavy shards keep the full 6 GiB guest / 7 GiB cgroup profile. The largest
-profile among currently matching queued jobs sets the next reservation size,
-because registration can claim a different job in the same repository.
+profile among currently matching queued jobs in the same repository sets the
+next reservation size, because registration can claim a different job there.
 
 Existing Backend operations may reapply fixed network isolation, start existing
 proxy/canary services, boot disposable guests, generate temporary SSH keys and

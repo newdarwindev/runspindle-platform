@@ -445,12 +445,13 @@ class Manager:
         for job in selected:
             if not self.can_admit():
                 break
-            # A runner may claim any matching queued job, not necessarily the
-            # requested one. Size for the largest currently eligible claim.
+            # Registration is repository-scoped. Size for the largest matching
+            # job in that repository; another repository cannot claim this runner.
             compatible = [
                 profile(other)
                 for other in queue
-                if matching_lane(self.cfg, "strix", other.get("labels")) is not None
+                if other["repository"] == job["repository"]
+                and matching_lane(self.cfg, "strix", other.get("labels")) is not None
             ]
             memory_profile = max(
                 compatible or [profile(job)], key=lambda name: PROFILES[name][1]
