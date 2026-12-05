@@ -106,7 +106,9 @@ class Manager:
     def __init__(self, cfg, directory, backend=None):
         self.cfg = cfg
         self.state = State(directory)
-        self.backend: Any = backend or cast(Callable[..., Any], Backend)(self.state)
+        self.backend: Any = backend or cast(Callable[..., Any], Backend)(
+            self.state, discard_ci_guest_disk=True
+        )
         self.stopping = False
         self.jobs = []
         self.consumed = set()
@@ -285,6 +287,7 @@ class Manager:
                     self.cleanup(resource, "boot timeout")
                 elif self.backend.ready(resource):
                     self.backend.isolation(resource)
+                    self.backend.stage_repository_inputs(resource)
                     full = f"{self.cfg['owner']}/{resource['repository']}"
                     token = gh(
                         f"repos/{full}/actions/runners/registration-token", "POST"
@@ -445,12 +448,13 @@ class Manager:
         for job in selected:
             if not self.can_admit():
                 break
-            # A runner may claim any matching queued job, not necessarily the
-            # requested one. Size for the largest currently eligible claim.
+            # Registration is repository-scoped. Size for the largest matching
+            # job in that repository; another repository cannot claim this runner.
             compatible = [
                 profile(other)
                 for other in queue
-                if matching_lane(self.cfg, "strix", other.get("labels")) is not None
+                if other["repository"] == job["repository"]
+                and matching_lane(self.cfg, "strix", other.get("labels")) is not None
             ]
             memory_profile = max(
                 compatible or [profile(job)], key=lambda name: PROFILES[name][1]

@@ -20,6 +20,7 @@ from . import state as _state
 from .backend import ROOT, Backend, digest, execute, helper, image_binding
 from .identity import binding
 from .manager import Manager, require_runner_claim, runner_claims
+from .memory import profile
 from .model import ROOT as SOURCE
 
 # Existing fleet APIs exchange dynamic JSON records. New campaign boundaries
@@ -51,7 +52,7 @@ def validate_plan(p: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
     expected = [cfg["owner"] + "/" + r for r in cfg["repositories"]]
     if p["repositories"] != expected or p["acknowledge_repository_queue"] is not True:
         raise ValueError(
-            "Explicit eight-repository queue scope acknowledgment required"
+            "Explicit configured-repository queue scope acknowledgment required"
         )
     if cfg["hosts"]["strix"]["capacity"] != 2 or cfg["job_timeout_seconds"] != 900:
         raise ValueError("Existing two-slot/15-minute policy changed")
@@ -198,7 +199,9 @@ def idle_host(manager: "QueueManager") -> dict[str, str]:
 
 class CandidateBackend(Backend):
     def __init__(self, state: Any, plan: dict[str, Any], campaign_id: str) -> None:
-        cast(Callable[..., None], super().__init__)(state, Path(plan["image_path"]))
+        cast(Callable[..., None], super().__init__)(
+            state, Path(plan["image_path"]), discard_ci_guest_disk=True
+        )
         self.plan, self.campaign_id = plan, campaign_id
 
     def create(self, resource: dict[str, Any], prepare: bool = False) -> None:
@@ -241,14 +244,13 @@ class QueueManager(Manager):
                 details={
                     "candidate_campaign": self.backend.campaign_id,
                     "candidate_sha256": self.backend.plan["image_sha256"],
-                    "memory_profile": "full",
+                    "memory_profile": memory_profile or profile(job),
                 },
             ),
         )
 
     def memory_available(self, candidate: str, active: list[dict[str, Any]]) -> bool:
-        # This bounded campaign always boots the full candidate guest.
-        return super().memory_available("full", active)
+        return super().memory_available(candidate, active)
 
     def can_admit(self) -> bool:
         return (
@@ -637,7 +639,7 @@ def main() -> int:
     if args.execute:
         print(
             "WARNING: THIS CAMPAIGN REGISTERS EPHEMERAL RUNNERS THAT CAN CLAIM "
-            "ANY MATCHING QUEUED JOB IN THE EIGHT CONFIGURED REPOSITORIES. IT MAY "
+            f"ANY MATCHING QUEUED JOB IN THE {len(p['repositories'])} CONFIGURED REPOSITORIES. IT MAY "
             "RUN JOBS OTHER THAN THE REQUESTED ONES AND LEAVES THE NORMAL FLEET "
             "STOPPED AND DRAINED AFTER CLEANUP.",
             file=sys.stderr,

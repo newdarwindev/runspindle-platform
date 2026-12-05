@@ -11,6 +11,18 @@ paths are rejected; QEMU serial output also uses append mode. Failed attempts
 retain their outputs. The root helper rejects linked slot inputs instead of
 unlinking them. Preparation directories remain inside the retained guest image.
 
+## Disposable CI runner disks
+
+Candidate campaigns and the normal CI manager use an explicit disposable-disk
+mode. After stopping the owned guest, cleanup verifies that its disk is a regular
+single-link file, records its size and digest in a private receipt, and discards
+the disk. The CI runner's serial log is still captured and its original inode
+is relocated to private retention; other host logs, rollback images and
+evidence are untouched. This prevents each completed CI job from retaining a
+large, redundant standalone disk copy. A failed capture or unsafe disk leaves
+cleanup uncertain instead of deleting it. Build and unregistered probe paths
+retain the original policy below.
+
 ## Standalone guest retention
 
 A text tail or runner archive cannot prove all persisted guest logs were read.

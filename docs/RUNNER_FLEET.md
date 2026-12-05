@@ -43,10 +43,10 @@ activation or requirement change.
 
 Two fixed slots each reserve 4 vCPU. Measured light validation jobs use a
 2.5 GiB guest with a 3 GiB cgroup cap; medium jobs use 4/5 GiB, and Core's
-heavy shards and unfamiliar jobs retain the 6/7 GiB full profile. The 2 GiB
+heavy shards and unfamiliar jobs retain the 6/7 GiB full profile. The 1 GiB
 host reserve and each active guest's unused cgroup headroom are charged against
 `MemAvailable` before a new reservation. SDP VMs remain running and consume
-host memory normally. Startup requires 9 GiB available for one full guest;
+host memory normally. Startup requires 8 GiB available for one full guest;
 later admissions recheck each guest's remaining cgroup headroom. A runner can
 claim any matching queued job, so admission
 uses the largest profile in the current matching queue; an unexpected later
@@ -56,6 +56,13 @@ external effects; an exclusive process lock prevents competing managers.
 Dedicated unprivileged VM accounts run QEMU through bounded transient systemd
 units. Guests receive an ephemeral SSH public key and a repository registration
 token over SSH stdin. Account credentials remain in host-side `gh`.
+Before requesting a registration token, the manager stages the pinned Browser
+profile wheels, Tether visual/upstream wheels and Node archive, or Console UI
+cache when that repository has a queued job. It verifies every host input against
+the exact source-pinned digests and refuses registration if any input is missing
+or changed. The candidate manager uses the same path. These small inputs are
+copied into disposable guest disks and are not added to sealed image or root
+storage. The host input cache must remain available for normal fleet service.
 
 `host_helper.py` is installed root-owned under `/opt/runspindle-fleet`. Its
 accepted operations and slot paths are fixed. Fleet TAPs never bridge existing
@@ -168,12 +175,12 @@ and remaining implementation gaps. Unimplemented builds are reported explicitly.
 The fleet image includes the prepared x64 Temporal dependency and a guest-local Docker daemon, so its real integration suite runs in canonical fleet validation. Canonical validation now explicitly requires that prepared path and fails when its five required Temporal tests do not execute successfully. For local Temporal boundary-only evidence use `python3 tools/python_tests.py --temporal boundary`; this ignores ambient Temporal opt-in and reports integration not run, and cannot qualify the canonical aggregate. Other installed tests retain their platform gates. No host Docker socket is mounted.
 Acceptance workflows keep their failing gates separately.
 
-First qualify a platform `ci/*` push at its exact SHA, then all eight repositories.
+First qualify a platform `ci/*` push at its exact SHA, then all eleven repositories.
 Prove deliberate failure/fix, two-slot capacity and fairness, guest freshness,
 registration cleanup, cancellation, guest loss, manager restart during work and
 cleanup, drain/resume and incompatible architecture exclusion. Retain private
 SHAs, job URLs, runner IDs, conclusions, logs, image IDs and peak usage. Merge
-through existing rules, verify all eight actual `main` pushes, and update the
+through existing rules, verify all eleven actual `main` pushes, and update the
 composition platform pin plus lockfile together after the platform merge. Only
 complete observed Strix qualification authorizes startup and required checks.
 

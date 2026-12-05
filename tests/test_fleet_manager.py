@@ -14,6 +14,12 @@ from runner_fleet.model import config
 
 
 class ManagerTests(unittest.TestCase):
+    def test_normal_manager_uses_disposable_ci_disk_cleanup(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = cast(Callable[..., Manager], Manager)(config(), directory)
+            self.assertTrue(manager.backend.discard_ci_guest_disk)
+            manager.state.db.close()
+
     def manager(self, directory: str) -> tuple[Manager, Mock]:
         backend = Mock()
         backend.directory.return_value = Path(directory)
@@ -35,6 +41,22 @@ class ManagerTests(unittest.TestCase):
             )
             backend.ready.return_value = True
             backend.isolation.side_effect = RuntimeError("canary reachable")
+            with patch("runner_fleet.manager.gh") as api:
+                manager.advance(resource, [])
+                api.assert_not_called()
+            backend.register.assert_not_called()
+            self.assertEqual(manager.state.active()[0]["phase"], "uncertain")
+
+    def test_changed_offline_input_never_requests_registration_token(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager, backend = self.manager(directory)
+            resource = self.resource(
+                manager, "starting", boot_deadline=time.time() + 30
+            )
+            backend.ready.return_value = True
+            backend.stage_repository_inputs.side_effect = RuntimeError(
+                "Pinned offline archive missing or changed"
+            )
             with patch("runner_fleet.manager.gh") as api:
                 manager.advance(resource, [])
                 api.assert_not_called()
@@ -369,13 +391,45 @@ class ManagerTests(unittest.TestCase):
                 manager.tick()
             self.assertEqual(len(manager.state.active()), 2)
             self.assertEqual(
-                [call.args[0] for call in memory.call_args_list], ["full", "full"]
+                sorted(call.args[0] for call in memory.call_args_list),
+                ["full", "light"],
             )
             self.assertEqual(
-                [r["details"]["memory_profile"] for r in manager.state.active()],
-                ["full", "full"],
+                {
+                    r["repository"]: r["details"]["memory_profile"]
+                    for r in manager.state.active()
+                },
+                {"runspindle-platform": "light", "runspindle-core": "full"},
             )
             self.assertEqual(backend.create.call_count, 2)
+
+    def test_same_repository_larger_job_sets_profile(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager, _ = self.manager(directory)
+            labels = config()["lanes"]["strix-linux-x64"]["labels"]
+            queue = [
+                {
+                    "repository": "runspindle-platform",
+                    "id": 5,
+                    "name": "validation / quality",
+                    "labels": labels,
+                },
+                {
+                    "repository": "runspindle-platform",
+                    "id": 6,
+                    "name": "validation / component",
+                    "labels": labels,
+                },
+            ]
+            manager.state.set("drained", False)
+            with (
+                patch.object(manager, "inventory", return_value=(queue, [])),
+                patch.object(manager, "memory_available", return_value=True) as memory,
+            ):
+                manager.tick()
+            self.assertEqual(
+                [call.args[0] for call in memory.call_args_list], ["medium", "medium"]
+            )
 
     def test_old_queued_run_completion_is_watched_beyond_recent_runs(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -158,7 +158,7 @@ def main(argv=None):
         if args.receipts:
             if set(revisions) != set(cfg["repositories"]):
                 parser.error(
-                    "collecting receipts requires exact revisions for all eight repositories"
+                    "collecting receipts requires exact revisions for all configured repositories"
                 )
             receipts = json.loads(args.receipts.read_text())
             valid_keys = {

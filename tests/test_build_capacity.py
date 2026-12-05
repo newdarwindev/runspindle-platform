@@ -105,14 +105,14 @@ class BuildCapacityTests(unittest.TestCase):
 
     def test_single_guest_build_budget_with_sdp_running(self) -> None:
         reserve = config()["hosts"]["strix"]["reserve_memory_gib"]
-        self.assertEqual(reserve, 2)
+        self.assertEqual(reserve, 1)
         with tempfile.TemporaryDirectory() as temporary:
             meminfo = Path(temporary) / "meminfo"
-            meminfo.write_text(f"MemAvailable: {8 * 1024**2} kB\n")
+            meminfo.write_text(f"MemAvailable: {7 * 1024**2} kB\n")
             with patch.object(os, "access", return_value=True):
                 observed = build_image.require_build_runtime(6, reserve, 1, meminfo)
-                self.assertEqual(observed["required_bytes"], 8 * 1024**3)
-                meminfo.write_text(f"MemAvailable: {8 * 1024**2 - 1} kB\n")
+                self.assertEqual(observed["required_bytes"], 7 * 1024**3)
+                meminfo.write_text(f"MemAvailable: {7 * 1024**2 - 1} kB\n")
                 with self.assertRaisesRegex(SystemExit, "host reserve"):
                     build_image.require_build_runtime(6, reserve, 1, meminfo)
 

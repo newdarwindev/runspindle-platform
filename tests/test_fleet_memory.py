@@ -18,6 +18,11 @@ class MemoryTests(unittest.TestCase):
             ("runspindle-core", "validation / auth_3", "full"),
             ("runspindle-core", "validation / mutation_1", "full"),
             ("runspindle-host", "validation / mutation_2", "medium"),
+            ("runspindle", "strix-linux-x64", "medium"),
+            ("runspindle-tether", "strix-linux-x64", "medium"),
+            ("runspindle-console", "strix-linux-x64", "medium"),
+            ("runspindle-core", "strix-linux-x64", "full"),
+            ("langfuse-monitor", "strix / synthetic dashboard recording", "full"),
             ("runspindle", "unfamiliar", "full"),
         ]
         for repository, name, expected in cases:
@@ -31,15 +36,24 @@ class MemoryTests(unittest.TestCase):
     ) -> None:
         active = [{"slot": 0, "details": {"memory_profile": "light"}}]
         reserve = config()["hosts"]["strix"]["reserve_memory_gib"]
-        self.assertEqual(reserve, 2)
+        self.assertEqual(reserve, 1)
         self.assertEqual(
             required_gib(
                 "light", active, {0: {"MemoryCurrent": str(2 * 1024**3)}}, reserve
             ),
-            6,
+            5,
         )
-        self.assertEqual(required_gib("full", active, {0: {}}, reserve), 12)
+        self.assertEqual(required_gib("full", active, {0: {}}, reserve), 11)
         self.assertEqual(PROFILES["full"], (6144, 7))
+
+    def test_two_measured_qualification_guests_fit_with_sdp_running(self) -> None:
+        active = [{"slot": 0, "details": {"memory_profile": "medium"}}]
+        self.assertEqual(
+            required_gib(
+                "medium", active, {0: {"MemoryCurrent": str(int(2.5 * 1024**3))}}, 1
+            ),
+            8.5,
+        )
 
 
 if __name__ == "__main__":
