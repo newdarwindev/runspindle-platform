@@ -8,6 +8,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from .memory import startup_required_gib
+
 
 def run(argv, timeout=20):
     return subprocess.run(
@@ -97,7 +99,9 @@ def inspect_host(cfg, host, state):
         available = 0
     lanes = [lane for lane in cfg["lanes"].values() if lane["host"] == host]
     required = (
-        cfg["hosts"][host]["reserve_memory_gib"]
+        startup_required_gib(cfg["hosts"][host]["reserve_memory_gib"])
+        if host == "strix"
+        else cfg["hosts"][host]["reserve_memory_gib"]
         + max(lane["memory_gib"] for lane in lanes) * cfg["hosts"][host]["capacity"]
     )
     record(

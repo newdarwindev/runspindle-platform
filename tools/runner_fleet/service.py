@@ -16,7 +16,7 @@ from . import model as _model
 from . import state as _state
 from .identity import binding
 from .lifecycle import capacity_snapshot
-from .memory import PROFILES, available_gib
+from .memory import available_gib, startup_required_gib
 
 # Legacy process adapters have dynamic JSON/process return values. Keep those
 # boundaries explicit while typing the new observation contract independently.
@@ -119,9 +119,7 @@ def preflight(cfg, directory):
 
     def memory() -> dict[str, Any]:
         available = available_gib()
-        required = cfg["hosts"]["strix"]["reserve_memory_gib"] + max(
-            2 * PROFILES["light"][1], PROFILES["full"][1]
-        )
+        required = startup_required_gib(cfg["hosts"]["strix"]["reserve_memory_gib"])
         if available < required:
             raise RuntimeError(
                 f"{available:.1f} GiB available; {required} GiB required"

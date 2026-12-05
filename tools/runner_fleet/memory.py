@@ -7,6 +7,11 @@ from typing import Any
 PROFILES = {"light": (2560, 3), "medium": (4096, 5), "full": (6144, 7)}
 
 
+def startup_required_gib(host_reserve_gib: int) -> int:
+    """Admit a full guest or two light guests; later jobs use live headroom."""
+    return host_reserve_gib + max(2 * PROFILES["light"][1], PROFILES["full"][1])
+
+
 def profile(job: dict[str, Any]) -> str:
     repo, name = job.get("repository"), job.get("name")
     if not isinstance(name, str) or not name.startswith("validation / "):
