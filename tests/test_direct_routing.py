@@ -972,7 +972,13 @@ class DirectRoutingTest(unittest.TestCase):
         self.assertEqual(budget("runspindle", "component"), strix_pilot.MIXED_SLIM_LIMIT)
         self.assertEqual(budget("runspindle-browser", "rust"), strix_pilot.MIXED_SLIM_LIMIT)
         platform_blob = "1224fd80383058a9c4eafad9bfdab8410cd56933"
-        self.assertEqual(budget("runspindle-host", "rust", platform_blob), ordinary)
+        self.assertEqual(
+            budget("runspindle-host", "rust", platform_blob), medium
+        )
+        self.assertEqual(
+            budget("runspindle-host", "rust", "8172c1ec7f9c028c8f1281d7756541a17982f911"),
+            ordinary,
+        )
         self.assertEqual(budget("runspindle-platform", "component"), medium)
         self.assertEqual(budget("runspindle-platform", "rust"), strix_pilot.MIXED_SLIM_LIMIT)
         packed_platform = "8172c1ec7f9c028c8f1281d7756541a17982f911"
@@ -991,6 +997,62 @@ class DirectRoutingTest(unittest.TestCase):
         self.assertEqual(budget("runspindle-core", "auth_1"), ordinary)
         self.assertEqual(budget("runspindle-core", "mutation_1"), ordinary)
         self.assertEqual(budget("runspindle-core", "quality", "b" * 40), ordinary)
+
+    def test_watched_workflow_profiles_use_measured_limits(self):
+        def budget(repo, blob, partition):
+            route = Route("newdarwindev/" + repo, 101, 201, blob)
+            job = {"name": "validation / " + partition}
+            return strix_pilot.mixed_job_memory(route, job, blob)
+
+        root = "c98c66b84136c2d270406eb9a7ee3efc9bfb3725"
+        self.assertEqual(
+            budget("runspindle", root, "mutation_1"), strix_pilot.MIXED_SLIM_LIMIT
+        )
+        self.assertEqual(
+            budget("runspindle", root, "rust"), strix_pilot.MIXED_MEMORY_LIMIT
+        )
+        self.assertEqual(
+            budget("runspindle", root, "mutation_2"),
+            strix_pilot.STANDARD_GUEST_MEMORY_LIMIT,
+        )
+        original_root = "bba7664a55dc961f339579c84bdcbde86af720c9"
+        self.assertEqual(
+            budget("runspindle", original_root, "mutation_4"),
+            strix_pilot.MIXED_SLIM_LIMIT,
+        )
+
+        host = "244fc947a89a5fe03e04bc1a761842647da24148"
+        self.assertEqual(
+            budget("runspindle-host", host, "mutation_1"),
+            strix_pilot.MIXED_MEDIUM_LIMIT,
+        )
+        self.assertEqual(
+            budget("runspindle-host", host, "mutation_3"),
+            strix_pilot.MIXED_MEDIUM_LIMIT,
+        )
+        self.assertEqual(
+            budget("runspindle-host", host, "quality"),
+            strix_pilot.MIXED_SLIM_LIMIT,
+        )
+        self.assertEqual(
+            budget("runspindle-host", host, "mutation_2"),
+            strix_pilot.STANDARD_GUEST_MEMORY_LIMIT,
+        )
+        original_host = "1224fd80383058a9c4eafad9bfdab8410cd56933"
+        self.assertEqual(
+            budget("runspindle-host", original_host, "mutation_2"),
+            strix_pilot.MIXED_MEDIUM_LIMIT,
+        )
+
+        core = "744358f5cf2653f7bb39d38323b9331271967e7d"
+        self.assertEqual(
+            budget("runspindle-core", core, "component"),
+            strix_pilot.MIXED_SLIM_LIMIT,
+        )
+        self.assertEqual(
+            budget("runspindle-core", core, "auth_1"),
+            strix_pilot.STANDARD_GUEST_MEMORY_LIMIT,
+        )
 
     def test_boot_overlap_requires_verified_start_in_the_same_batch(self):
         details = {"direct_batch": "batch"}

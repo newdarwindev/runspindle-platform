@@ -91,6 +91,24 @@ MIXED_JOB_PROFILES = {
         ),
         MIXED_MEMORY_LIMIT: ("validation / rust",),
     },
+    ("runspindle", "bba7664a55dc961f339579c84bdcbde86af720c9"): {
+        MIXED_SLIM_LIMIT: (
+            "validation / component",
+            "validation / quality",
+            "validation / strix-linux-x64",
+            *(f"validation / mutation_{index}" for index in range(1, 5)),
+        ),
+        MIXED_MEMORY_LIMIT: ("validation / rust",),
+    },
+    ("runspindle", "c98c66b84136c2d270406eb9a7ee3efc9bfb3725"): {
+        MIXED_SLIM_LIMIT: (
+            "validation / component",
+            "validation / quality",
+            "validation / strix-linux-x64",
+            "validation / mutation_1",
+        ),
+        MIXED_MEMORY_LIMIT: ("validation / rust",),
+    },
     ("runspindle-platform", "1224fd80383058a9c4eafad9bfdab8410cd56933"): {
         MIXED_SLIM_LIMIT: (
             "validation / quality", "validation / rust", "validation / strix-linux-x64",
@@ -108,6 +126,13 @@ MIXED_JOB_PROFILES = {
     ("runspindle-core", "df2d28230a3388c4b7e8e007f080551bfbfcd9cb"): {
         MIXED_SLIM_LIMIT: (
             "validation / component", "validation / quality", "validation / strix-linux-x64",
+        ),
+    },
+    ("runspindle-core", "744358f5cf2653f7bb39d38323b9331271967e7d"): {
+        MIXED_SLIM_LIMIT: (
+            "validation / component",
+            "validation / quality",
+            "validation / strix-linux-x64",
         ),
     },
     ("runspindle-browser", "ef7080f2f8d334f5e9353e06fe187afd8e1065b1"): {
@@ -130,6 +155,29 @@ MIXED_JOB_PROFILES = {
     },
     ("runspindle-host", "b6e8d66404f7f425aaf617099f7c4c104b0d933c"): {
         MIXED_SLIM_LIMIT: ("scaffold-structure",),
+    },
+    ("runspindle-host", "1224fd80383058a9c4eafad9bfdab8410cd56933"): {
+        MIXED_SLIM_LIMIT: (
+            "validation / component",
+            "validation / quality",
+            "validation / strix-linux-x64",
+        ),
+        MIXED_MEDIUM_LIMIT: (
+            "validation / rust",
+            *(f"validation / mutation_{index}" for index in range(1, 5)),
+        ),
+    },
+    ("runspindle-host", "244fc947a89a5fe03e04bc1a761842647da24148"): {
+        MIXED_SLIM_LIMIT: (
+            "validation / component",
+            "validation / quality",
+            "validation / strix-linux-x64",
+        ),
+        MIXED_MEDIUM_LIMIT: (
+            "validation / rust",
+            "validation / mutation_1",
+            "validation / mutation_3",
+        ),
     },
     ("runspindle-platform", "2527359d13479c2ac1577067abe33b3e299c2e46"): {
         MIXED_SLIM_LIMIT: ("scaffold-structure",),
