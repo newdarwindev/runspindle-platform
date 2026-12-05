@@ -28,7 +28,7 @@ for item in p["sources"]:
     assert re.fullmatch(r"SRC-[0-9]{3}", item["source_id"])
     assert item["status"] in ["adapted_spec", "pending_review", "reference_only"]
 direct_workflow_digests = {
-    "validation.yml": "08bf4dce3a28387897bf1c993acdd24cdd51dedc720abe48065db31be3c57fa6",
+    "validation.yml": "62f9e6cedbed35b288bc65bef09518f1448a7a0d7e2b8275f7a8ebf5431e37fa",
     "platform-ci.yml": "2a5e95c474d0958c8e3f88b71a7c903f8a15af362e5e74c633893efb62e86c6c",
 }
 for path in (root / ".github/workflows").glob("*.yml"):

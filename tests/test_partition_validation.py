@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import base64
+import contextlib
 import copy
 import hashlib
+import io
 import json
+import os
 import platform
 import sys
 import tempfile
@@ -129,6 +133,92 @@ class AggregateTests(unittest.TestCase):
                         check["temporal_coverage"] = evidence
             with self.assertRaisesRegex(ValueError, "Temporal"):
                 self.check(receipts)
+
+    def run_packed(self, edit=None, manifest=None, fingerprint=None):
+        remote = set(gate.PARTITIONS) - gate.COLOCATED_EMPTY
+        env = {"GITHUB_SHA": self.head, "GITHUB_RUN_ID": self.run_id}
+        receipts = copy.deepcopy(self.receipts)
+        for name in remote:
+            env["RESULT_" + name.upper()] = "success"
+            env["RECEIPT_" + name.upper()] = base64.b64encode(
+                json.dumps(receipts[name]).encode()
+            ).decode()
+        if edit:
+            edit(env, receipts)
+        original = self.receipts["component"]
+        instance = original["binding"] | {"image_sha256": self.image_sha}
+        out = io.StringIO()
+        candidate = self.manifest if manifest is None else manifest
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch.object(sys, "argv", ["partition_validation.py", "aggregate-empty"]),
+            patch.object(
+                gate,
+                "manifests",
+                return_value=(
+                    candidate,
+                    self.inventory,
+                    self.manifest_sha,
+                    self.hygiene_sha,
+                ),
+            ),
+            patch.object(gate, "guest_identity", return_value=instance),
+            patch.object(gate, "source_sha", return_value=self.head),
+            patch.object(
+                gate.hygiene,
+                "source_fingerprint",
+                return_value=(fingerprint or original["source_fingerprint"]),
+            ),
+            patch.object(gate, "observed_platform", return_value="linux/amd64"),
+            patch.object(gate.hygiene, "run_entry") as work,
+            contextlib.redirect_stdout(out),
+        ):
+            try:
+                self.assertEqual(gate.main(), 0)
+            finally:
+                work.assert_not_called()
+        return json.loads(out.getvalue())
+
+    def test_packed_workflow_keeps_exact_gate_coverage(self):
+        self.assertEqual(self.run_packed(), self.check())
+
+    def test_packed_workflow_rejects_missing_cancelled_or_wrong_remote_evidence(self):
+        def wrong_receipt(env, receipts, *, duplicate):
+            value = receipts["quality"] if duplicate else receipts["component"]
+            if not duplicate:
+                value["source_sha"] = "f" * 40
+            env["RECEIPT_COMPONENT"] = base64.b64encode(
+                json.dumps(value).encode()
+            ).decode()
+
+        for edit in (
+            lambda env, _: env.pop("RECEIPT_COMPONENT"),
+            lambda env, _: env.update(RESULT_COMPONENT="cancelled"),
+            lambda env, r: wrong_receipt(env, r, duplicate=True),
+            lambda env, r: wrong_receipt(env, r, duplicate=False),
+            lambda env, _: env.update(
+                {"RESULT_" + next(iter(gate.COLOCATED_EMPTY)).upper(): "success"}
+            ),
+        ):
+            with self.subTest(edit=edit), self.assertRaises(gate.PartitionFailure):
+                self.run_packed(edit)
+
+    def test_packed_workflow_rejects_manifest_drift_and_local_source_mismatch(self):
+        manifest = copy.deepcopy(self.manifest)
+        name = sorted(gate.COLOCATED_EMPTY)[0]
+        manifest["partitions"][name] = [manifest["partitions"]["component"].pop()]
+        with self.assertRaises(gate.PartitionFailure):
+            self.run_packed(manifest=manifest)
+        with self.assertRaises(gate.PartitionFailure):
+            self.run_packed(fingerprint="c" * 64)
+
+    def test_packed_workflow_refuses_change_to_empty_slot_image_contract(self):
+        manifest = copy.deepcopy(self.manifest)
+        slot = sorted(gate.COLOCATED_EMPTY)[0]
+        manifest["images"]["candidate"] = copy.deepcopy(manifest["images"]["linux-x64"])
+        manifest["contracts"][slot]["image"] = "candidate"
+        with self.assertRaises(gate.PartitionFailure):
+            self.run_packed(manifest=manifest)
 
     def test_complete_receipts(self) -> None:
         self.assertEqual(self.check()["status"], "passed")

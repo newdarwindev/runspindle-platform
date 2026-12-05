@@ -619,10 +619,8 @@ class RunnerPolicyTests(unittest.TestCase):
             "validation.yml": (
                 "quality",
                 "component",
-                "rust",
                 "mutation_1",
                 "mutation_2",
-                "mutation_3",
                 "mutation_4",
                 "strix-linux-x64",
             ),

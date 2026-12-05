@@ -32,6 +32,7 @@ PARTITIONS = (
     "mutation_3",
     "mutation_4",
 )
+COLOCATED_EMPTY = frozenset(("rust", "mutation_3"))
 SHA = re.compile(r"^[0-9a-f]{64}$")
 SOURCE_SHA = re.compile(r"^[0-9a-f]{40}$")
 
@@ -501,16 +502,62 @@ def timing_record(
     }
 
 
+def complete_empty_receipts(
+    receipts: dict[str, dict[str, Any]],
+    results: dict[str, str],
+    manifest: dict[str, Any],
+    inventory: dict[str, Any],
+    manifest_sha: str,
+    hygiene_sha: str,
+    instance: dict[str, Any],
+    head_sha: str,
+    run_id: str,
+) -> None:
+    """Attest no-work slots on the verified aggregate guest, never skip work."""
+    remote = set(PARTITIONS) - COLOCATED_EMPTY
+    if set(receipts) != remote or set(results) != remote:
+        raise ValueError("unexpected remote partition set")
+    if any(manifest["partitions"][name] != [] for name in COLOCATED_EMPTY):
+        raise ValueError("colocated partition contains mandatory work")
+    # An empty slot may be local only when it has the exact aggregate contract.
+    # A new image or platform must be reviewed rather than silently repacked.
+    aggregate_contract, aggregate_image = contract_image(manifest, "aggregate")
+    if any(
+        contract_image(manifest, name) != (aggregate_contract, aggregate_image)
+        for name in COLOCATED_EMPTY
+    ):
+        raise ValueError("colocated partition contract differs from aggregate")
+    for name in PARTITIONS:
+        if name not in COLOCATED_EMPTY:
+            continue
+        value = receipt(
+            name,
+            manifest,
+            inventory,
+            manifest_sha,
+            hygiene_sha,
+            instance,
+            head_sha,
+            run_id,
+        )
+        receipts[name] = value
+        results[name] = "success" if value["status"] == "passed" else "failure"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("action", choices=(*PARTITIONS, "aggregate", "arm64-installed"))
+    parser.add_argument(
+        "action",
+        choices=(*PARTITIONS, "aggregate", "aggregate-empty", "arm64-installed"),
+    )
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     binding_start = time.monotonic_ns()
     with diagnostic_stage(Stage.MANIFEST):
         manifest, inventory, manifest_sha, hygiene_sha = manifests()
     with diagnostic_stage(Stage.PLATFORM_CONTRACT):
-        contract, image = contract_image(manifest, args.action)
+        contract_name = "aggregate" if args.action == "aggregate-empty" else args.action
+        contract, image = contract_image(manifest, contract_name)
         require_platform(contract)
     instance = guest_identity(image)
     image_sha = cast(str, instance["image_sha256"])
@@ -534,17 +581,36 @@ def main() -> int:
                 timeout=600,
             )
         return 0 if completed.returncode == 0 else 1
-    if args.action == "aggregate":
+    if args.action in ("aggregate", "aggregate-empty"):
         with diagnostic_stage(Stage.AGGREGATE_INPUT):
             receipts = {}
             results = {}
             for name in PARTITIONS:
+                if args.action == "aggregate-empty" and name in COLOCATED_EMPTY:
+                    if (
+                        "RECEIPT_" + name.upper() in os.environ
+                        or "RESULT_" + name.upper() in os.environ
+                    ):
+                        raise ValueError("unexpected remote empty partition receipt")
+                    continue
                 encoded = os.environ.get("RECEIPT_" + name.upper(), "")
                 results[name] = os.environ.get("RESULT_" + name.upper(), "")
                 if not encoded or len(encoded) > 100000:
                     raise ValueError("missing or oversized partition receipt")
                 receipts[name] = json.loads(base64.b64decode(encoded, validate=True))
         with diagnostic_stage(Stage.AGGREGATE_VALIDATION):
+            if args.action == "aggregate-empty":
+                complete_empty_receipts(
+                    receipts,
+                    results,
+                    manifest,
+                    inventory,
+                    manifest_sha,
+                    hygiene_sha,
+                    instance,
+                    head_sha,
+                    run_id,
+                )
             print(
                 json.dumps(
                     aggregate(
