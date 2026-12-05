@@ -6,7 +6,7 @@ recovery, candidate-image acceptance, or rollout qualification.
 ## Scope
 
 This command observes a temporary candidate fleet serving the existing repository
-queue. It does **not** isolate an exact workflow run. The plan must list all eight
+queue. It does **not** isolate an exact workflow run. The plan must list all ten
 configured repositories, in configuration order, and explicitly acknowledge
 repository-wide server assignment. Execution requires a second CLI acknowledgment.
 
@@ -44,7 +44,7 @@ execution, show the operator this all-caps warning. A separate per-campaign
 approval is not required after review of the plan and warning:
 
 **WARNING: THIS CAMPAIGN REGISTERS EPHEMERAL RUNNERS THAT CAN CLAIM ANY MATCHING
-QUEUED JOB IN THE EIGHT CONFIGURED REPOSITORIES. IT MAY RUN JOBS OTHER THAN THE
+QUEUED JOB IN THE TEN CONFIGURED REPOSITORIES. IT MAY RUN JOBS OTHER THAN THE
 REQUESTED ONES AND LEAVES THE NORMAL FLEET STOPPED AND DRAINED AFTER CLEANUP.**
 
     PYTHONPATH=tools python3 -m runner_fleet.candidate --plan /absolute/private/plan.json --execute --acknowledge-repository-queue
@@ -81,6 +81,13 @@ end a job early. It interrupts slow inventory and registration calls rather than
 waiting for a poll. The campaign also has a 35-minute overall execution ceiling.
 Cleanup is a separate bounded phase, at most five minutes. Initial and final
 read-only verification each have a five-minute budget.
+
+Admission charges the host reserve and each active guest's unused cgroup
+headroom. The known Root, Tether, and Console fleet qualification workflows
+use the medium 4 GiB guest / 5 GiB cgroup profile; unfamiliar jobs and Core's
+heavy shards keep the full 6 GiB guest / 7 GiB cgroup profile. The largest
+profile among currently matching queued jobs sets the next reservation size,
+because registration can claim a different job in the same repository.
 
 Existing Backend operations may reapply fixed network isolation, start existing
 proxy/canary services, boot disposable guests, generate temporary SSH keys and

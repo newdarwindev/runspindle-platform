@@ -14,6 +14,12 @@ def startup_required_gib(host_reserve_gib: int) -> int:
 
 def profile(job: dict[str, Any]) -> str:
     repo, name = job.get("repository"), job.get("name")
+    if name == "strix-linux-x64" and repo in {
+        "runspindle",
+        "runspindle-tether",
+        "runspindle-console",
+    }:
+        return "medium"
     if not isinstance(name, str) or not name.startswith("validation / "):
         return "full"
     task = name.removeprefix("validation / ")

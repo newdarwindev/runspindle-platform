@@ -168,12 +168,12 @@ and remaining implementation gaps. Unimplemented builds are reported explicitly.
 The fleet image includes the prepared x64 Temporal dependency and a guest-local Docker daemon, so its real integration suite runs in canonical fleet validation. Canonical validation now explicitly requires that prepared path and fails when its five required Temporal tests do not execute successfully. For local Temporal boundary-only evidence use `python3 tools/python_tests.py --temporal boundary`; this ignores ambient Temporal opt-in and reports integration not run, and cannot qualify the canonical aggregate. Other installed tests retain their platform gates. No host Docker socket is mounted.
 Acceptance workflows keep their failing gates separately.
 
-First qualify a platform `ci/*` push at its exact SHA, then all eight repositories.
+First qualify a platform `ci/*` push at its exact SHA, then all ten repositories.
 Prove deliberate failure/fix, two-slot capacity and fairness, guest freshness,
 registration cleanup, cancellation, guest loss, manager restart during work and
 cleanup, drain/resume and incompatible architecture exclusion. Retain private
 SHAs, job URLs, runner IDs, conclusions, logs, image IDs and peak usage. Merge
-through existing rules, verify all eight actual `main` pushes, and update the
+through existing rules, verify all ten actual `main` pushes, and update the
 composition platform pin plus lockfile together after the platform merge. Only
 complete observed Strix qualification authorizes startup and required checks.
 

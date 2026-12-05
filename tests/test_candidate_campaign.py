@@ -24,6 +24,7 @@ from tools.runner_fleet.candidate import (
     verify_executor,
     verify_image,
 )
+from tools.runner_fleet.manager import Manager
 
 config = _model.config
 State: Any = _state.State
@@ -209,6 +210,23 @@ class QueueTests(unittest.TestCase):
             )
             reopened.db.close()
             cast(Mock, m.backend.create).assert_not_called()
+
+    def test_measured_profile_is_used_for_candidate_admission_and_guest(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            m = self.manager(d)
+            job = {
+                "repository": "runspindle-tether",
+                "name": "strix-linux-x64",
+                "id": 44,
+            }
+            with patch.object(Manager, "memory_available", return_value=True) as memory:
+                self.assertTrue(m.memory_available("medium", []))
+            memory.assert_called_once_with("medium", [])
+            r = m.reserve_job(job, "medium")
+            self.assertEqual(r["details"]["memory_profile"], "medium")
+            m.state.update(r, "destroyed")
+            unknown = m.reserve_job({"repository": "runspindle-core", "id": 45})
+            self.assertEqual(unknown["details"]["memory_profile"], "full")
 
     def test_registration_phase_arms_conservative_independent_deadline(self) -> None:
         with tempfile.TemporaryDirectory() as d:
