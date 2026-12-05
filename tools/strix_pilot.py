@@ -74,7 +74,9 @@ STANDARD_GUEST_MEMORY_LIMIT = 7 * 1024**3
 COMPACT_MEMORY_LIMIT = 4608 * 1024**2
 COMPACT_PROFILE_FLAG = Path("/etc/runspindle-fleet/enable-compact-profile")
 PARALLEL_HOST_MEMORY_RESERVE = 2 * GIB
-THREE_ORDINARY_HOST_MEMORY_RESERVE = 4 * GIB
+# Keep SDP guests online while admitting measured CI guests. The full guest
+# cgroup limit and unused peer headroom remain charged below on every attempt.
+THREE_ORDINARY_HOST_MEMORY_RESERVE = 2 * GIB
 MIXED_SLIM_LIMIT = 2304 * 1024**2
 SLIM_FILL_SECONDS = 120
 SLIM_FILL_COOLDOWN_SECONDS = 300

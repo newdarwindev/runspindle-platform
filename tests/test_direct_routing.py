@@ -1066,11 +1066,15 @@ class DirectRoutingTest(unittest.TestCase):
         self.assertFalse(ready(peer, "batch", "runspindle-core", True))
 
     def test_slim_fill_requires_four_slim_budgets_but_not_full_mixed_budget(self):
-        gib = strix_pilot.GIB
-        self.assertFalse(strix_pilot.slim_fill_has_headroom(13 * gib - 1))
-        self.assertTrue(strix_pilot.slim_fill_has_headroom(13 * gib))
-        self.assertTrue(strix_pilot.slim_fill_has_headroom(16 * gib))
-        self.assertFalse(strix_pilot.slim_fill_has_headroom(18 * gib))
+        floor = (strix_pilot.THREE_ORDINARY_HOST_MEMORY_RESERVE
+                 + 4 * strix_pilot.MIXED_SLIM_LIMIT)
+        ceiling = (strix_pilot.THREE_ORDINARY_HOST_MEMORY_RESERVE
+                   + 3 * strix_pilot.MIXED_SLIM_LIMIT
+                   + strix_pilot.STANDARD_GUEST_MEMORY_LIMIT)
+        self.assertFalse(strix_pilot.slim_fill_has_headroom(floor - 1))
+        self.assertTrue(strix_pilot.slim_fill_has_headroom(floor))
+        self.assertTrue(strix_pilot.slim_fill_has_headroom(ceiling - 1))
+        self.assertFalse(strix_pilot.slim_fill_has_headroom(ceiling))
 
     def test_mixed_scheduler_fills_four_and_checks_light_jobs_for_the_last_slot(self):
         self.assert_mixed_fill(slim_fill=False)
