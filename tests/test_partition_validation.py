@@ -14,7 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, cast
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -134,7 +134,13 @@ class AggregateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Temporal"):
                 self.check(receipts)
 
-    def run_packed(self, edit=None, manifest=None, fingerprint=None):
+    def run_packed(
+        self,
+        edit: Callable[[dict[str, str], dict[str, dict[str, Any]]], object]
+        | None = None,
+        manifest: dict[str, Any] | None = None,
+        fingerprint: str | None = None,
+    ) -> dict[str, Any]:
         remote = set(gate.PARTITIONS) - gate.COLOCATED_EMPTY
         env = {"GITHUB_SHA": self.head, "GITHUB_RUN_ID": self.run_id}
         receipts = copy.deepcopy(self.receipts)
@@ -165,25 +171,32 @@ class AggregateTests(unittest.TestCase):
             patch.object(gate, "guest_identity", return_value=instance),
             patch.object(gate, "source_sha", return_value=self.head),
             patch.object(
-                gate.hygiene,
+                hygiene,
                 "source_fingerprint",
                 return_value=(fingerprint or original["source_fingerprint"]),
             ),
             patch.object(gate, "observed_platform", return_value="linux/amd64"),
-            patch.object(gate.hygiene, "run_entry") as work,
+            patch.object(hygiene, "run_entry") as work,
             contextlib.redirect_stdout(out),
         ):
             try:
                 self.assertEqual(gate.main(), 0)
             finally:
                 work.assert_not_called()
-        return json.loads(out.getvalue())
+        return cast(dict[str, Any], json.loads(out.getvalue()))
 
-    def test_packed_workflow_keeps_exact_gate_coverage(self):
+    def test_packed_workflow_keeps_exact_gate_coverage(self) -> None:
         self.assertEqual(self.run_packed(), self.check())
 
-    def test_packed_workflow_rejects_missing_cancelled_or_wrong_remote_evidence(self):
-        def wrong_receipt(env, receipts, *, duplicate):
+    def test_packed_workflow_rejects_missing_cancelled_or_wrong_remote_evidence(
+        self,
+    ) -> None:
+        def wrong_receipt(
+            env: dict[str, str],
+            receipts: dict[str, dict[str, Any]],
+            *,
+            duplicate: bool,
+        ) -> None:
             value = receipts["quality"] if duplicate else receipts["component"]
             if not duplicate:
                 value["source_sha"] = "f" * 40
@@ -203,7 +216,9 @@ class AggregateTests(unittest.TestCase):
             with self.subTest(edit=edit), self.assertRaises(gate.PartitionFailure):
                 self.run_packed(edit)
 
-    def test_packed_workflow_rejects_manifest_drift_and_local_source_mismatch(self):
+    def test_packed_workflow_rejects_manifest_drift_and_local_source_mismatch(
+        self,
+    ) -> None:
         manifest = copy.deepcopy(self.manifest)
         name = sorted(gate.COLOCATED_EMPTY)[0]
         manifest["partitions"][name] = [manifest["partitions"]["component"].pop()]
@@ -212,7 +227,9 @@ class AggregateTests(unittest.TestCase):
         with self.assertRaises(gate.PartitionFailure):
             self.run_packed(fingerprint="c" * 64)
 
-    def test_packed_workflow_refuses_change_to_empty_slot_image_contract(self):
+    def test_packed_workflow_refuses_change_to_empty_slot_image_contract(
+        self,
+    ) -> None:
         manifest = copy.deepcopy(self.manifest)
         slot = sorted(gate.COLOCATED_EMPTY)[0]
         manifest["images"]["candidate"] = copy.deepcopy(manifest["images"]["linux-x64"])
