@@ -6,7 +6,7 @@
   "job_timeout_seconds": 900,
   "queue_timeout_seconds": 1800,
   "hosts": {
-    "strix": {"capacity": 2, "reserve_memory_gib": 2, "minimum_disk_gib": 30},
+    "strix": {"capacity": 2, "reserve_memory_gib": 1, "minimum_disk_gib": 30},
     "macbook": {"capacity": 1, "reserve_memory_gib": 6, "minimum_disk_gib": 40}
   },
   "lanes": {

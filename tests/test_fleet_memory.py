@@ -31,14 +31,14 @@ class MemoryTests(unittest.TestCase):
     ) -> None:
         active = [{"slot": 0, "details": {"memory_profile": "light"}}]
         reserve = config()["hosts"]["strix"]["reserve_memory_gib"]
-        self.assertEqual(reserve, 2)
+        self.assertEqual(reserve, 1)
         self.assertEqual(
             required_gib(
                 "light", active, {0: {"MemoryCurrent": str(2 * 1024**3)}}, reserve
             ),
-            6,
+            5,
         )
-        self.assertEqual(required_gib("full", active, {0: {}}, reserve), 12)
+        self.assertEqual(required_gib("full", active, {0: {}}, reserve), 11)
         self.assertEqual(PROFILES["full"], (6144, 7))
 
 
