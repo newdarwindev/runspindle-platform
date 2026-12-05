@@ -10,11 +10,12 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from runner_fleet.manager import Manager, trusted
-from runner_fleet.model import REPOSITORIES, config, validate_config
+
+from tools.runner_fleet.model import REPOSITORIES, config, validate_config
 
 
 class ManagerTests(unittest.TestCase):
-    def test_homelike_repository_is_exactly_allowlisted(self):
+    def test_homelike_repository_is_exactly_allowlisted(self) -> None:
         self.assertIn("homelike-kpi-conky", REPOSITORIES)
         cfg = config()
         self.assertEqual(tuple(cfg["repositories"]), REPOSITORIES)

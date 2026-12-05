@@ -11,7 +11,9 @@ change its behavior, install anything, or supply an alternative activation path.
 ## Implemented boundary
 
 `tools/runner_fleet/isolated_campaign.py` validates a plan containing exactly
-one target for each of the existing eight repositories. Each target binds a
+one target for each of the original eight Runspindle repositories. The later
+Homelike KPI fleet addition does not expand this disabled campaign guard.
+Each target binds a
 branch ref, source SHA, workflow content SHA256, run ID, run attempt and job ID.
 The workflow path, dispatch event, source repository, Strix job name and unique
 campaign label set are checked against independent observations. Image/source,

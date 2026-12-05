@@ -98,7 +98,7 @@ class SchedulingTests(unittest.TestCase):
         self.assertEqual(len(choose_jobs(self.cfg, "strix", jobs, [{}])[0]), 1)
         self.assertEqual(choose_jobs(self.cfg, "strix", jobs, [], drained=True)[0], [])
 
-    def test_clean_room_allowlist_remains_exact(self):
+    def test_clean_room_allowlist_remains_exact(self) -> None:
         self.assertIn("homelike-kpi-conky", self.cfg["repositories"])
         for unexpected in ("other-repo", "Kozinas/homelike-kpi-conky"):
             changed = json.loads(json.dumps(self.cfg))
@@ -230,7 +230,7 @@ class EvidenceTests(unittest.TestCase):
             "failed",
         )
 
-    def test_allowlisted_cells_and_nine_scenarios_blocked_by_default(self):
+    def test_allowlisted_cells_and_nine_scenarios_blocked_by_default(self) -> None:
         report = empty_report(self.cfg, {})
         self.assertEqual(len(report["coverage"]), len(config()["repositories"]) * 3)
         self.assertEqual(len(report["scenarios"]), 9)
