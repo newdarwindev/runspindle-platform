@@ -81,7 +81,9 @@ class MacPolicyBoundaryTests(unittest.TestCase):
             result = manager.observe_jobs(now=0)
             self.assertEqual(result["qualification"], "blocked")
             self.assertEqual(result["queue"], [])
-            self.assertEqual(len(reader.pages.call_args_list), 16)
+            self.assertEqual(
+                len(reader.pages.call_args_list), 2 * len(before["repositories"])
+            )
             self.assertFalse(
                 any(
                     "runspindle-demo-suite" in call.args[0]

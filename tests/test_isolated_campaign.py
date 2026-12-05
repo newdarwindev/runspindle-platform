@@ -12,6 +12,7 @@ from typing import Any
 from unittest.mock import patch
 
 from tools.runner_fleet.isolated_campaign import (
+    CAMPAIGN_REPOSITORIES,
     DISK_BYTES,
     GIB,
     Blocked,
@@ -21,7 +22,6 @@ from tools.runner_fleet.isolated_campaign import (
     execution_gate,
     main,
 )
-from tools.runner_fleet.model import REPOSITORIES
 
 
 def synthetic_plan(**changes: Any) -> Plan:
@@ -35,7 +35,7 @@ def synthetic_plan(**changes: Any) -> Plan:
             1,
             1000 + i,
         )
-        for i, r in enumerate(REPOSITORIES)
+        for i, r in enumerate(CAMPAIGN_REPOSITORIES)
     )
     return Plan(
         targets,
