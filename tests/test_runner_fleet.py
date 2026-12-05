@@ -363,6 +363,37 @@ class CommandTests(unittest.TestCase):
             self.assertEqual(checks["network_isolation"]["status"], "blocked")
             self.assertEqual(checks["background_credentials"]["status"], "blocked")
 
+    def test_strix_preflight_uses_one_full_guest_startup_budget(self) -> None:
+        cfg = config()
+        with tempfile.TemporaryDirectory() as directory:
+            for available_gib, expected in (
+                (10, "blocked"),
+                (11, "passed"),
+                (14, "passed"),
+            ):
+                with (
+                    self.subTest(available_gib=available_gib),
+                    patch(
+                        "runner_fleet.preflight.Path.read_text",
+                        return_value=f"MemAvailable: {available_gib * 1024**2} kB\n",
+                    ),
+                    patch(
+                        "runner_fleet.preflight.platform.system", return_value="Linux"
+                    ),
+                    patch(
+                        "runner_fleet.preflight.platform.machine", return_value="x86_64"
+                    ),
+                    patch("runner_fleet.preflight.shutil.which", return_value=None),
+                ):
+                    checks = {
+                        item["check"]: item
+                        for item in inspect_host(cfg, "strix", Path(directory))[
+                            "checks"
+                        ]
+                    }
+                    self.assertEqual(checks["memory"]["status"], expected)
+                    self.assertIn("11 GiB required", checks["memory"]["detail"])
+
 
 class FailureBoundaryTests(unittest.TestCase):
     def test_mac_pressure_and_broken_probe_fail_closed(self):
