@@ -29,7 +29,7 @@ from tools.runner_fleet.direct_routing import enroll_job, queued_jobs
 from tools.runner_fleet.ephemeral_registration import LABEL, configure, start_listener
 from tools.runner_fleet.github_jobs import DEMO, DIRECT_REPOSITORIES, LAB, NEXT, Route, RoutingError, inventory
 
-SUPPORT = Path("/home/standard/Projects/runspindle-platform-automatic-fleet-20261118")
+SUPPORT = Path("/home/standard/Projects/runspindle-platform-candidate-da937-20261205")
 LIGHT_SUPPORT = Path("/home/standard/Projects/runspindle-platform-strix-three-slot-support-20261120")
 LIGHT_SUPPORT_SHA = "51a31d553af6ae0b88aac4a2e393d4daf5396f07"
 MIXED_SLOT_FLAG = Path("/etc/runspindle-fleet/enable-four-mixed-slots")
@@ -1266,7 +1266,7 @@ def run(args):
     elif expanded:
         support, expected = LIGHT_SUPPORT, LIGHT_SUPPORT_SHA
     else:
-        support, expected = SUPPORT, "45bb4dea6f0412a20bb04a6837e39f0d665d7e36"
+        support, expected = SUPPORT, "da937c5b08ac8c310d226b432c5c46f673699739"
     support_sha = subprocess.check_output(
         ["git", "-C", str(support), "rev-parse", "HEAD"], text=True,
     ).strip()
