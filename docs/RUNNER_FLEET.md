@@ -113,7 +113,7 @@ source fixes, preserved original/capture locations, and the separate approval
 needed to reconcile an already uncertain build reservation.
 
 The manager polls every 30 seconds, selecting explicitly labelled trusted
-`main`/`ci/*` push/manual jobs round-robin across the ten allowlisted repositories. Labels
+`main`/`ci/*` push/manual jobs round-robin across the eleven allowlisted repositories. Labels
 cannot bind a runner to one queued job: the actual claimed job, SHA and runner
 ID are persisted independently from the triggering queue reservation. Runners
 register repository-scoped, ephemeral, with updates disabled against the pinned
@@ -232,3 +232,10 @@ is also included in the versioned allowlist. This source change does not prove
 installed Strix dispatcher state. Verify both installed `fleet/config.json` and
 `tools/runner_fleet/model.py`, then observe the exact GitHub job claim before
 reporting that Strix executed the recording.
+
+
+The public `newdarwindev/technical-explainer-video` scaffold is eligible only for
+manual `main` runs of `.github/workflows/fleet-qualification.yml` on the isolated
+Strix Linux x64 lane. Exact owner, SHA, workflow path and job-name checks fail
+closed. Fork/PR workflows, arbitrary branches, and Mac jobs cannot reserve it.
+Source admission is not proof of installed dispatcher state or execution.

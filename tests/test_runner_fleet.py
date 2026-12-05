@@ -75,7 +75,9 @@ class SchedulingTests(unittest.TestCase):
             "name": lane,
             "workflow_path": ".github/workflows/fleet-qualification.yml",
             "head_repository": "newdarwindev/" + repo,
-            "head_branch": "ci/synthetic",
+            "head_branch": "main"
+            if repo == "technical-explainer-video"
+            else "ci/synthetic",
             "head_sha": "a" * 40,
             "event": "workflow_dispatch",
         }
@@ -122,6 +124,26 @@ class SchedulingTests(unittest.TestCase):
         self.assertFalse(check(foreign, "newdarwindev/langfuse-monitor"))
         unknown = dict(job, repository="langfuse-monitor-copy")
         self.assertEqual(choose_jobs(self.cfg, "strix", [unknown], [])[0], [])
+
+    def test_public_video_workflow_is_manual_main_strix_only(self) -> None:
+        repo = "technical-explainer-video"
+        job = self.job(repo)
+        self.assertEqual(choose_jobs(self.cfg, "strix", [job], [])[0], [job])
+        for changed in (
+            {"head_branch": "ci/other"},
+            {"head_repository": "foreign/technical-explainer-video"},
+            {"event": "pull_request"},
+            {"event": "pull_request_target"},
+            {"event": "push"},
+            {"workflow_path": ".github/workflows/fixture-ci.yml"},
+            {"name": "other"},
+            {"head_sha": "unknown"},
+        ):
+            with self.subTest(changed=changed):
+                result, _ = choose_jobs(self.cfg, "strix", [job | changed], [])
+                self.assertEqual(result, [])
+        mac = self.job(repo, "macbook-linux-arm64")
+        self.assertEqual(choose_jobs(self.cfg, "macbook", [mac], [])[0], [])
 
     def test_duplicate_and_already_reserved_jobs_cannot_reserve_again(self):
         job = self.job("runspindle", identity=123)
