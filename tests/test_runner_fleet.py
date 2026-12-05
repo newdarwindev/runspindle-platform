@@ -367,8 +367,8 @@ class CommandTests(unittest.TestCase):
         cfg = config()
         with tempfile.TemporaryDirectory() as directory:
             for available_gib, expected in (
-                (10, "blocked"),
-                (11, "passed"),
+                (8, "blocked"),
+                (9, "passed"),
                 (14, "passed"),
             ):
                 with (
@@ -392,7 +392,7 @@ class CommandTests(unittest.TestCase):
                         ]
                     }
                     self.assertEqual(checks["memory"]["status"], expected)
-                    self.assertIn("11 GiB required", checks["memory"]["detail"])
+                    self.assertIn("9 GiB required", checks["memory"]["detail"])
 
 
 class FailureBoundaryTests(unittest.TestCase):

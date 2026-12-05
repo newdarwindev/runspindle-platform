@@ -11,6 +11,7 @@ from typing import Any
 from unittest.mock import patch
 
 from tools.runner_fleet import build_image, host_helper
+from tools.runner_fleet.model import config
 from tools.runner_fleet.state import State
 
 Build: Any = build_image
@@ -103,15 +104,17 @@ class BuildCapacityTests(unittest.TestCase):
                     build_image.require_build_runtime(6, 6, 2, meminfo)
 
     def test_single_guest_build_budget_with_sdp_running(self) -> None:
+        reserve = config()["hosts"]["strix"]["reserve_memory_gib"]
+        self.assertEqual(reserve, 2)
         with tempfile.TemporaryDirectory() as temporary:
             meminfo = Path(temporary) / "meminfo"
-            meminfo.write_text(f"MemAvailable: {10 * 1024**2} kB\n")
+            meminfo.write_text(f"MemAvailable: {8 * 1024**2} kB\n")
             with patch.object(os, "access", return_value=True):
-                observed = build_image.require_build_runtime(6, 4, 1, meminfo)
-                self.assertEqual(observed["required_bytes"], 10 * 1024**3)
-                meminfo.write_text(f"MemAvailable: {10 * 1024**2 - 1} kB\n")
+                observed = build_image.require_build_runtime(6, reserve, 1, meminfo)
+                self.assertEqual(observed["required_bytes"], 8 * 1024**3)
+                meminfo.write_text(f"MemAvailable: {8 * 1024**2 - 1} kB\n")
                 with self.assertRaisesRegex(SystemExit, "host reserve"):
-                    build_image.require_build_runtime(6, 4, 1, meminfo)
+                    build_image.require_build_runtime(6, reserve, 1, meminfo)
 
 
 if __name__ == "__main__":

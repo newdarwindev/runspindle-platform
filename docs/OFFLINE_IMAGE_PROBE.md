@@ -24,7 +24,8 @@ or a size above 32 GiB. Its digest is checked before and after a successful boot
 KVM access must already exist. The probe never changes permissions to obtain it.
 
 Admission requires 34 GiB free disk (30 GiB host reserve plus 4 GiB for bounded
-new files) and 11 GiB available host memory. Six child-produced files, including
+new files) and 3 GiB available host memory (1 GiB guest plus the 2 GiB host
+reserve). Six child-produced files, including
 the overlay, seed and complete command/serial captures, each have a kernel-enforced
 512 MiB size ceiling. Metadata is small and fixed. A full file stops the command;
 it is never truncated, rotated or removed. Child processes have a 4 GiB virtual
