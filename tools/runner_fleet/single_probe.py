@@ -29,10 +29,10 @@ STATE_DIRECTORY = Path("/home/standard/.local/state/runspindle-fleet")
 DEPLOYED_MANAGER = Path("/opt/runspindle-fleet/tools/runner_fleet/manager.py")
 DEPLOYED_HELPER = Path("/opt/runspindle-fleet/tools/runner_fleet/host_helper.py")
 EXPECTED_HELPER_SHA256 = (
-    "fd971beb7a43968a775d728939f09a671fd88f6318e20a0048611292e2967434"
+    "734a3b42de7a22dca2c12fce0208f28ab873c82935afa969054373bb172eb355"
 )
 EXPECTED_MANAGER_SHA256 = (
-    "b1876227d5c7850f5e1183862a95d89138e2797155c831e2ba6953c21350d45f"
+    "aea9d50721003f556ff69e1843e942289edd808b15c31b4edded7e3cd4b18a2d"
 )
 
 FIELDS = (

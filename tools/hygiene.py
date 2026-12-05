@@ -260,6 +260,21 @@ def reported_failure(output: str) -> dict[str, str]:
     return unknown
 
 
+def reported_unittest_failures(output: str) -> list[str]:
+    """Keep bounded test identifiers from child output, never failure text."""
+    return sorted(
+        {
+            match
+            for match in re.findall(
+                r"(?m)^(?:FAIL|ERROR): [A-Za-z0-9_]+ "
+                r"\(([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){2,4})\)$",
+                output,
+            )
+            if len(match) <= 160
+        }
+    )[:8]
+
+
 def diagnostic_summary(entry: dict[str, Any]) -> str:
     """Revalidate stored fields before rendering them in CI or Markdown."""
     value = entry.get("reported_diagnostic")
@@ -551,6 +566,11 @@ def run_entry(root: Path, entry: dict[str, Any]) -> dict[str, Any]:
                 REQUIRED_IDS,
                 valid_coverage,
             )
+
+            # Retain only bounded unittest identifiers, never tracebacks or paths.
+            failed_ids = reported_unittest_failures(output)
+            if failed_ids:
+                receipt["reported_failed_tests"] = failed_ids
 
             line = capture.coverage_line if capture.coverage_count == 1 else None
             try:
@@ -926,6 +946,21 @@ def failure_summary(result: dict[str, Any]) -> list[str]:
                 case.rsplit(".", 1)[-1] for case in REQUIRED_IDS if case in cases
             )
             fields.append(f"reported_temporal_unpassed={names or 'none'}")
+        failed_ids = entry.get("reported_failed_tests")
+        if (
+            isinstance(failed_ids, list)
+            and len(failed_ids) <= 8
+            and all(
+                isinstance(case, str)
+                and len(case) <= 160
+                and re.fullmatch(
+                    r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){2,4}",
+                    case,
+                )
+                for case in failed_ids
+            )
+        ):
+            fields.append("reported_failed_tests=" + ",".join(failed_ids))
         fields.append(diagnostic_summary(entry))
         lines.append("hygiene failure: " + " ".join(fields))
     return lines[:32]
