@@ -1278,7 +1278,7 @@ def run(args):
     if support_path not in sys.path:
         sys.path.insert(0, support_path)
     from runner_fleet import backend, host_helper
-    from runner_fleet.registered_probe import storage_identity
+    from tools.runner_fleet.storage_identity import storage_identity
     from runner_fleet.single_probe import (
         IsolatedMetadata, STATE_DIRECTORY, manager_stopped,
         validate_state_directory, verify_guest_lifetime, verify_host_lifetime_policy,
