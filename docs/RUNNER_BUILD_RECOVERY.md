@@ -90,3 +90,21 @@ nonrotating blocking logging before start, rejection of inherited rotation,
 private-archive boundaries, preserved original bytes/inodes, verified standalone
 logical equality, and fail-closed rename/capture faults. Real Temporal integration
 checks remain opt-in and are not recovery evidence.
+
+## Read-only admission deferral during image preparation
+
+An isolated image-build guest may stop without releasing its durable
+reservation. Whether it is running or stopped, the sole valid Platform
+preparation row (job `-2`) must block direct-job admission. The source-only
+`PreparationDeferral` guard reads existing durable reservations and emits one
+bounded status per changed resource/slot/phase. It neither observes guest
+processes nor changes reservations, admission, or evidence. Unknown rows and
+state-read faults are not converted into successful recovery.
+
+A dispatcher integration must poll this guard **before** direct reconciliation
+and job admission. If it returns a hold, retain the active row, skip work for
+that cycle, and wait on the existing bounded tick/shutdown path. Re-run the
+normal ownership and cleanup checks once the owner has resolved the durable
+row. Do not catch arbitrary ownership exceptions or add automatic recovery.
+The production dispatcher is an independently reviewed integration; these
+source tests do not imply the guard is installed or live-qualified.
