@@ -209,6 +209,7 @@ DEMO_VERIFY_DIGESTS = {
 }
 DEMO_GH_SHA256 = "540cffbf2146101a713284bc06427efbf370a40756c0356e3a0f8d1e038e7122"
 TETHER = "newdarwindev/runspindle-tether"
+TETHER_DIRECT_QUALIFICATION_WORKFLOW = "24c3151efbe93356b7272df6c38b25a6e8e6bbe9"
 TETHER_VISUAL_WORKFLOWS = {
     "d2c9ff0ed291789922d2627ed43a9b03e68bc812",
     "b95cf4d906807224abb27891691a3e561c0338c2",
@@ -1575,8 +1576,13 @@ def run(args):
 
                 if (
                     repo == TETHER
-                    and workflow_blob in TETHER_VISUAL_WORKFLOWS | TETHER_UPSTREAM_WORKFLOWS
-                    and job["name"] in {"validation / component", "validation / quality"}
+                    and (
+                        (workflow_blob in TETHER_VISUAL_WORKFLOWS | TETHER_UPSTREAM_WORKFLOWS
+                         and job["name"] in {"validation / component", "validation / quality"})
+                        or (workflow_blob == TETHER_DIRECT_QUALIFICATION_WORKFLOW
+                            and route is not None and route.extra_direct_lane is not None
+                            and job["name"] == "strix-linux-x64")
+                    )
                 ):
                     stage_wheelhouse(
                         machine, resource, STATE_DIRECTORY / TETHER_VISUAL_WHEELHOUSE,
@@ -1589,6 +1595,9 @@ def run(args):
                         or (workflow_blob in TETHER_UPSTREAM_COMPONENT_WORKFLOWS
                             and job["name"] == "validation / component")
                         or (route and route.tether_lane and route.tether_lane[0] == "tether-ci")
+                        or (workflow_blob == TETHER_DIRECT_QUALIFICATION_WORKFLOW
+                            and route is not None and route.extra_direct_lane is not None
+                            and job["name"] == "strix-linux-x64")
                     )
                 ):
                     stage_wheelhouse(
