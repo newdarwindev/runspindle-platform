@@ -1268,6 +1268,14 @@ class DirectRoutingTest(unittest.TestCase):
         with self.assertRaises(strix_pilot.InsufficientMemory):
             self.admission(set(), 60 * gib, 60 * gib, memory=required - 1024, minimum_memory=required)
 
+    def test_ordinary_first_guest_uses_its_own_cap_and_host_reserve(self):
+        gib = strix_pilot.GIB
+        required = strix_pilot.STANDARD_GUEST_MEMORY_LIMIT + strix_pilot.PARALLEL_HOST_MEMORY_RESERVE
+        self.assertLess(required, strix_pilot.SINGLE_MEMORY_RESERVE)
+        self.admission(set(), 60 * gib, 60 * gib, memory=required, minimum_memory=required)
+        with self.assertRaises(strix_pilot.InsufficientMemory):
+            self.admission(set(), 60 * gib, 60 * gib, memory=required - 1024, minimum_memory=required)
+
     def test_admission_checks_both_storage_legs_at_each_occupancy(self):
         gib = 1024**3
         for occupied, required in (

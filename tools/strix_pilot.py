@@ -1277,7 +1277,8 @@ def run(args):
     support_path = str(support / "tools")
     if support_path not in sys.path:
         sys.path.insert(0, support_path)
-    from runner_fleet import backend, host_helper
+    from runner_fleet import host_helper
+    from tools.runner_fleet import backend, host_helper as direct_host_helper
     from tools.runner_fleet.storage_identity import storage_identity
     from runner_fleet.single_probe import (
         IsolatedMetadata, STATE_DIRECTORY, manager_stopped,
@@ -1285,7 +1286,6 @@ def run(args):
     )
     from runner_fleet.state import State
     if mixed:
-        from tools.runner_fleet import backend
         from tools.runner_fleet.state import State
 
     installed_helper = backend.helper
@@ -1294,11 +1294,12 @@ def run(args):
     slim_identity = None
     medium_identity = None
     host_helper.run = network_read
+    direct_host_helper.run = network_read
 
     def verify_network():
         if third_ordinary or mixed:
             return installed_helper("verify-network")
-        return host_helper.verify_network()
+        return direct_host_helper.verify_network()
 
     def read_only_helper(command, *values):
         if command == "verify-network":
@@ -1410,21 +1411,6 @@ def run(args):
             extra_disk = CORE_SEED_DISK_EXTRA * sum(
                 peer["details"].get("guest_disk_gib") == CORE_SEED_DISK_GIB for peer in active
             )
-            memory_options = {"minimum_memory": mixed_limit + THREE_ORDINARY_HOST_MEMORY_RESERVE} if mixed else {}
-            budget, disk_reserve = admission_budget(
-                STATE_DIRECTORY, used_slots, extra_disk, storage_identity, **memory_options,
-            )
-            disk_free = min(budget["pool_free"], budget["filesystem_free"])
-            seed_threshold = disk_reserve + extra_disk + CORE_SEED_DISK_EXTRA
-            core_seed = (
-                compact_enabled and batch
-                and repo == "newdarwindev/runspindle-core"
-                and job["name"] == "validation / rust"
-                and job.get("head_sha") in CORE_SEED_HEADS
-                and disk_free >= seed_threshold
-            )
-            # Reserve the guest cgroup limit in full, as well as the
-            # peer's unused limit, and the host reserve for this profile.
             compact = (
                 compact_enabled and batch and slot in (0, 1)
                 and (light_job or compact_profile_job(repo, job, workflow_blob))
@@ -1438,6 +1424,21 @@ def run(args):
                 THREE_ORDINARY_HOST_MEMORY_RESERVE if third_ordinary or mixed
                 else PARALLEL_HOST_MEMORY_RESERVE
             )
+            budget, disk_reserve = admission_budget(
+                STATE_DIRECTORY, used_slots, extra_disk, storage_identity,
+                minimum_memory=memory_limit + host_memory_reserve,
+            )
+            disk_free = min(budget["pool_free"], budget["filesystem_free"])
+            seed_threshold = disk_reserve + extra_disk + CORE_SEED_DISK_EXTRA
+            core_seed = (
+                compact_enabled and batch
+                and repo == "newdarwindev/runspindle-core"
+                and job["name"] == "validation / rust"
+                and job.get("head_sha") in CORE_SEED_HEADS
+                and disk_free >= seed_threshold
+            )
+            # Reserve the guest cgroup limit in full, as well as the
+            # peer's unused limit, and the host reserve for this profile.
             memory_needed = memory_limit + host_memory_reserve
             for peer in active:
                 guest = installed_helper("observe", peer["slot"])
