@@ -312,6 +312,30 @@ class DirectRoutingTest(unittest.TestCase):
         with self.assertRaisesRegex(RoutingError, "unreviewed video qualification"):
             Route(github_jobs.VIDEO, github_jobs.VIDEO_REPOSITORY_ID, github_jobs.VIDEO_WORKFLOW_ID, "a" * 40)
 
+    def test_browser_gateway_requires_exact_main_push_and_label(self):
+        repo = "newdarwindev/runspindle-browser"
+        workflow = 417165284
+        blob = "938126a35011484c886d5ef763ee82b5d6780e22"
+        self.route = Route(repo, 1456480210, workflow, blob)
+        source = {"id": 1456480210, "full_name": repo, "private": False}
+        self.run.update(
+            workflow_id=workflow, path=self.route.workflow_path,
+            head_branch="main", repository=source, head_repository=source,
+        )
+        self.job.update(
+            name="acceptance-blocked",
+            labels=["runspindle-strix-direct-300-1-acceptance-blocked"],
+        )
+        self.assertEqual(direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})[1], [self.job])
+        for overrides in ({"event": "workflow_dispatch"}, {"head_branch": "ci/unreviewed"},
+                          {"path": ".github/workflows/validation.yml"}):
+            with patch.dict(self.run, overrides), self.assertRaises(RoutingError):
+                direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+        with patch.dict(self.job, {"labels": ["self-hosted", "linux", "x64"]}), self.assertRaises(RoutingError):
+            direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+        with self.assertRaisesRegex(RoutingError, "unreviewed extra direct lane"):
+            Route(repo, 1456480210, workflow, "a" * 40)
+
     def test_partial_rerun_accepts_inherited_completed_siblings_only(self):
         attempt = Attempt(self.route, 300, 2, self.attempt.sha, self.route.workflow_blob)
         queued = self.job | {"run_attempt": 2, "labels": ["runspindle-strix-direct-300-2-component"]}

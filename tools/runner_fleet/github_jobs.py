@@ -41,9 +41,10 @@ VIDEO_REPOSITORY_ID = 1484815748
 VIDEO_WORKFLOW_ID = 442119228
 VIDEO_WORKFLOW_BLOB = "d4eb16d90c8c64a22b9c98393e877cb3349b454d"
 EXTRA_DIRECT_LANES = {
-    "newdarwindev/runspindle-browser": (1456480210, 417165283, "browser-ci", "c9916203eeca1fe8ab6dce6d72e9c6d48d9a89bd", "scaffold-structure"),
-    "newdarwindev/runspindle-refinery": (1456481329, 417166395, "refinery-ci", "5bdf08f319d160a318e58939a2fbd90e1409e63d", "scaffold-structure"),
-    "newdarwindev/runspindle-tether": (1456480763, 417805301, "fleet-qualification", "24c3151efbe93356b7272df6c38b25a6e8e6bbe9", "strix-linux-x64"),
+    ("newdarwindev/runspindle-browser", 417165283): (1456480210, 417165283, "browser-ci", "c9916203eeca1fe8ab6dce6d72e9c6d48d9a89bd", "scaffold-structure"),
+    ("newdarwindev/runspindle-browser", 417165284): (1456480210, 417165284, "gateway-test", "938126a35011484c886d5ef763ee82b5d6780e22", "acceptance-blocked"),
+    ("newdarwindev/runspindle-refinery", 417166395): (1456481329, 417166395, "refinery-ci", "5bdf08f319d160a318e58939a2fbd90e1409e63d", "scaffold-structure"),
+    ("newdarwindev/runspindle-tether", 417805301): (1456480763, 417805301, "fleet-qualification", "24c3151efbe93356b7272df6c38b25a6e8e6bbe9", "strix-linux-x64"),
 }
 DIRECT_REPOSITORIES = PUBLIC_REPOSITORIES | {NEXT, WORKBENCH, STATUSLINE, VIDEO}
 PARTITIONS = ("quality", "component", "rust", "mutation_1", "mutation_2", "mutation_3", "mutation_4")
@@ -161,8 +162,7 @@ class Route:
 
     @property
     def extra_direct_lane(self):
-        lane = EXTRA_DIRECT_LANES.get(self.repository)
-        return lane if lane is not None and self.workflow_id == lane[1] else None
+        return EXTRA_DIRECT_LANES.get((self.repository, self.workflow_id))
 
     @property
     def host_lane(self):
