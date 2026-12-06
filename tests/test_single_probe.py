@@ -18,6 +18,44 @@ from tools.runner_fleet import single_probe as probe
 from tools.runner_fleet.state import State
 
 
+class GuestCapacityTests(unittest.TestCase):
+    def measure(self, missing_staging=False, no_block_device=False):
+        # Run the exact guest function without booting a VM or reading any real mount.
+        script = probe.GUEST_SCRIPT.split("\n", 1)[1].split("\ninstance=", 1)[0]
+        env = {}
+        exec(script, env)
+        block = {"blockdevices": [{"name": "vda", "type": "disk", "size": 48 * 1024**3}]}
+        mount = {"filesystems": [{"source": "/dev/vda1", "target": "/", "fstype": "ext4"}]}
+
+        def fake_tool(args, **kwargs):
+            if args[0] == "lsblk" and no_block_device:
+                raise OSError("synthetic unavailable")
+            self.assertIn(args[0], ("lsblk", "findmnt"))
+            return json.dumps(block if args[0] == "lsblk" else mount)
+
+        def exists(path):
+            return not missing_staging or str(path) != "/home/runner/preparation"
+
+        stat = SimpleNamespace(f_blocks=8000, f_frsize=4096, f_bavail=101, f_favail=23)
+        with patch("subprocess.check_output", side_effect=fake_tool), \
+             patch("os.statvfs", return_value=stat), patch.object(Path, "is_dir", exists):
+            return env["guest_capacity"]()
+
+    def test_virtual_size_and_usable_filesystem_are_distinct(self):
+        obs = self.measure()
+        self.assertEqual(obs["block_devices"][0]["size"], 48 * 1024**3)
+        self.assertEqual(obs["root"]["filesystem_bytes"], 8000 * 4096)
+        self.assertEqual(obs["root"]["available_bytes"], 101 * 4096)
+        self.assertEqual(obs["staging"]["available_inodes"], 23)
+        self.assertEqual(obs["staging"]["mounts"][0]["target"], "/")
+
+    def test_missing_staging_or_device_is_not_a_zero_measurement(self):
+        obs = self.measure(missing_staging=True, no_block_device=True)
+        self.assertIsNone(obs["block_devices"])
+        self.assertEqual(obs["staging"], {"status": "not_observed"})
+        self.assertEqual(obs["root"]["status"], "observed")
+
+
 def intended() -> dict[str, Any]:
     return {
         "bindings": dict.fromkeys(probe.FIELDS, "a" * 64),

@@ -44,13 +44,35 @@ FIELDS = (
 )
 GUEST_SCRIPT = """python3 - <<'PROBE'
 import hashlib, json, pathlib, subprocess
+def guest_capacity():
+ result={}
+ try:
+  raw=subprocess.check_output(['lsblk','--json','--bytes','--output','NAME,TYPE,SIZE,PKNAME'],text=True,timeout=5)
+  result['block_devices']=json.loads(raw)['blockdevices']
+ except (OSError,ValueError,KeyError,subprocess.SubprocessError):
+  result['block_devices']=None
+ for label,name in [('root','/'),('runner_home','/home/runner'),('staging','/home/runner/preparation')]:
+  path=pathlib.Path(name)
+  if not path.is_dir():
+   result[label]={'status':'not_observed'}
+   continue
+  try:
+   raw=subprocess.check_output(['findmnt','--json','--target',name,'--output','SOURCE,TARGET,FSTYPE'],text=True,timeout=5)
+   import os
+   st=os.statvfs(name)
+   result[label]={'status':'observed','mounts':json.loads(raw)['filesystems'],
+                  'filesystem_bytes':st.f_blocks*st.f_frsize,
+                  'available_bytes':st.f_bavail*st.f_frsize,'available_inodes':st.f_favail}
+  except (OSError,ValueError,KeyError,subprocess.SubprocessError):
+   result[label]={'status':'not_observed'}
+ return result
 instance=json.loads(pathlib.Path('/etc/runspindle-instance.json').read_text())
 image=json.loads(pathlib.Path('/etc/runspindle-image.json').read_text())
 versions={}
 for name,cmd in [('cargo','/opt/rust/bin/cargo'),('rustc','/opt/rust/bin/rustc'),('ruff','/opt/runspindle-quality/bin/ruff')]:
  p=subprocess.run([cmd,'--version'],capture_output=True,text=True,timeout=15)
  versions[name]={'code':p.returncode,'version':p.stdout.strip()}
-print(json.dumps({'instance':{k:instance.get(k) for k in ('resource','slot','image_sha256','image_source_sha','controller_sha256','recipe_sha256','tool_closure_sha256')},'versions':versions,'rust_closure_sha256':image.get('rust_closure_sha256'),'builder_archive_sha256':image.get('runtime_builder',{}).get('archive_sha256'),'quality_closure_sha256':hashlib.sha256(pathlib.Path('/opt/runspindle-image-tools/fleet/quality-closure.json').read_bytes()).hexdigest()}))
+print(json.dumps({'instance':{k:instance.get(k) for k in ('resource','slot','image_sha256','image_source_sha','controller_sha256','recipe_sha256','tool_closure_sha256')},'versions':versions,'capacity':guest_capacity(),'rust_closure_sha256':image.get('rust_closure_sha256'),'builder_archive_sha256':image.get('runtime_builder',{}).get('archive_sha256'),'quality_closure_sha256':hashlib.sha256(pathlib.Path('/opt/runspindle-image-tools/fleet/quality-closure.json').read_bytes()).hexdigest()}))
 PROBE
 """
 
