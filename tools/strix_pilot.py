@@ -1,6 +1,7 @@
 """Dispatch exact GitHub jobs to disposable Strix guests under the fleet lock."""
 
 import argparse
+import base64
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager, nullcontext
@@ -28,6 +29,7 @@ from uuid import uuid4
 from tools.runner_fleet.direct_routing import enroll_job, queued_jobs
 from tools.runner_fleet.ephemeral_registration import LABEL, configure, start_listener
 from tools.runner_fleet.github_jobs import DEMO, DIRECT_REPOSITORIES, LAB, NEXT, Route, RoutingError, inventory
+from tools.runner_fleet.job_image_pin import verify_platform_job_image
 
 SUPPORT = Path("/home/standard/Projects/runspindle-platform-candidate-da937-20261205")
 LIGHT_SUPPORT = Path("/home/standard/Projects/runspindle-platform-strix-three-slot-support-20261120")
@@ -245,7 +247,10 @@ MANIFEST = "candidate-f18238907480ae37564ec6d0be7d62aba590c055.json"
 VALIDATION_IMAGE = Path("/var/lib/runspindle-fleet/images/candidate-45811b5b28f5.qcow2")
 VALIDATION_IMAGE_SHA = "a5db32338fd6721c53e5b5078d82220c4186181a25da28b6aee726787f632cd0"
 VALIDATION_MANIFEST = "candidate-45811b5b28f5-direct-validation.json"
+PLATFORM_REPOSITORY = "newdarwindev/runspindle-platform"
+PLATFORM_VALIDATION_WORKFLOW = 417676339
 VALIDATION_WORKFLOWS = {
+    PLATFORM_REPOSITORY: PLATFORM_VALIDATION_WORKFLOW,
     "newdarwindev/runspindle-browser": 417698606,
     "newdarwindev/runspindle-refinery": 417698596,
     "newdarwindev/runspindle-tether": 417698599,
@@ -1262,6 +1267,31 @@ def admission_budget(directory, occupied_slots, extra_disk, storage_identity, *,
     return budget, reserve_guest_disk(occupied_slots, disk_free, extra_disk)
 
 
+def require_platform_boot_binding(read_api, route, job, manifest, image_sha):
+    if (route is None or route.repository != PLATFORM_REPOSITORY
+            or route.workflow_id != PLATFORM_VALIDATION_WORKFLOW):
+        return
+    head = job.get("head_sha")
+    if not isinstance(head, str) or not re.fullmatch(r"[a-f0-9]{40}", head):
+        raise RoutingError("Platform job is missing an exact head SHA")
+    row = read_api("GET", f"/repos/{PLATFORM_REPOSITORY}/contents/validation-partitions.json?ref={head}")
+    try:
+        if row.get("type") != "file" or row.get("encoding") != "base64" or row.get("path") != "validation-partitions.json":
+            raise ValueError("expected exact Platform validation policy")
+        content = base64.b64decode("".join(row["content"].split()), validate=True)
+        if not 0 < len(content) <= 65536 or row.get("size") != len(content):
+            raise ValueError("invalid Platform validation policy length")
+        blob = hashlib.sha1(f"blob {len(content)}\0".encode() + content, usedforsecurity=False).hexdigest()
+        if blob != row.get("sha"):
+            raise ValueError("Platform validation policy blob does not match")
+        verify_platform_job_image(json.loads(content), job.get("name"), manifest, image_sha)
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        # Preserve field-only mismatches; never print response bodies or pins.
+        why = str(exc) if str(exc).startswith(("Platform pre-boot image binding differs:",
+                                                "invalid Platform image pin:")) else "unverified Platform image contract"
+        raise RoutingError(why) from None
+
+
 def run(args):
     if socket.gethostname().split(".")[0] != "kali-strix1":
         raise RuntimeError("expected kali-strix1")
@@ -1492,6 +1522,9 @@ def run(args):
                 if backend.digest(IMAGE) != IMAGE_SHA or DEMO_LAYER.lstat().st_nlink != 1:
                     raise RoutingError("prepared Demo backing identity differs")
                 image, image_sha, manifest = DEMO_LAYER, DEMO_LAYER_SHA, DEMO_LAYER_MANIFEST
+            manifest_bytes = (STATE_DIRECTORY / manifest).read_bytes()
+            if route is not None and route.repository == PLATFORM_REPOSITORY and route.workflow_id == PLATFORM_VALIDATION_WORKFLOW:
+                require_platform_boot_binding(api, route, job, json.loads(manifest_bytes), image_sha)
             reservation = {"capacity": 4 if mixed else 3, "eligible_slots": (slot,)} if expanded and batch else {}
             resource = state.reserve(job | {"repository": repo.removeprefix("newdarwindev/")}, details={
                 "isolated_direct_pilot": True, "image_sha256": image_sha, "run_id": args.run_id,
@@ -1511,7 +1544,7 @@ def run(args):
             directory = STATE_DIRECTORY / "resources" / identity
             directory.mkdir(mode=0o700, exist_ok=True)
             with (directory / "candidate.json").open("xb") as stream:
-                stream.write((STATE_DIRECTORY / manifest).read_bytes())
+                stream.write(manifest_bytes)
             machine = backend.Backend(IsolatedMetadata(state, directory), image)
             timing = {}
             report = {
