@@ -281,6 +281,37 @@ class DirectRoutingTest(unittest.TestCase):
         with self.assertRaisesRegex(RoutingError, "actor"):
             direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={43})
 
+    def test_video_qualification_requires_exact_manual_main_run_and_label(self):
+        self.route = Route(
+            github_jobs.VIDEO, github_jobs.VIDEO_REPOSITORY_ID,
+            github_jobs.VIDEO_WORKFLOW_ID, github_jobs.VIDEO_WORKFLOW_BLOB,
+        )
+        source = {"id": github_jobs.VIDEO_REPOSITORY_ID, "full_name": github_jobs.VIDEO, "private": False}
+        self.run.update(
+            workflow_id=github_jobs.VIDEO_WORKFLOW_ID,
+            path=self.route.workflow_path,
+            event="workflow_dispatch",
+            head_branch="main",
+            repository=source,
+            head_repository=source,
+        )
+        self.job.update(
+            name="strix-linux-x64",
+            labels=["runspindle-strix-direct-300-1-strix-linux-x64"],
+        )
+        self.assertEqual(direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})[1], [self.job])
+        for overrides in (
+            {"head_branch": "ci/unreviewed"},
+            {"event": "push"},
+            {"path": ".github/workflows/validation.yml"},
+        ):
+            with patch.dict(self.run, overrides), self.assertRaises(RoutingError):
+                direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+        with patch.dict(self.job, {"labels": ["self-hosted", "linux", "x64"]}), self.assertRaises(RoutingError):
+            direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+        with self.assertRaisesRegex(RoutingError, "unreviewed video qualification"):
+            Route(github_jobs.VIDEO, github_jobs.VIDEO_REPOSITORY_ID, github_jobs.VIDEO_WORKFLOW_ID, "a" * 40)
+
     def test_partial_rerun_accepts_inherited_completed_siblings_only(self):
         attempt = Attempt(self.route, 300, 2, self.attempt.sha, self.route.workflow_blob)
         queued = self.job | {"run_attempt": 2, "labels": ["runspindle-strix-direct-300-2-component"]}

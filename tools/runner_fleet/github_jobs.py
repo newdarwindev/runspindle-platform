@@ -36,7 +36,11 @@ STATUSLINE = "newdarwindev/custom-estimated-thread-cost"
 STATUSLINE_REPOSITORY_ID = 1484041371
 STATUSLINE_WORKFLOW_ID = 441484722
 STATUSLINE_WORKFLOW_BLOB = "1f316ae71975cf21dea1b51979ce101f7b32aa72"
-DIRECT_REPOSITORIES = PUBLIC_REPOSITORIES | {NEXT, WORKBENCH, STATUSLINE}
+VIDEO = "newdarwindev/technical-explainer-video"
+VIDEO_REPOSITORY_ID = 1484815748
+VIDEO_WORKFLOW_ID = 442119228
+VIDEO_WORKFLOW_BLOB = "d4eb16d90c8c64a22b9c98393e877cb3349b454d"
+DIRECT_REPOSITORIES = PUBLIC_REPOSITORIES | {NEXT, WORKBENCH, STATUSLINE, VIDEO}
 PARTITIONS = ("quality", "component", "rust", "mutation_1", "mutation_2", "mutation_3", "mutation_4")
 SOURCE_PATH = ".github/workflows/validation.yml"
 SHA = re.compile(r"[0-9a-f]{40}")
@@ -107,6 +111,13 @@ class Route:
             or self.additional_workflow_blobs
         ):
             raise RoutingError("unreviewed status-line validation")
+        if self.repository == VIDEO and (
+            self.repository_id != VIDEO_REPOSITORY_ID
+            or self.workflow_id != VIDEO_WORKFLOW_ID
+            or self.workflow_blob != VIDEO_WORKFLOW_BLOB
+            or self.additional_workflow_blobs
+        ):
+            raise RoutingError("unreviewed video qualification")
         if self.console_lane is not None and (
             self.repository_id != 1456481885
             or self.workflow_blob != self.console_lane[2]
@@ -151,6 +162,8 @@ class Route:
 
     @property
     def events(self):
+        if self.repository == VIDEO:
+            return ("workflow_dispatch",)
         if self.platform_ci:
             return ("workflow_run",)
         return ("push", "workflow_dispatch") if self.host_lane or self.tether_lane else ("push",)
@@ -161,6 +174,8 @@ class Route:
         if self.repository == WORKBENCH:
             return branch == "feat/lima-remote-desktop"
         if self.repository == STATUSLINE:
+            return branch == "main"
+        if self.repository == VIDEO:
             return branch == "main"
         if self.platform_ci:
             return branch == "main"
@@ -178,6 +193,8 @@ class Route:
 
     @property
     def workflow_path(self):
+        if self.repository == VIDEO:
+            return ".github/workflows/fleet-qualification.yml"
         if self.repository == WORKBENCH:
             return ".github/workflows/workbench-preview.yml"
         if self.platform_ci:
