@@ -241,6 +241,14 @@ OWNER = 329000935
 IMAGE = Path("/var/lib/runspindle-fleet/images/candidate-f18238907480.qcow2")
 IMAGE_SHA = "294e6d4252e41e01e95067c7eaf920fe6fb67ac59aceb3d7ad094b9af4bc4fd8"
 MANIFEST = "candidate-f18238907480ae37564ec6d0be7d62aba590c055.json"
+VALIDATION_IMAGE = Path("/var/lib/runspindle-fleet/images/candidate-45811b5b28f5.qcow2")
+VALIDATION_IMAGE_SHA = "a5db32338fd6721c53e5b5078d82220c4186181a25da28b6aee726787f632cd0"
+VALIDATION_MANIFEST = "candidate-45811b5b28f5-direct-validation.json"
+VALIDATION_WORKFLOWS = {
+    "newdarwindev/runspindle-browser": 417698606,
+    "newdarwindev/runspindle-refinery": 417698596,
+    "newdarwindev/runspindle-tether": 417698599,
+}
 DEMO_LAYER_FLAG = Path("/etc/runspindle-fleet/enable-demo-layer")
 DEMO_LAYER = IMAGE.with_name("demo-prepared-e7782d0f0083.qcow2")
 DEMO_LAYER_SHA = "e7782d0f00834394fd7ce16b003657c7b5193a66049bb2a6b2d9fc104fe28b1a"
@@ -625,7 +633,10 @@ def verified_stopped_resource(state, backend, helper, resource):
         resource["phase"] not in ({"uncertain", "cleaning"} if disposition_started else {"uncertain"})
         or details.get("isolated_direct_pilot") is not True
         or details.get("image_sha256") not in (
-            (IMAGE_SHA, DEMO_LAYER_SHA) if repo == DEMO else (IMAGE_SHA,)
+            (IMAGE_SHA, DEMO_LAYER_SHA) if repo == DEMO else
+            (IMAGE_SHA, VALIDATION_IMAGE_SHA)
+            if details.get("workflow_id") == VALIDATION_WORKFLOWS.get(repo) else
+            (IMAGE_SHA,)
         )
         or not (disposition_started or previously_retained)
         or resource["runner_name"] != f"runspindle-fleet-{identity}"
@@ -1474,6 +1485,8 @@ def run(args):
                 verify_owned_runners(active, repo, runners_path)
             prepared = prepared_demo_job(prepared_layer, repo, job, workflow_blob)
             image, image_sha, manifest = IMAGE, IMAGE_SHA, MANIFEST
+            if route is not None and route.workflow_id == VALIDATION_WORKFLOWS.get(repo):
+                image, image_sha, manifest = VALIDATION_IMAGE, VALIDATION_IMAGE_SHA, VALIDATION_MANIFEST
             if prepared:
                 if backend.digest(IMAGE) != IMAGE_SHA or DEMO_LAYER.lstat().st_nlink != 1:
                     raise RoutingError("prepared Demo backing identity differs")
