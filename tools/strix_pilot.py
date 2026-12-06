@@ -2021,7 +2021,7 @@ def load_routes(routes_path):
     workflows = {(route.repository_id, route.workflow_path) for route in routes}
     primary = [
         route.repository_id for route in routes
-        if route.console_lane is None and route.host_lane is None and route.tether_lane is None and not route.platform_ci
+        if route.console_lane is None and route.host_lane is None and route.tether_lane is None and route.extra_direct_lane is None and not route.platform_ci
     ]
     if not routes or len(workflows) != len(routes) or len(set(primary)) != len(primary):
         raise ValueError("expected unique approved repository workflow routes")
