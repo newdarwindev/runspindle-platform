@@ -40,6 +40,11 @@ VIDEO = "newdarwindev/technical-explainer-video"
 VIDEO_REPOSITORY_ID = 1484815748
 VIDEO_WORKFLOW_ID = 442119228
 VIDEO_WORKFLOW_BLOB = "d4eb16d90c8c64a22b9c98393e877cb3349b454d"
+EXTRA_DIRECT_LANES = {
+    "newdarwindev/runspindle-browser": (1456480210, 417165283, "browser-ci", "c9916203eeca1fe8ab6dce6d72e9c6d48d9a89bd", "scaffold-structure"),
+    "newdarwindev/runspindle-refinery": (1456481329, 417166395, "refinery-ci", "5bdf08f319d160a318e58939a2fbd90e1409e63d", "scaffold-structure"),
+    "newdarwindev/runspindle-tether": (1456480763, 417805301, "fleet-qualification", "24c3151efbe93356b7272df6c38b25a6e8e6bbe9", "strix-linux-x64"),
+}
 DIRECT_REPOSITORIES = PUBLIC_REPOSITORIES | {NEXT, WORKBENCH, STATUSLINE, VIDEO}
 PARTITIONS = ("quality", "component", "rust", "mutation_1", "mutation_2", "mutation_3", "mutation_4")
 SOURCE_PATH = ".github/workflows/validation.yml"
@@ -118,6 +123,12 @@ class Route:
             or self.additional_workflow_blobs
         ):
             raise RoutingError("unreviewed video qualification")
+        if self.extra_direct_lane is not None and (
+            self.repository_id != self.extra_direct_lane[0]
+            or self.workflow_blob != self.extra_direct_lane[3]
+            or self.additional_workflow_blobs
+        ):
+            raise RoutingError("unreviewed extra direct lane")
         if self.console_lane is not None and (
             self.repository_id != 1456481885
             or self.workflow_blob != self.console_lane[2]
@@ -149,6 +160,11 @@ class Route:
         return CONSOLE_LANES.get(self.workflow_id) if self.repository == CONSOLE else None
 
     @property
+    def extra_direct_lane(self):
+        lane = EXTRA_DIRECT_LANES.get(self.repository)
+        return lane if lane is not None and self.workflow_id == lane[1] else None
+
+    @property
     def host_lane(self):
         return HOST_LANES.get(self.workflow_id) if self.repository == HOST else None
 
@@ -162,6 +178,8 @@ class Route:
 
     @property
     def events(self):
+        if self.extra_direct_lane is not None:
+            return ("workflow_dispatch",) if self.repository == TETHER else ("push",)
         if self.repository == VIDEO:
             return ("workflow_dispatch",)
         if self.platform_ci:
@@ -171,6 +189,8 @@ class Route:
     def accepts_source(self, event, branch):
         if not isinstance(branch, str) or event not in self.events:
             return False
+        if self.extra_direct_lane is not None:
+            return branch == "main"
         if self.repository == WORKBENCH:
             return branch == "feat/lima-remote-desktop"
         if self.repository == STATUSLINE:
@@ -193,6 +213,8 @@ class Route:
 
     @property
     def workflow_path(self):
+        if self.extra_direct_lane is not None:
+            return f".github/workflows/{self.extra_direct_lane[2]}.yml"
         if self.repository == VIDEO:
             return ".github/workflows/fleet-qualification.yml"
         if self.repository == WORKBENCH:

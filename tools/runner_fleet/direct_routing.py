@@ -28,6 +28,9 @@ def queued_jobs(api, route, run_id, *, actor_ids, confirm_attempt=True):
     if named_lane is not None:
         suffix, name, _ = named_lane
         expected_names = {name: suffix}
+    elif route.extra_direct_lane is not None:
+        name = route.extra_direct_lane[4]
+        expected_names = {name: name}
     elif route.host_lane is not None:
         _, name, _ = route.host_lane
         expected_names = {name: name}
