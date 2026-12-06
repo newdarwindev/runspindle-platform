@@ -28,6 +28,7 @@ from uuid import uuid4
 
 from tools.runner_fleet.direct_routing import enroll_job, queued_jobs
 from tools.runner_fleet.ephemeral_registration import LABEL, configure, start_listener
+from tools.runner_fleet.preparation_hold import PreparationDeferral, PreparationHold
 from tools.runner_fleet.github_jobs import DEMO, DIRECT_REPOSITORIES, LAB, NEXT, Route, RoutingError, inventory
 from tools.runner_fleet.job_image_pin import verify_platform_job_image
 
@@ -305,6 +306,26 @@ CANARY_WORKFLOW = 423463385
 
 class CapacityUnavailable(RuntimeError):
     """The host lacks the current reserve for another guest."""
+
+
+class PreparationAdmissionHeld(CapacityUnavailable):
+    def __init__(self, hold: PreparationHold):
+        super().__init__("image preparation reservation requires reconciliation by its owner")
+        self.hold = hold
+
+
+def report_preparation_hold(hold: PreparationHold):
+    print(
+        json.dumps({
+            "type": "runner_capacity_outcome",
+            "schema_version": 1,
+            "decision": "deferred",
+            "reason": "image_preparation_reserved",
+            "slot": hold.slot,
+            "phase": hold.phase,
+        }),
+        flush=True,
+    )
 
 
 class PeerStarting(CapacityUnavailable):
@@ -1426,6 +1447,14 @@ def run(args):
                 if unready:
                     raise CapacityUnavailable("parallel guest ownership or registration is unresolved")
             else:
+                deferral = getattr(args, "preparation_deferral", None)
+                if deferral is None:
+                    deferral = PreparationDeferral()
+                hold = deferral.poll(state.active, report_preparation_hold)
+                if hold is not None:
+                    # Repeated holds must not nest the per-invocation helper.
+                    backend.helper = installed_helper
+                    raise PreparationAdmissionHeld(hold)
                 pending = reconcile_stopped_direct(
                     state, backend, installed_helper,
                     allow_pending=expanded and args.lane == "cleanup",
@@ -2332,9 +2361,12 @@ def watch(routes_path, stopping, *, reuse_boot_digest=False):
     rate_limit_delay = 300
     verified_image = None
     next_slim_fill = 0
+    preparation_deferral = PreparationDeferral()
     while not stopping.is_set():
         try:
-            pending_repositories = run(argparse.Namespace(lane="cleanup"))
+            pending_repositories = run(argparse.Namespace(
+                lane="cleanup", preparation_deferral=preparation_deferral,
+            ))
             routes = [
                 route for route in load_routes(routes_path)
                 if route.repository not in pending_repositories
@@ -2401,6 +2433,9 @@ def watch(routes_path, stopping, *, reuse_boot_digest=False):
             print(f"{error}. Retrying in {delay} seconds.", flush=True)
             stopping.wait(delay)
             rate_limit_delay = min(rate_limit_delay * 2, 3600)
+            continue
+        except PreparationAdmissionHeld:
+            stopping.wait(60)
             continue
         except (BlockingIOError, CapacityUnavailable, RoutingError,
                 RunnerCleanupPending, GitHubUnavailable) as error:
