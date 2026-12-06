@@ -7,11 +7,16 @@ import json
 import os
 import shlex
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import time
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from types import FrameType
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from typing import Any
@@ -168,6 +173,64 @@ def current_reservation(state: Any, resource: dict[str, Any]) -> dict[str, Any]:
     return current
 
 
+class BuildInterrupted(SystemExit):
+    def __init__(self, signum: int) -> None:
+        self.signum = signum
+        super().__init__(128 + signum)
+
+
+@contextmanager
+def preserve_interrupted_build(state: Any, attempt: str) -> Iterator[None]:
+    """While holding the fleet lock, retain only this build's active reservation."""
+    stopping = False
+
+    def interrupted(signum: int, _frame: FrameType | None) -> None:
+        nonlocal stopping
+        if not stopping:
+            stopping = True
+            raise BuildInterrupted(signum)
+
+    watched = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    previous = {signum: signal.getsignal(signum) for signum in watched}
+    try:
+        for signum in watched:
+            signal.signal(signum, interrupted)
+        yield
+    except BaseException as error:
+        stopping = True
+        try:
+            matches = [
+                row
+                for row in state.active()
+                if row["repository"] == "runspindle-platform"
+                and row["requested_job"] == -2
+                and row["details"].get("image_build_attempt") == attempt
+            ]
+            if len(matches) > 1:
+                raise RuntimeError("Ambiguous image build reservations")
+            if matches:
+                state.update(
+                    matches[0],
+                    "uncertain",
+                    build_failure=type(error).__name__,
+                    build_signal=(
+                        signal.Signals(error.signum).name
+                        if isinstance(error, BuildInterrupted)
+                        else None
+                    ),
+                )
+        except Exception:
+            print(
+                "Could not record image-build uncertainty; keep the fleet drained "
+                "and reconcile the existing reservation before retrying.",
+                file=sys.stderr,
+            )
+        raise
+    finally:
+        for signum, handler in previous.items():
+            signal.signal(signum, handler)
+
+
 def require_build_storage(root: Path, state_directory: Path) -> dict[str, int]:
     if not root.is_mount() or not state_directory.is_mount():
         raise SystemExit("Approved dedicated fleet and state mounts are required")
@@ -227,6 +290,7 @@ def main(argv: list[str] | None = None) -> None:
     source_binding = binding(SOURCE)
     download = state.directory / "downloads/ubuntu.img"
     download.parent.mkdir(mode=0o700, exist_ok=True)
+    attempt = uuid.uuid4().hex
     with state.lock():
         if state.active():
             raise SystemExit("Existing reservations must be reconciled first")
@@ -258,9 +322,16 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(
                 "Existing sealed pinned Ubuntu base required; no file replaced"
             )
-        resource = state.reserve({"repository": "runspindle-platform", "id": -2})
-        backend = Backend(state, base, preparation_source_sha=source_sha)
-        try:
+        with preserve_interrupted_build(state, attempt):
+            resource = state.reserve(
+                {
+                    "repository": "runspindle-platform",
+                    "id": -2,
+                    "head_sha": source_sha,
+                },
+                details={"image_build_attempt": attempt},
+            )
+            backend = Backend(state, base, preparation_source_sha=source_sha)
             backend.create(resource, prepare=True)
             deadline = time.monotonic() + 240
             while not backend.ready(resource):
@@ -412,9 +483,6 @@ def main(argv: list[str] | None = None) -> None:
                     }
                 )
             )
-        except BaseException as error:
-            state.update(resource, "uncertain", error=str(error))
-            raise
 
 
 if __name__ == "__main__":

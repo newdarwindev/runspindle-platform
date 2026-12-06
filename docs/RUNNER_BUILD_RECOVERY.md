@@ -90,3 +90,31 @@ nonrotating blocking logging before start, rejection of inherited rotation,
 private-archive boundaries, preserved original bytes/inodes, verified standalone
 logical equality, and fail-closed rename/capture faults. Real Temporal integration
 checks remain opt-in and are not recovery evidence.
+
+## Interrupted preparation and evidence boundaries
+
+The image-build reservation records its exact preparation source and a unique
+attempt ID at insertion. Catchable INT, TERM and HUP stop preparation and mark
+only that attempt's still-active reservation uncertain, including interruption
+after the insert commits but before the caller receives its record. This also
+covers synchronous failures after reservation. The guard does not stop or
+destroy a guest, edit a candidate or its receipts, or release capacity. Normal
+verified cleanup remains the only success path.
+
+SIGKILL, host loss, or an unavailable ledger can prevent the marker from being
+written. A committed reservation can then still read reserved or another active
+phase. Treat it as occupied, retain any slot, guest, candidate and receipts, and
+follow the separately approved stopped-slot recovery above. Do not retry,
+overwrite, or infer cleanup or image success from elapsed time.
+
+For a new image source, first build and independently hash the sealed candidate.
+With a separate bounded approval, use one ordinary isolated disposable guest to
+verify the exact image source, candidate digest, controller, recipe, tool and
+Rust closure pins, builder archive and quality closure, observed x64, expected
+disk size, and isolation. Preserve its receipt and independently verify cleanup.
+This is not required GitHub CI. Reconcile the observed candidate with a separately
+reviewed x64 pin-only follow-up in `validation-partitions.json`; distinguish the
+image preparation revision from the pin-only execution revision. Only normal
+required validation on that exact execution revision can qualify it for merge.
+Do not change admission, install a helper, or enroll a runner just to obtain
+this source-only evidence or bypass a required check.
