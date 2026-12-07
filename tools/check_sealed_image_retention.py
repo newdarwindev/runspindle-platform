@@ -19,14 +19,17 @@ def file_mount_options(image: Path):
     # The mount table is authoritative for this process's namespace. A bind
     # source path cannot be recovered from its device name in mountinfo, so a
     # file mount requires an explicit source in the active pin manifest.
+    matches = []
     for line in Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines():
         fields = line.split(" - ", 1)[0].split()
         if len(fields) < 6:
             raise ValueError("invalid mount inventory")
         mountpoint = MOUNT_ESCAPE.sub(lambda m: chr(int(m[1], 8)), fields[4])
         if mountpoint == str(image):
-            return set(fields[5].split(","))
-    return None
+            matches.append(set(fields[5].split(",")))
+    # Mounts can be stacked at one path. Require every visible entry to be
+    # read-only so an earlier ro entry cannot hide a later rw overlay.
+    return set.intersection(*matches) if matches else None
 
 
 def verify_bind_source(image: Path, source_value, protected: set):
