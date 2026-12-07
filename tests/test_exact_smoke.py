@@ -1,0 +1,60 @@
+from dataclasses import replace
+import unittest
+from tools.runner_fleet.exact_smoke import Smoke
+from tools.runner_fleet.github_jobs import Attempt, RoutingError
+
+class ExactSmokeTests(unittest.TestCase):
+    def setUp(self):
+        self.pin = Smoke(329000935, "newdarwindev/runspindle-platform", 1456482803,
+                         "refs/heads/ci/checkout-smoke-fixture", "a"*40, 417676339,
+                         "b"*40, 123, 1, 456, "runspindle-strix-direct-123-1-quality")
+        self.attempt = Attempt(self.pin.route, 123, 1, "a"*40, "b"*40)
+        self.job = dict(id=456, head_sha="a"*40, run_id=123, run_attempt=1,
+                        name="validation / quality", labels=[self.pin.label],
+                        status="queued", runner_id=None, runner_name=None)
+
+    def test_exact_unassigned_job(self):
+        self.assertEqual(self.pin.verify(self.attempt, [self.job]), self.job)
+
+    def test_contract_rejects_authority_expansion(self):
+        for field, value in dict(owner_id=1, repository="Kozinas/fixture",
+                repository_id=1, ref="refs/heads/main", sha="main", workflow_id=1,
+                workflow_blob="main", run_id=True, attempt=0, job_id=-1,
+                label="self-hosted").items():
+            with self.subTest(field=field), self.assertRaises(RoutingError):
+                replace(self.pin, **{field:value})
+
+    def test_attempt_drift(self):
+        for field,value in dict(run_id=124, attempt=2, sha="c"*40,
+                                workflow_blob="c"*40).items():
+            with self.subTest(field=field), self.assertRaises(RoutingError):
+                self.pin.verify(replace(self.attempt, **{field:value}), [self.job])
+
+    def test_job_drift_assignment_generic_label_and_extra_job(self):
+        for field,value in dict(id=457, head_sha="c"*40, run_id=124, run_attempt=2,
+                name="validation / component", labels=["self-hosted"],
+                status="in_progress", runner_id=1, runner_name="other").items():
+            with self.subTest(field=field), self.assertRaises(RoutingError):
+                self.pin.verify(self.attempt, [self.job | {field:value}])
+        for jobs in ([], [self.job, self.job]):
+            with self.assertRaises(RoutingError):
+                self.pin.verify(self.attempt, jobs)
+
+    def test_no_default_image_or_validation_image_substitution(self):
+        from tools.runner_fleet.exact_smoke import IMAGE_PATH, IMAGE_SHA
+        self.pin.verify_manifest(dict(candidate_path=IMAGE_PATH, sha256=IMAGE_SHA))
+        for value in ({}, dict(candidate_path=IMAGE_PATH, sha256="c"*64),
+                      dict(candidate_path="/var/lib/runspindle-fleet/images/candidate-45811b5b28f5.qcow2", sha256=IMAGE_SHA)):
+            with self.assertRaises(RoutingError):
+                self.pin.verify_manifest(value)
+
+    def test_expanded_profiles_rejected_before_support_or_guest_access(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from tools import strix_pilot
+        with patch.object(strix_pilot.socket, 'gethostname', return_value='kali-strix1'), \
+             patch.object(strix_pilot, 'third_ordinary_slot_enabled', return_value=True), \
+             patch.object(strix_pilot, 'light_slot_enabled', return_value=False), \
+             patch.object(strix_pilot, 'mixed_slots_enabled', return_value=False):
+            with self.assertRaisesRegex(RoutingError, 'single guest'):
+                strix_pilot.run(SimpleNamespace(smoke=self.pin))
