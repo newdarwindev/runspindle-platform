@@ -13,7 +13,7 @@ from tools.runner_fleet.queue_acceptance import plan_id, review_selection
 
 class AcceptanceLedgerTests(unittest.TestCase):
     def selection(self, plan):
-        return {"schema_version": 3, "plan_id": plan_id(plan),
+        return {"schema_version": 4, "plan_id": plan_id(plan),
                 "image_sha256": plan["image_sha256"], "workloads": [], "faults": []}
 
     def test_empty_ledger_blocks_all_live_scenarios(self):
@@ -181,6 +181,36 @@ class AcceptanceLedgerTests(unittest.TestCase):
                                        "resource_id": identities[1]}]
             with self.assertRaisesRegex(ValueError, "Duplicate, foreign"):
                 review_selection(plan, selection, config(), directory)
+
+    def test_isolation_requires_two_distinct_live_jobs(self):
+        plan = qualification_plan()
+        selection = self.selection(plan)
+        campaign_id = "a" * 32
+        identities = ["b" * 32, "c" * 32]
+        selection["faults"] = [{"scenario": "guest-freshness-isolation",
+                                "campaign_id": campaign_id, "resource_ids": identities}]
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / f"candidate-queue-{campaign_id}.json").write_text(json.dumps({
+                "campaign_id": campaign_id,
+                "receipts": [{"resource_id": identity} for identity in identities],
+            }))
+            jobs = [{"repository": "newdarwindev/runspindle-core", "run_id": index + 1,
+                     "run_attempt": 1, "job_id": index + 10} for index in range(2)]
+            with patch("tools.runner_fleet.queue_acceptance.review_isolation", return_value={
+                "status": "eligible_isolation_evidence", "jobs": jobs,
+            }) as review:
+                report = review_selection(plan, selection, config(), directory)
+            review.assert_called_once()
+            isolation = next(row for row in report["faults"] if row["scenario"] == "guest-freshness-isolation")
+            self.assertEqual(isolation["status"], "eligible_fault_evidence")
+            self.assertEqual(report["fault_status"], "blocked")
+            jobs[1] = jobs[0]
+            with patch("tools.runner_fleet.queue_acceptance.review_isolation", return_value={
+                "status": "eligible_isolation_evidence", "jobs": jobs,
+            }):
+                report = review_selection(plan, selection, config(), directory)
+            isolation = next(row for row in report["faults"] if row["scenario"] == "guest-freshness-isolation")
+            self.assertEqual(isolation["status"], "blocked")
 
 
 if __name__ == "__main__":

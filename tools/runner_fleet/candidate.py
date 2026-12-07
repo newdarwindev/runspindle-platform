@@ -236,7 +236,67 @@ class QueueManager(Manager):
             repo: set() for repo in cfg["repositories"]
         }
         self._last_selection_snapshot: str | None = None
+        self.cross_guest_attempts = 0
+        self.cross_guest_verified = False
+        self.cross_guest_error: str | None = None
         self.arm_deadline = lambda: None
+
+    def probe_peers(self) -> None:
+        """Optional live peer denial evidence; never changes campaign outcome."""
+        if self.cross_guest_verified or self.cross_guest_attempts >= 3:
+            return
+        resources = sorted(
+            (r for r in self.state.active()
+             if r["details"].get("candidate_campaign") == self.backend.campaign_id
+             and r["phase"] == "running"),
+            key=lambda r: r["slot"],
+        )
+        if len(resources) != 2 or [r["slot"] for r in resources] != [0, 1]:
+            return
+        self.cross_guest_attempts += 1
+        try:
+            observed = [helper("observe", r["slot"]) for r in resources]
+            if any(host.get("resource_id") != resource["id"]
+                   or host.get("ActiveState") != "active"
+                   or int(host.get("MainPID", 0)) <= 0
+                   for host, resource in zip(observed, resources)):
+                raise RuntimeError("Both owned guest processes not active")
+            for resource in resources:
+                self.backend.ssh(resource, "true\n", timeout=8)
+            proofs = []
+            for resource, peer in ((resources[0], resources[1]), (resources[1], resources[0])):
+                address = f"10.231.{peer['slot']}.2"
+                script = """python3 - <<'GUEST'
+import json, socket
+address = 'PEER'
+try:
+    with socket.create_connection((address, 22), timeout=2):
+        denied = False
+except OSError:
+    denied = True
+print(json.dumps({'peer_address': address, 'peer_port': 22, 'peer_denied': denied}))
+raise SystemExit(0 if denied else 2)
+GUEST
+""".replace("PEER", address)
+                result = self.backend.ssh(resource, script, timeout=8, check=False)
+                proof = json.loads(result.stdout)
+                if (result.returncode != 0 or proof != {
+                    "peer_address": address, "peer_port": 22, "peer_denied": True,
+                }):
+                    raise RuntimeError("Live peer denial probe failed")
+                proofs.append(proof)
+            at = time.time()
+            for resource, peer, host, proof in zip(resources, reversed(resources), observed, proofs):
+                self.state.update(resource, "running", cross_guest_probe={
+                    "at": at, "resource_id": resource["id"], "slot": resource["slot"],
+                    "peer_resource_id": peer["id"], "peer_slot": peer["slot"],
+                    "host_active": host["ActiveState"] == "active",
+                    "host_main_pid": int(host["MainPID"]),
+                    "host_peer_ssh_reachable": True, **proof,
+                })
+            self.cross_guest_verified = True
+        except Exception as error:
+            self.cross_guest_error = type(error).__name__
 
     def reserve_job(
         self, job: dict[str, Any], memory_profile: str | None = None
@@ -467,6 +527,14 @@ def cleanup_campaign(manager: QueueManager, campaign_id: str) -> None:
 
 
 def receipts(state: Any, campaign_id: str) -> list[dict[str, Any]]:
+    def isolation_artifact(identity: str) -> dict[str, str] | None:
+        path = state.directory / "resources" / identity / "isolation.json"
+        try:
+            return ({"path": str(path), "sha256": digest(path)}
+                    if not path.is_symlink() and path.is_file() else None)
+        except OSError:
+            return None
+
     rows = []
     for raw in state.db.execute("SELECT * FROM resources ORDER BY created"):
         row = dict(raw)
@@ -497,6 +565,8 @@ def receipts(state: Any, campaign_id: str) -> list[dict[str, Any]]:
                     and claimed.get("runner_name") == row["runner_name"]
                 ),
                 "isolation": details.get("isolation"),
+                "isolation_log": isolation_artifact(row["id"]),
+                "cross_guest_probe": details.get("cross_guest_probe"),
                 "observed_guest": details.get("observed_guest"),
                 "actual_claim": {
                     k: claimed.get(k)
@@ -598,6 +668,7 @@ def run_campaign(
                     while not manager.stopping:
                         manager.arm_deadline()
                         cast(Callable[[], None], manager.tick)()
+                        manager.probe_peers()
                         if manager.state.get("error") or any(
                             r["phase"] == "uncertain" for r in state.active()
                         ):
@@ -683,6 +754,9 @@ def run_campaign(
                 "drained": state.get("drained"),
                 "ready_for_operator_restore": clean,
                 "receipts": records,
+                "cross_guest_probe_attempts": manager.cross_guest_attempts,
+                "cross_guest_probe_verified": manager.cross_guest_verified,
+                "cross_guest_probe_error": manager.cross_guest_error,
                 "rollout_qualification": "not_claimed",
             }
             output = state.directory / ("candidate-queue-" + campaign_id + ".json")

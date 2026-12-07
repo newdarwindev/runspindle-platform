@@ -17,6 +17,7 @@ from typing import Any, Callable
 from .model import config
 from .queue_cleanup_review import review_cleanup
 from .queue_fairness_review import review_fairness
+from .queue_isolation_review import review_isolation
 from .queue_qualification import FAULT_SCENARIOS, validate_qualification_plan
 from .queue_registration_review import review_registration_cleanup
 from .queue_workload_review import live_jobs, live_log, live_run, review_workload
@@ -44,7 +45,7 @@ def review_selection(
     if (
         not isinstance(selection, dict)
         or set(selection) != {"schema_version", "plan_id", "image_sha256", "workloads", "faults"}
-        or selection["schema_version"] != 3
+        or selection["schema_version"] != 4
         or selection["plan_id"] != plan_id(plan)
         or selection["image_sha256"] != plan["image_sha256"]
         or not isinstance(selection["workloads"], list)
@@ -76,18 +77,20 @@ def review_selection(
             raise ValueError("Invalid fault selection")
         scenario, campaign_id = item.get("scenario"), item.get("campaign_id")
         fairness = scenario == "two-slot-capacity-fairness"
+        isolation = scenario == "guest-freshness-isolation"
         expected_keys = ({"scenario", "campaign_id", "resource_ids", "selection_event_id"}
-                         if fairness else {"scenario", "campaign_id", "resource_id"})
+                         if fairness else {"scenario", "campaign_id", "resource_ids"}
+                         if isolation else {"scenario", "campaign_id", "resource_id"})
         if set(item) != expected_keys:
             raise ValueError("Invalid fault selection")
-        resource_ids = item["resource_ids"] if fairness else [item["resource_id"]]
+        resource_ids = item["resource_ids"] if fairness or isolation else [item["resource_id"]]
         if (
             scenario not in FAULT_SCENARIOS
             or scenario in selected_faults
             or not isinstance(campaign_id, str)
             or not re.fullmatch(r"[0-9a-f]{32}", campaign_id)
             or not isinstance(resource_ids, list)
-            or len(resource_ids) != (3 if fairness else 1)
+            or len(resource_ids) != (3 if fairness else 2 if isolation else 1)
             or any(not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{32}", identity)
                    for identity in resource_ids)
             or len(set(resource_ids)) != len(resource_ids)
@@ -145,7 +148,7 @@ def review_selection(
     faults: list[dict[str, Any]] = []
     for name in FAULT_SCENARIOS:
         item = selected_faults.get(name)
-        if name not in ("registration-cleanup", "two-slot-capacity-fairness"):
+        if name not in ("registration-cleanup", "two-slot-capacity-fairness", "guest-freshness-isolation"):
             faults.append({"scenario": name, "status": "blocked", "reason": "Independent live fault verifier missing"})
             continue
         if item is None:
@@ -158,21 +161,30 @@ def review_selection(
             campaign = json.loads(path.read_text())
             if campaign.get("campaign_id") != item["campaign_id"]:
                 raise ValueError("Retained campaign identity mismatch")
-            if name == "two-slot-capacity-fairness":
+            if name in ("two-slot-capacity-fairness", "guest-freshness-isolation"):
                 found = [[r for r in campaign.get("receipts", []) if r.get("resource_id") == identity]
                          for identity in item["resource_ids"]]
                 if any(len(matches) != 1 for matches in found):
-                    raise ValueError("Selected fairness resource is ambiguous or absent")
-                result = review_fairness(
-                    plan, campaign, (found[0][0], found[1][0], found[2][0]),
-                    item["selection_event_id"], cfg, state_dir,
-                )
-                if result["status"] == "eligible_fairness_evidence":
+                    raise ValueError("Selected paired resource is ambiguous or absent")
+                if name == "two-slot-capacity-fairness":
+                    result = review_fairness(
+                        plan, campaign, (found[0][0], found[1][0], found[2][0]),
+                        item["selection_event_id"], cfg, state_dir,
+                    )
+                    eligible = "eligible_fairness_evidence"
+                    expected_count = 3
+                else:
+                    result = review_isolation(
+                        plan, campaign, (found[0][0], found[1][0]), cfg, state_dir,
+                    )
+                    eligible = "eligible_isolation_evidence"
+                    expected_count = 2
+                if result["status"] == eligible:
                     identities = [
                         (row["repository"], row["run_id"], row["run_attempt"], row["job_id"])
                         for row in result["jobs"]
                     ]
-                    if len(identities) != 3 or len(set(identities)) != 3 or any(
+                    if len(identities) != expected_count or len(set(identities)) != expected_count or any(
                         identity in used_jobs for identity in identities
                     ):
                         raise ValueError("Live GitHub job reused for another acceptance cell")
