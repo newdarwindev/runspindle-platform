@@ -256,6 +256,47 @@ class CandidateBackend(Backend):
         verify_image(self.plan, self.state.directory)
         cast(Callable[..., None], super().create)(resource)
 
+    def destroy(self, resource: dict[str, Any]) -> None:
+        """Retain a durable boundary after verified guest destruction."""
+        cast(Callable[..., None], super().destroy)(resource)
+        slot = resource["slot"]
+        observed = helper("observe", slot)
+        if (observed.get("slot") != slot or observed.get("resource_id") is not None
+                or observed.get("ActiveState") != "inactive"
+                or int(observed.get("MainPID", -1)) != 0
+                or any((ROOT / "slots" / str(slot)).iterdir())):
+            raise RuntimeError("Candidate guest destruction readback unavailable")
+        record_cleanup_effect(self.state, resource, "candidate_guest_destroyed", {
+            "slot": slot, "runner_id": resource["details"].get("runner_id"),
+            "runner_name": resource["runner_name"], "observed_guest": observed,
+            "slot_empty": True,
+        })
+
+
+def record_cleanup_effect(
+    state: Any, resource: dict[str, Any], kind: str, evidence: dict[str, Any],
+) -> None:
+    """Atomically pin one ordered candidate teardown effect to its reservation."""
+    if kind not in ("candidate_guest_destroyed", "candidate_runner_removed"):
+        raise ValueError("Unsupported candidate cleanup effect")
+    with state.transaction():
+        row = state.db.execute(
+            "SELECT phase,details FROM resources WHERE id=?", (resource["id"],)
+        ).fetchone()
+        details = json.loads(row["details"]) if row else None
+        previous = details.get("candidate_cleanup_stage") if isinstance(details, dict) else None
+        expected = None if kind == "candidate_guest_destroyed" else "candidate_guest_destroyed"
+        if (row is None or row["phase"] != "cleaning"
+                or details.get("candidate_campaign") != resource["details"].get("candidate_campaign")
+                or previous != expected):
+            raise RuntimeError("Candidate cleanup phase changed")
+        details["candidate_cleanup_stage"] = kind
+        details.setdefault("candidate_cleanup_effects", {})[kind] = evidence
+        state.db.execute("UPDATE resources SET details=?,updated=? WHERE id=?", (
+            json.dumps(details), time.time(), resource["id"],
+        ))
+        state._event(resource["id"], kind, evidence)
+
 
 class QueueManager(Manager):
     """Preserve provisioning trust; observe broader actual server assignment."""
@@ -354,6 +395,24 @@ GUEST
                 },
             ),
         )
+
+    def remove_registration(self, resource: dict[str, Any]) -> None:
+        """Pin verified runner removal after the guest-destroyed boundary."""
+        cast(Callable[..., None], super().remove_registration)(resource)
+        runner_id = resource["details"].get("runner_id")
+        runner_name = resource["runner_name"]
+        inventory = self.registrations(resource["repository"])
+        if ((runner_id is not None and (type(runner_id) is not int or runner_id <= 0))
+                or not isinstance(inventory, list)
+                or any(type(row.get("id")) is not int or not isinstance(row.get("name"), str)
+                       for row in inventory)
+                or any((runner_id is not None and row["id"] == runner_id)
+                       or row["name"] == runner_name for row in inventory)):
+            raise RuntimeError("Candidate runner removal readback unavailable")
+        record_cleanup_effect(self.state, resource, "candidate_runner_removed", {
+            "repository": resource["repository"], "runner_id": runner_id,
+            "runner_name": runner_name, "registration_absent": True,
+        })
 
     def memory_available(self, candidate: str, active: list[dict[str, Any]]) -> bool:
         return super().memory_available(candidate, active)
