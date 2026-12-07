@@ -30,6 +30,9 @@ class SealedImageRetention(unittest.TestCase):
         self.assertEqual(result["status"], "blocked")
         self.assertEqual(result["protected_reclaim_targets"], [self.image.name, alias.name])
 
+    def test_protects_parent_directory(self):
+        self.assertEqual(check(self.store, [self.pin], [self.store])["status"], "blocked")
+
     def test_writable_and_corrupt_files_are_distinct(self):
         self.image.chmod(0o640)
         self.assertEqual(check(self.store, [self.pin], [])["pins"][self.image.name]["status"],

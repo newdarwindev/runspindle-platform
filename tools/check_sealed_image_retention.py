@@ -45,13 +45,16 @@ def check(store: Path, manifests: list[Path], remove: list[Path]) -> dict:
                     status = "digest_mismatch"
                 else:
                     current = image.lstat()
-                    status = "verified" if os.path.samestat(info, current) else "changed"
+                    stable = os.path.samestat(info, current) and (
+                        info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+                    ) == (current.st_mode, current.st_size, current.st_mtime_ns, current.st_ctime_ns)
+                    status = "verified" if stable else "changed"
         rows[image.name] = {"sha256": digest, "status": status}
     collisions = []
     for entry in remove:
         entry = entry.absolute()
         resolved = entry.resolve()
-        if entry in protected or resolved in protected or any(
+        if any(resolved == image or resolved in image.parents for image in protected) or entry in protected or any(
             image.exists() and entry.exists() and entry.samefile(image)
             for image in protected
         ):

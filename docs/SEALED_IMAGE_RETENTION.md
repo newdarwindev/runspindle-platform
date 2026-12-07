@@ -19,9 +19,8 @@ python3 -B tools/check_sealed_image_retention.py --store "$IMAGE_STORE" \
   --reclaim-target "$PROPOSED_TARGET"
 ```
 
-Add a `--pin` for every additional active candidate in that store. An incomplete
-manifest set, unreadable image, hash mismatch or protected reclaim target blocks
-cleanup. The checker itself never deletes, fetches, installs or modifies files.
+Add a `--pin` for every additional active candidate in that store. Do not proceed if the manifest inventory is incomplete. The checker blocks
+unreadable images, hash mismatches and reclaim targets containing a protected pin. The checker itself never deletes, fetches, installs or modifies files.
 It rejects symlinks and writable images even when their bytes match.
 
 For owner-approved recovery, verify the archive checksum, enough space on the
