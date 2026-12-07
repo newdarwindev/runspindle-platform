@@ -101,7 +101,9 @@ PYTHONPATH=tools python3 -m runner_fleet.queue_final_review \
 ```
 
 It reports eligibility for owner review only after every live cell and idle
-host check passes; it never qualifies or promotes the image.
+host check passes. It holds the existing fleet and direct admission locks
+through the complete readback and blocks if either lock is unavailable. It
+never qualifies or promotes the image.
 
 For a retained resource, `runner_fleet.queue_cleanup_review --campaign PATH
 --resource-id ID` independently reopens fleet SQLite read-only and checks the
