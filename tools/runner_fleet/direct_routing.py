@@ -3,7 +3,7 @@
 from contextlib import nullcontext
 import re
 
-from .github_jobs import DEMO, LAB, NEXT, PARTITIONS, STATUSLINE, VIDEO, WORKBENCH, RoutingError, inventory, observe_push, positive
+from .github_jobs import DEMO, LAB, MONITOR, NEXT, PARTITIONS, STATUSLINE, VIDEO, WORKBENCH, RoutingError, inventory, observe_push, positive
 from .ephemeral_registration import configure, start_listener
 
 JOB_NAMES = {
@@ -44,6 +44,8 @@ def queued_jobs(api, route, run_id, *, actor_ids, confirm_attempt=True):
         expected_names = {"statusline-test": "statusline-test"}
     elif route.repository == VIDEO:
         expected_names = {"strix-linux-x64": "strix-linux-x64"}
+    elif route.repository == MONITOR:
+        expected_names = {"synthetic-dashboard": "synthetic-dashboard"}
     elif route.repository == WORKBENCH:
         expected_names = {"record": "workbench-record", "publish": "workbench-publish"}
     elif route.repository == DEMO:

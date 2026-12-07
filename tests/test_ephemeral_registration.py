@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock
 
 from tools.runner_fleet.ephemeral_registration import configure, start_listener
-from tools.runner_fleet.github_jobs import RoutingError
+from tools.runner_fleet.github_jobs import MONITOR, RoutingError
 
 
 class EphemeralRegistrationTest(unittest.TestCase):
@@ -12,13 +12,15 @@ class EphemeralRegistrationTest(unittest.TestCase):
         now = datetime.now(timezone.utc)
         for repository, label in (
             ("newdarwindev/runspindle-host", "runspindle-strix-direct-123-1-component"),
+            (MONITOR, "runspindle-strix-direct-123-1-synthetic-dashboard"),
             ("newdarwindev/runspindle-strix-ci-canary", "runspindle-strix-canary-proof-123-1"),
         ):
             with self.subTest(repository=repository):
                 name = "runspindle-fleet-" + "f" * 32
                 token = "synthetic-test-credential"
                 api = Mock(side_effect=[
-                    {"id": 500, "full_name": repository, "private": repository.endswith("canary")},
+                    {"id": 500, "full_name": repository,
+                     "private": repository.endswith("canary") or repository == MONITOR},
                     {"token": token, "expires_at": (now + timedelta(minutes=20)).isoformat()},
                     {"total_count": 1, "runners": [{
                         "id": 10, "name": name, "ephemeral": True, "busy": False,
