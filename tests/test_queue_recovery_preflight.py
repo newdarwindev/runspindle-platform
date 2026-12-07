@@ -41,11 +41,14 @@ class RecoveryPreflightTests(unittest.TestCase):
             },
             "image_sha256": self.plan["image_sha256"],
             "protected_images": self.plan["qualified_pair_sha256"],
+            "service_before": {"ActiveState": "inactive", "SubState": "dead",
+                               "UnitFileState": "disabled"},
             "started_unix": self.current - 60,
             "admission_deadline_unix": self.current - 60 + self.plan["admission_seconds"],
         }
         self.state.set("drained", True)
         self.state.set("candidate_campaign_checkpoint", self.checkpoint)
+        self.current_service = self.checkpoint["service_before"].copy()
         self.resource = self.state.reserve(
             {"repository": "runspindle-core", "id": 100},
             details={"candidate_campaign": self.campaign_id,
@@ -83,6 +86,7 @@ class RecoveryPreflightTests(unittest.TestCase):
                                      "qualification": "blocked_pending_live_acceptance",
                                      "image_sha256": self.plan["image_sha256"]},
             service_state=lambda _, **__: "inactive",
+            service_details=lambda: self.current_service,
             observe_slot=lambda slot: {
                 "slot": slot,
                 "resource_id": self.resource["id"] if slot == self.resource["slot"] else None,
@@ -106,6 +110,10 @@ class RecoveryPreflightTests(unittest.TestCase):
         self.assertEqual(self.inspect()["status"], "blocked")
         self.state.set("candidate_campaign_checkpoint", self.checkpoint)
         self.state.update(self.resource, "running", candidate_job_deadline=self.current - 1)
+        self.assertEqual(self.inspect()["status"], "blocked")
+
+    def test_changed_service_details_block_recovery(self):
+        self.current_service["UnitFileState"] = "enabled"
         self.assertEqual(self.inspect()["status"], "blocked")
 
     def test_foreign_reservation_or_runner_blocks(self):

@@ -671,6 +671,7 @@ def run_campaign(
                 "execution_controller": execution_identity,
                 "image_sha256": plan["image_sha256"],
                 "protected_images": originals,
+                "service_before": before_service,
                 "started_unix": time.time(),
                 "admission_deadline_unix": time.time() + plan["admission_seconds"],
             }

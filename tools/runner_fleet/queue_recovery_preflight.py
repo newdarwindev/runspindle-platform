@@ -30,6 +30,15 @@ def live_service(unit: str, *, user: bool = False) -> str:
                           timeout=15).stdout.strip()
 
 
+def live_service_details() -> dict[str, str]:
+    result = subprocess.run(
+        ["systemctl", "show", "runspindle-fleet.service",
+         "--property=ActiveState,SubState,UnitFileState"],
+        capture_output=True, check=True, text=True, timeout=15,
+    )
+    return dict(line.split("=", 1) for line in result.stdout.splitlines() if "=" in line)
+
+
 def live_slot(slot: int) -> dict[str, Any]:
     return helper("observe", slot)
 
@@ -42,23 +51,26 @@ def inspect_resume(
     plan: dict[str, Any], cfg: dict[str, Any], state_dir: str | Path, *,
     inspect_plan: Callable[..., dict[str, Any]] = inspect_qualification_plan,
     service_state: Callable[..., str] = live_service,
+    service_details: Callable[[], dict[str, str]] = live_service_details,
     observe_slot: Callable[[int], dict[str, Any]] = live_slot,
     registrations: Callable[[str], list[dict[str, Any]]] = live_registrations,
     read_run: Callable[[str, int, int], dict[str, Any]] = live_run,
     read_jobs: Callable[[str, int, int], list[dict[str, Any]]] = live_jobs,
     now: Callable[[], float] = time.time,
+    _locks_held: bool = False,
 ) -> dict[str, Any]:
     """Return eligibility for separate recovery review; never run or admit."""
     blocked = lambda reason: {"status": "blocked", "qualification": "not_claimed",
                               "runner_admission": "not_started", "reason": reason}
     try:
         with ExitStack() as stack:
-            for name in ("manager.lock", "direct-admission.lock"):
-                path = Path(state_dir) / name
-                if path.is_symlink() or not path.is_file():
-                    return blocked("Admission lock unavailable")
-                stream = stack.enter_context(path.open("rb"))
-                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if not _locks_held:
+                for name in ("manager.lock", "direct-admission.lock"):
+                    path = Path(state_dir) / name
+                    if path.is_symlink() or not path.is_file():
+                        return blocked("Admission lock unavailable")
+                    stream = stack.enter_context(path.open("rb"))
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
             inspected = inspect_plan(plan, cfg, state_dir)
             if (inspected.get("status") != "plan_inspected"
                     or inspected.get("qualification") != "blocked_pending_live_acceptance"
@@ -95,6 +107,7 @@ def inspect_resume(
                         }
                         or checkpoint.get("image_sha256") != plan["image_sha256"]
                         or checkpoint.get("protected_images") != plan["qualified_pair_sha256"]
+                        or checkpoint.get("service_before") != service_details()
                         or type(checkpoint.get("started_unix")) not in (float, int)
                         or type(checkpoint.get("admission_deadline_unix")) not in (float, int)
                         or not checkpoint["started_unix"] < checkpoint["admission_deadline_unix"]
