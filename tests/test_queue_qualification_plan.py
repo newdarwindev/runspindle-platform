@@ -1,0 +1,72 @@
+"""Qualification scope must not inherit authority from an observation plan."""
+
+import unittest
+from unittest.mock import patch
+
+from tests.test_candidate_campaign import plan as observation_plan
+from tools.runner_fleet.model import config
+from tools.runner_fleet.queue_qualification import (
+    PROTECTED_IMAGES,
+    inspect_qualification_plan,
+    required_scenarios,
+    validate_qualification_plan,
+)
+
+
+def qualification_plan():
+    return observation_plan() | {
+        "purpose": "strix-candidate-image-qualification-v1",
+        "assignment_scope": "repository-queue-not-exact-run",
+        "qualification_scenarios": required_scenarios(config()),
+        "qualified_pair_sha256": {name: "a" * 64 for name in PROTECTED_IMAGES},
+    }
+
+
+class QualificationPlanTests(unittest.TestCase):
+    def test_observation_plan_has_no_qualification_authority(self):
+        with self.assertRaisesRegex(ValueError, "Distinct queue qualification"):
+            validate_qualification_plan(observation_plan(), config())
+
+    def test_exact_scope(self):
+        p = qualification_plan()
+        self.assertIs(validate_qualification_plan(p, config()), p)
+        for changed in (
+            {"purpose": "candidate-queue-observation"},
+            {"assignment_scope": "exact-run"},
+            {"qualification_scenarios": p["qualification_scenarios"][:-1]},
+            {"qualification_scenarios": list(reversed(p["qualification_scenarios"]))},
+            {"qualified_pair_sha256": {"qualified.qcow2": "a" * 64}},
+            {"qualified_pair_sha256": {name: "z" * 64 for name in PROTECTED_IMAGES}},
+            {"image_sha256": "0"},
+            {"unreviewed_override": True},
+        ):
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                validate_qualification_plan(p | changed, config())
+
+    def test_inspection_checks_real_bindings_and_never_qualifies(self):
+        p = qualification_plan()
+        with (
+            patch("tools.runner_fleet.queue_qualification.verify_image") as image,
+            patch("tools.runner_fleet.queue_qualification.verify_executor", return_value={"source_sha": "1" * 40}) as executor,
+            patch("tools.runner_fleet.queue_qualification.protected_images", return_value=p["qualified_pair_sha256"]) as protected,
+        ):
+            report = inspect_qualification_plan(p, config(), "/private/state")
+            image.assert_called_once()
+            executor.assert_called_once()
+            protected.assert_called_once()
+        self.assertEqual(report["qualification"], "blocked_pending_live_acceptance")
+        self.assertEqual(report["image_sha256"], p["image_sha256"])
+
+    def test_inspection_rejects_changed_rollback_pair(self):
+        p = qualification_plan()
+        with (
+            patch("tools.runner_fleet.queue_qualification.verify_image"),
+            patch("tools.runner_fleet.queue_qualification.verify_executor"),
+            patch("tools.runner_fleet.queue_qualification.protected_images", return_value={}),
+        ):
+            with self.assertRaisesRegex(ValueError, "rollback pair changed"):
+                inspect_qualification_plan(p, config(), "/private/state")
+
+
+if __name__ == "__main__":
+    unittest.main()
