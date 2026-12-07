@@ -15,6 +15,10 @@ class SchemaRejected(ValueError):
     """Durable capacity is unknown; do not repair or allocate from this store."""
 
 
+class CandidateAdmissionPaused(RuntimeError):
+    """The candidate control changed before a reservation could commit."""
+
+
 SCHEMA_STATEMENTS = (
     "CREATE TABLE IF NOT EXISTS control(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS resources(\n                id TEXT PRIMARY KEY, slot INTEGER NOT NULL, repository TEXT NOT NULL,\n                requested_job INTEGER NOT NULL, runner_name TEXT NOT NULL UNIQUE,\n                phase TEXT NOT NULL, created REAL NOT NULL, updated REAL NOT NULL,\n                details TEXT NOT NULL DEFAULT '{}')",
@@ -140,6 +144,8 @@ class State:
         capacity: int = 2,
         details: dict[str, Any] | None = None,
         binding: dict[str, Any] | None = None,
+        *,
+        candidate_campaign_id: str | None = None,
     ) -> dict[str, Any]:
         if capacity not in (1, 2):
             raise ValueError("Fleet capacity must be one Mac slot or two Strix slots")
@@ -152,6 +158,21 @@ class State:
         ):
             raise ValueError("One-slot reservation requires a Mac host binding")
         with self.transaction():
+            if candidate_campaign_id is not None:
+                row = self.db.execute(
+                    "SELECT value FROM control WHERE key='candidate_drain_control'"
+                ).fetchone()
+                control = json.loads(row[0]) if row else None
+                if (not isinstance(control, dict)
+                        or control.get("campaign_id") != candidate_campaign_id
+                        or control.get("paused") is not False):
+                    raise CandidateAdmissionPaused("Candidate admission paused or control changed")
+                made = control.get("reservations_made", 0)
+                limit = control.get("max_reservations")
+                if (type(made) is not int or made < 0
+                        or limit is not None and (type(limit) is not int or limit != 1)
+                        or limit is not None and made >= limit):
+                    raise CandidateAdmissionPaused("Candidate reservation limit reached or changed")
             occupied = self.active()
             if len(occupied) >= capacity:
                 raise RuntimeError("Capacity exhausted, including uncertain resources")
@@ -199,6 +220,11 @@ class State:
                 "reserved",
                 {"job": job, "slot": slot, "binding": binding or {}},
             )
+            if candidate_campaign_id is not None:
+                self.db.execute(
+                    "UPDATE control SET value=? WHERE key='candidate_drain_control'",
+                    (json.dumps(control | {"reservations_made": made + 1}),),
+                )
         return next(r for r in self.active() if r["id"] == identity)
 
     def _event(self, identity: Any, kind: Any, details: Any) -> None:

@@ -183,6 +183,9 @@ SHAs, job URLs, runner IDs, conclusions, logs, image IDs and peak usage. Merge
 through existing rules, verify all eleven actual `main` pushes, and update the
 composition platform pin plus lockfile together after the platform merge. Only
 complete observed Strix qualification authorizes startup and required checks.
+The [queue-scoped candidate qualification design](STRIX_QUEUE_SCOPED_IMAGE_QUALIFICATION.md)
+specifies the separate acceptance and review gates needed before a bounded
+repository queue observation can contribute to candidate image qualification.
 
 ## Local checks
 
