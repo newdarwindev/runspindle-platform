@@ -13,8 +13,8 @@ from tools.runner_fleet.queue_acceptance import plan_id, review_selection
 
 class AcceptanceLedgerTests(unittest.TestCase):
     def selection(self, plan):
-        return {"schema_version": 1, "plan_id": plan_id(plan),
-                "image_sha256": plan["image_sha256"], "workloads": []}
+        return {"schema_version": 2, "plan_id": plan_id(plan),
+                "image_sha256": plan["image_sha256"], "workloads": [], "faults": []}
 
     def test_empty_ledger_blocks_all_live_scenarios(self):
         plan = qualification_plan()
@@ -25,6 +25,7 @@ class AcceptanceLedgerTests(unittest.TestCase):
         self.assertEqual(len(report["workloads"]), 12)
         self.assertEqual(len(report["faults"]), 10)
         self.assertEqual(report["workload_status"], "blocked")
+        self.assertEqual(report["fault_status"], "blocked")
 
     def test_changed_plan_and_duplicate_resource_are_rejected(self):
         plan = qualification_plan()
@@ -38,6 +39,10 @@ class AcceptanceLedgerTests(unittest.TestCase):
                 resource | {"scenario": "platform-ci-push"},
                 resource | {"scenario": "repository-validation:newdarwindev/runspindle"},
             ]
+            with self.assertRaisesRegex(ValueError, "Duplicate, foreign"):
+                review_selection(plan, selection, config(), directory)
+            selection["workloads"] = [resource | {"scenario": "platform-ci-push"}]
+            selection["faults"] = [resource | {"scenario": "registration-cleanup"}]
             with self.assertRaisesRegex(ValueError, "Duplicate, foreign"):
                 review_selection(plan, selection, config(), directory)
 
@@ -60,6 +65,49 @@ class AcceptanceLedgerTests(unittest.TestCase):
         self.assertEqual(report["workloads"][0]["status"], "eligible_workload_evidence")
         self.assertEqual(report["workload_status"], "blocked")
         self.assertEqual(report["status"], "blocked")
+
+    def test_registration_cleanup_needs_a_distinct_live_job(self):
+        plan = qualification_plan()
+        selection = self.selection(plan)
+        campaign_id, resource_id = "a" * 32, "b" * 32
+        selection["faults"] = [{"scenario": "registration-cleanup", "campaign_id": campaign_id,
+                                "resource_id": resource_id}]
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / f"candidate-queue-{campaign_id}.json").write_text(
+                json.dumps({"campaign_id": campaign_id, "receipts": [{"resource_id": resource_id}]}))
+            with patch("tools.runner_fleet.queue_acceptance.review_registration_cleanup", return_value={
+                "scenario": "registration-cleanup", "status": "eligible_fault_evidence",
+                "repository": "newdarwindev/runspindle-core", "run_id": 1, "run_attempt": 1,
+                "job_id": 2, "qualification": "not_claimed",
+            }) as review:
+                report = review_selection(plan, selection, config(), directory)
+            review.assert_called_once()
+        rows = {r["scenario"]: r for r in report["faults"]}
+        self.assertEqual(rows["registration-cleanup"]["status"], "eligible_fault_evidence")
+        self.assertEqual(report["fault_status"], "blocked")
+        self.assertEqual(report["qualification"], "not_claimed")
+
+    def test_registration_cleanup_rejects_reused_github_job(self):
+        plan = qualification_plan()
+        selection = self.selection(plan)
+        campaign_id = "a" * 32
+        selection["workloads"] = [{"scenario": "repository-validation:newdarwindev/runspindle-core",
+                                   "campaign_id": campaign_id, "resource_id": "b" * 32}]
+        selection["faults"] = [{"scenario": "registration-cleanup", "campaign_id": campaign_id,
+                                "resource_id": "c" * 32}]
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / f"candidate-queue-{campaign_id}.json").write_text(
+                json.dumps({"campaign_id": campaign_id, "receipts": [
+                    {"resource_id": "b" * 32}, {"resource_id": "c" * 32}]}))
+            job = {"status": "eligible_workload_evidence", "repository": "newdarwindev/runspindle-core",
+                   "run_id": 1, "run_attempt": 1, "job_id": 2}
+            with patch("tools.runner_fleet.queue_acceptance.review_workload", return_value=job), \
+                 patch("tools.runner_fleet.queue_acceptance.review_registration_cleanup", return_value={
+                     **job, "scenario": "registration-cleanup", "status": "eligible_fault_evidence"}):
+                report = review_selection(plan, selection, config(), directory)
+        cleanup = next(r for r in report["faults"] if r["scenario"] == "registration-cleanup")
+        self.assertEqual(cleanup["status"], "blocked")
+        self.assertIn("reused", cleanup["reason"])
 
 
 if __name__ == "__main__":

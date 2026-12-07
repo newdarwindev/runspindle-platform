@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 from .model import config
 from .queue_qualification import FAULT_SCENARIOS, validate_qualification_plan
+from .queue_registration_review import review_registration_cleanup
 from .queue_workload_review import live_jobs, live_log, live_run, review_workload
 
 
@@ -36,15 +37,16 @@ def review_selection(
     read_jobs: Callable[[str, int, int], list[dict[str, Any]]] = live_jobs,
     read_log: Callable[[str, int], bytes] = live_log,
 ) -> dict[str, Any]:
-    """Report exact workload coverage while never certifying fault scenarios."""
+    """Report exact workload and cleanup coverage without qualifying an image."""
     validate_qualification_plan(plan, cfg)
     if (
         not isinstance(selection, dict)
-        or set(selection) != {"schema_version", "plan_id", "image_sha256", "workloads"}
-        or selection["schema_version"] != 1
+        or set(selection) != {"schema_version", "plan_id", "image_sha256", "workloads", "faults"}
+        or selection["schema_version"] != 2
         or selection["plan_id"] != plan_id(plan)
         or selection["image_sha256"] != plan["image_sha256"]
         or not isinstance(selection["workloads"], list)
+        or not isinstance(selection["faults"], list)
     ):
         raise ValueError("Selection is not bound to the exact qualification plan")
     expected = workload_scenarios(plan)
@@ -65,6 +67,23 @@ def review_selection(
         ):
             raise ValueError("Duplicate, foreign or malformed workload identity")
         selected[scenario] = item
+        used_resources.add((campaign_id, resource_id))
+    selected_faults: dict[str, dict[str, Any]] = {}
+    for item in selection["faults"]:
+        if not isinstance(item, dict) or set(item) != {"scenario", "campaign_id", "resource_id"}:
+            raise ValueError("Invalid fault selection")
+        scenario, campaign_id, resource_id = (item[k] for k in ("scenario", "campaign_id", "resource_id"))
+        if (
+            scenario not in FAULT_SCENARIOS
+            or scenario in selected_faults
+            or not isinstance(campaign_id, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", campaign_id)
+            or not isinstance(resource_id, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", resource_id)
+            or (campaign_id, resource_id) in used_resources
+        ):
+            raise ValueError("Duplicate, foreign or malformed fault identity")
+        selected_faults[scenario] = item
         used_resources.add((campaign_id, resource_id))
     rows: list[dict[str, Any]] = []
     used_jobs: set[tuple[str, int, int, int]] = set()
@@ -100,13 +119,44 @@ def review_selection(
             rows.append(result)
         except (AttributeError, OSError, ValueError, TypeError, KeyError) as error:
             rows.append({"scenario": scenario, "status": "blocked", "reason": str(error) if isinstance(error, ValueError) else type(error).__name__})
-    faults = [{"scenario": name, "status": "blocked", "reason": "Independent live fault verifier missing"} for name in FAULT_SCENARIOS]
+    faults: list[dict[str, Any]] = []
+    for name in FAULT_SCENARIOS:
+        item = selected_faults.get(name)
+        if name != "registration-cleanup":
+            faults.append({"scenario": name, "status": "blocked", "reason": "Independent live fault verifier missing"})
+            continue
+        if item is None:
+            faults.append({"scenario": name, "status": "blocked", "reason": "No selected live receipt"})
+            continue
+        path = Path(state_dir) / f"candidate-queue-{item['campaign_id']}.json"
+        try:
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("Retained campaign receipt unavailable")
+            campaign = json.loads(path.read_text())
+            if campaign.get("campaign_id") != item["campaign_id"]:
+                raise ValueError("Retained campaign identity mismatch")
+            matches = [r for r in campaign.get("receipts", []) if r.get("resource_id") == item["resource_id"]]
+            if len(matches) != 1:
+                raise ValueError("Selected resource receipt is ambiguous or absent")
+            result = review_registration_cleanup(
+                plan, campaign, matches[0], cfg, state_dir,
+                read_run=read_run, read_jobs=read_jobs, read_log=read_log,
+            )
+            if result["status"] == "eligible_fault_evidence":
+                identity = (result["repository"], result["run_id"], result["run_attempt"], result["job_id"])
+                if identity in used_jobs:
+                    raise ValueError("Live GitHub job reused for another acceptance cell")
+                used_jobs.add(identity)
+            faults.append(result)
+        except (AttributeError, OSError, ValueError, TypeError, KeyError) as error:
+            faults.append({"scenario": name, "status": "blocked", "reason": str(error) if isinstance(error, ValueError) else type(error).__name__})
     return {
         "status": "blocked",
         "qualification": "not_claimed",
         "image_sha256": plan["image_sha256"],
         "plan_id": plan_id(plan),
         "workload_status": "eligible" if all(r["status"] == "eligible_workload_evidence" for r in rows) else "blocked",
+        "fault_status": "eligible" if all(r["status"] == "eligible_fault_evidence" for r in faults) else "blocked",
         "workloads": rows,
         "faults": faults,
     }

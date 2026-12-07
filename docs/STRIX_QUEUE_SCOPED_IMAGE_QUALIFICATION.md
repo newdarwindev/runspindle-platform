@@ -59,11 +59,14 @@ PYTHONPATH=tools python3 -m runner_fleet.queue_acceptance \
   --selection /absolute/private/workload-selection.json
 ```
 
-The selection binds `schema_version: 1`, the canonical `plan_id`, exact
-`image_sha256`, and a `workloads` list of `{scenario, campaign_id, resource_id}`
-records. It rechecks each selected run attempt, job and retained log against
-GitHub. Missing, duplicate or reused evidence blocks the corresponding cell.
-All ten fault cells remain blocked because they lack independent live verifiers.
+The selection binds `schema_version: 2`, the canonical `plan_id`, exact
+`image_sha256`, and distinct `workloads` and `faults` lists of
+`{scenario, campaign_id, resource_id}` records. It rechecks each selected run
+attempt, job and retained log against GitHub. Missing, duplicate or reused
+evidence blocks the corresponding cell. Registration cleanup can become
+eligible only when a separate live job also passes independent SQLite, host
+slot and GitHub runner-removal readback. The other nine fault cells remain
+blocked because they lack independent live verifiers.
 The command always exits 2 and never qualifies or promotes the image. Run the
 image/rollback inspector separately before treating its workload result as
 current evidence.
@@ -72,8 +75,10 @@ For a retained resource, `runner_fleet.queue_cleanup_review --campaign PATH
 --resource-id ID` independently reopens fleet SQLite read-only and checks the
 destroyed reservation and teardown events, observes the host slot, and pages
 the live GitHub runner inventory for both runner ID and name. It reports only
-eligible cleanup evidence. This snapshot is not a fault injection, does not
-fill the registration-cleanup fault cell, and cannot qualify an image.
+eligible cleanup evidence. This snapshot alone does not fill the
+registration-cleanup fault cell; `queue_registration_review.py` also binds an
+attributed, distinct live job and its exact GitHub log before the ledger can
+mark that cell eligible. It cannot qualify an image.
 
 ## Assignment and approval
 
@@ -129,7 +134,7 @@ invalidates approval. The plan must never claim exact-run isolation.
    workload evidence, never an accepted matrix cell. The read-only
    `queue_acceptance.py` ledger aggregates these checks for the platform push
    and eleven repository workloads, rejects duplicate resource/job identities,
-   and keeps all fault cells blocked. Independent fault verifiers and a final
+   and keeps the other nine fault cells blocked. Independent fault verifiers and a final
    acceptance verdict remain to be implemented.
    Technical Explainer Video and Tether retain their existing run-specific direct
    workflows; their separate manual `candidate-fleet-qualification.yml` workflows
