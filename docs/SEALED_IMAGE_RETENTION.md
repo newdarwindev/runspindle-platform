@@ -53,8 +53,9 @@ undeclared mount, a declared source without a matching read-only mount, or
 multiple mounts stacked at the image path. A stacked path can hide a source
 that the manifest cannot name or protect from reclaim, even when every mount
 entry is read-only.
-It checks the source path's inode and metadata again after chain inspection
-so a source replacement cannot pass. The source file and its ancestors are
+It checks the mount inventory, source-to-image inode identity, and source
+metadata again after chain inspection so a late mount or source replacement
+cannot pass. The source file and its ancestors are
 protected from reclaim. Updating an
 installed manifest or adding a bind mount requires separate approval; this
 source change does neither.

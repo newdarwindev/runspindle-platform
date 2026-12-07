@@ -52,12 +52,17 @@ def verify_bind_source(image: Path, source_value, protected: set):
     return "verified", (source, source_stat)
 
 
-def bind_source_unchanged(snapshot) -> bool:
+def bind_source_unchanged(snapshot, image: Path) -> bool:
     source, before = snapshot
     after = source.lstat()
-    return os.path.samestat(before, after) and (
-        before.st_mode, before.st_size, before.st_mtime_ns, before.st_ctime_ns
-    ) == (after.st_mode, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
+    options = file_mount_options(image)
+    return (options is not None and "ro" in options and source.samefile(image)
+            and os.path.samestat(before, after) and (
+                before.st_mode, before.st_size, before.st_mtime_ns, before.st_ctime_ns
+            ) == (
+                after.st_mode, after.st_size, after.st_mtime_ns, after.st_ctime_ns
+            )
+    )
 
 
 def inspect_local_image(image: Path, driver: str, expected_stat=None) -> dict:
@@ -206,8 +211,12 @@ def check(store: Path, manifests: list[Path], remove: list[Path]) -> dict:
                 image, data.get("bind_source_path"), protected)
             if status == "verified":
                 status = verify_chain(store, image, digest, data.get("backing_images", {}), protected)
-            if status == "verified" and source_snapshot is not None:
-                status = "verified" if bind_source_unchanged(source_snapshot) else "bind_source_changed"
+            if status == "verified":
+                if source_snapshot is not None:
+                    status = ("verified" if bind_source_unchanged(source_snapshot, image)
+                              else "bind_source_changed")
+                elif file_mount_options(image) is not None:
+                    status = "mount_changed"
         except (OSError, ValueError, TypeError, subprocess.SubprocessError):
             status = "chain_unverified"
         rows[image.name] = {"sha256": digest, "status": status}

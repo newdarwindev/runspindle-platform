@@ -182,6 +182,11 @@ class RealBackingChains(unittest.TestCase):
         with patch('tools.check_sealed_image_retention.file_mount_options', return_value={'ro'}):
             self.assertEqual(self.check()['pins'][self.top.name]['status'], 'unlisted_bind_source')
 
+    def test_mount_appearing_during_chain_check_blocks_verification(self):
+        with patch('tools.check_sealed_image_retention.file_mount_options',
+                   side_effect=[None, {'ro'}]):
+            self.assertEqual(self.check()['pins'][self.top.name]['status'], 'mount_changed')
+
     def test_stacked_mount_requires_every_entry_read_only(self):
         from tools.check_sealed_image_retention import file_mount_options
         mountpoint = str(self.top)
@@ -225,6 +230,19 @@ class RealBackingChains(unittest.TestCase):
             result = self.check([source, source.parent])
         self.assertEqual(result['pins'][self.top.name]['status'], 'verified')
         self.assertEqual(result['protected_reclaim_targets'], [source.name, source.parent.name])
+
+    def test_bind_mount_stack_appearing_during_chain_check_blocks_verification(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        source = Path(temporary.name) / self.top.name
+        source.hardlink_to(self.top)
+        data = json.loads(self.pin.read_text())
+        data['bind_source_path'] = str(source)
+        self.pin.write_text(json.dumps(data))
+        with patch('tools.check_sealed_image_retention.file_mount_options',
+                   side_effect=[{'ro'}, set()]):
+            self.assertEqual(self.check()['pins'][self.top.name]['status'],
+                             'bind_source_changed')
 
     def test_bind_source_swap_during_chain_check_blocks_verification(self):
         from tools.check_sealed_image_retention import verify_chain
