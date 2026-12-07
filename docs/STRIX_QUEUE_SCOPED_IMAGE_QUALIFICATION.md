@@ -59,13 +59,17 @@ PYTHONPATH=tools python3 -m runner_fleet.queue_acceptance \
   --selection /absolute/private/workload-selection.json
 ```
 
-The selection binds `schema_version: 2`, the canonical `plan_id`, exact
+The selection binds `schema_version: 3`, the canonical `plan_id`, exact
 `image_sha256`, and distinct `workloads` and `faults` lists of
-`{scenario, campaign_id, resource_id}` records. It rechecks each selected run
+`{scenario, campaign_id, resource_id}` records. The capacity/fairness fault
+uses `{scenario, campaign_id, resource_ids: [first, second, third],
+selection_event_id}`. It rechecks each selected run
 attempt, job and retained log against GitHub. Missing, duplicate or reused
 evidence blocks the corresponding cell. Registration cleanup can become
 eligible only when a separate live job also passes independent SQLite, host
-slot and GitHub runner-removal readback. The other nine fault cells remain
+slot and GitHub runner-removal readback. The capacity/fairness cell additionally
+requires three distinct live jobs, two-slot overlap and durable policy and
+reservation readback. The other eight fault cells remain
 blocked because they lack independent live verifiers.
 The command always exits 2 and never qualifies or promotes the image. Run the
 image/rollback inspector separately before treating its workload result as
@@ -136,7 +140,7 @@ invalidates approval. The plan must never claim exact-run isolation.
    `queue_acceptance.py` ledger aggregates these checks for the platform push
    and eleven repository workloads, independently rechecks each workload's
    released reservation, stopped guest and removed GitHub runner, rejects
-   duplicate resource/job identities, and keeps the other nine fault cells
+   duplicate resource/job identities, and keeps the other eight fault cells
    blocked. Independent fault verifiers and a final acceptance verdict remain
    to be implemented.
    `queue_capacity_review.py` can independently confirm that two distinct
@@ -156,8 +160,8 @@ invalidates approval. The plan must never claim exact-run isolation.
    and the third queued job must receive a reservation after one slot's durable
    teardown. It replays the recorded policy choice and requires independent
    cleanup for all three jobs. Its result is eligible fairness evidence only;
-   the acceptance ledger still blocks the combined fault cell until the live
-   trial is selected and reviewed.
+   the acceptance ledger can mark this fault cell eligible after the distinct
+   live trial is selected and reviewed. The overall image verdict stays blocked.
    Technical Explainer Video and Tether retain their existing run-specific direct
    workflows; their separate manual `candidate-fleet-qualification.yml` workflows
    are the planned queue-scoped workloads. Tether's workflow must reach a
