@@ -10,6 +10,7 @@ from .github_jobs import Route, RoutingError
 IMAGE_PATH = "/var/lib/runspindle-fleet/images/candidate-a8e34d47c637.qcow2"
 IMAGE_SHA = "7aee2fa14bb8c5546dc42a80197858fa787f585c8920ec76404ca245b0be66a9"
 MANIFEST = "candidate-a8e34d47c6375cae4fad755b325fecab2c238583.json"
+MANIFEST_SHA256 = "8df624632148948c8050d36b6d48e21557c7540dd2ee31f4e3d2318c643983c1"
 
 @dataclass(frozen=True)
 class Smoke:
@@ -44,8 +45,9 @@ class Smoke:
     def route(self):
         return Route(self.repository, self.repository_id, self.workflow_id, self.workflow_blob)
 
-    def verify_manifest(self, manifest):
-        if (manifest.get("candidate_path") != IMAGE_PATH
+    def verify_manifest(self, manifest, manifest_sha256):
+        if (manifest_sha256 != MANIFEST_SHA256
+                or manifest.get("candidate_path") != IMAGE_PATH
                 or manifest.get("sha256") != IMAGE_SHA):
             raise RoutingError("exact smoke manifest differs from sealed alternate")
 
@@ -62,6 +64,14 @@ class Smoke:
                 or job.get("runner_id") not in (None, 0) or job.get("runner_name")):
             raise RoutingError("exact smoke job changed or already assigned")
         return job
+
+    def verify_readback(self, result):
+        lines = result.stdout.splitlines() if isinstance(result.stdout, str) else []
+        if (result.returncode != 0 or len(lines) != 4
+                or lines[0] != self.sha or lines[1] != self.workflow_blob
+                or re.fullmatch(r"v24\.[0-9]+\.[0-9]+", lines[2]) is None
+                or lines[3] != "checkout_node24_process_start=verified"):
+            raise RoutingError("exact smoke independent source/runtime readback failed")
 
     def readback_script(self):
         # Only fixed paths and previously validated hex SHA values enter shell.

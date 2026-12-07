@@ -41,12 +41,14 @@ class ExactSmokeTests(unittest.TestCase):
                 self.pin.verify(self.attempt, jobs)
 
     def test_no_default_image_or_validation_image_substitution(self):
-        from tools.runner_fleet.exact_smoke import IMAGE_PATH, IMAGE_SHA
-        self.pin.verify_manifest(dict(candidate_path=IMAGE_PATH, sha256=IMAGE_SHA))
+        from tools.runner_fleet.exact_smoke import IMAGE_PATH, IMAGE_SHA, MANIFEST_SHA256
+        self.pin.verify_manifest(dict(candidate_path=IMAGE_PATH, sha256=IMAGE_SHA), MANIFEST_SHA256)
         for value in ({}, dict(candidate_path=IMAGE_PATH, sha256="c"*64),
                       dict(candidate_path="/var/lib/runspindle-fleet/images/candidate-45811b5b28f5.qcow2", sha256=IMAGE_SHA)):
             with self.assertRaises(RoutingError):
-                self.pin.verify_manifest(value)
+                self.pin.verify_manifest(value, MANIFEST_SHA256)
+        with self.assertRaises(RoutingError):
+            self.pin.verify_manifest(dict(candidate_path=IMAGE_PATH, sha256=IMAGE_SHA), "c"*64)
 
     def test_expanded_profiles_rejected_before_support_or_guest_access(self):
         from types import SimpleNamespace
@@ -81,3 +83,17 @@ class ExactSmokeTests(unittest.TestCase):
         script = self.pin.readback_script()
         python = script.split("python3 - <<'NODEPROOF'\n", 1)[1].split('\nNODEPROOF', 1)[0]
         compile(python, '<smoke guest readback>', 'exec')
+
+    def test_independent_readback_must_match_all_four_records(self):
+        from subprocess import CompletedProcess
+        good = '\n'.join((self.pin.sha, self.pin.workflow_blob, 'v24.11.1',
+                          'checkout_node24_process_start=verified')) + '\n'
+        self.pin.verify_readback(CompletedProcess([], 0, good))
+        for result in (CompletedProcess([], 1, good),
+                       CompletedProcess([], 0, good.replace(self.pin.sha, 'c'*40)),
+                       CompletedProcess([], 0, good.replace(self.pin.workflow_blob, 'c'*40)),
+                       CompletedProcess([], 0, good.replace('v24.', 'v20.')),
+                       CompletedProcess([], 0, good.replace('=verified', '=missing')),
+                       CompletedProcess([], 0, good + 'extra\n')):
+            with self.subTest(result=result), self.assertRaises(RoutingError):
+                self.pin.verify_readback(result)

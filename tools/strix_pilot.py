@@ -1567,7 +1567,7 @@ def run(args):
                 image, image_sha, manifest = DEMO_LAYER, DEMO_LAYER_SHA, DEMO_LAYER_MANIFEST
             manifest_bytes = (STATE_DIRECTORY / manifest).read_bytes()
             if smoke:
-                smoke.verify_manifest(json.loads(manifest_bytes))
+                smoke.verify_manifest(json.loads(manifest_bytes), hashlib.sha256(manifest_bytes).hexdigest())
             if not smoke and route is not None and route.repository == PLATFORM_REPOSITORY and route.workflow_id == PLATFORM_VALIDATION_WORKFLOW:
                 require_platform_boot_binding(api, route, job, json.loads(manifest_bytes), image_sha)
             reservation = {"capacity": 4 if mixed else 3, "eligible_slots": (slot,)} if expanded and batch else {}
@@ -1629,8 +1629,9 @@ def run(args):
                 else:
                     machine.create(resource, network_mode="verify")
                 verify_guest_lifetime(slot)
-                if batch:
+                if batch or smoke:
                     parallel_memory_group(slot, memory_limit)
+                if batch:
                     if mixed:
                         # Later admissions verify the live owner and account for
                         # the entire remaining peer budget before launching.
@@ -1746,6 +1747,7 @@ def run(args):
                         raise RuntimeError("disposable guest ownership changed")
                     verify_guest_lifetime(slot)
                     if smoke:
+                        parallel_memory_group(slot, memory_limit)
                         lookup()
 
                 def record_runner(value):
@@ -1802,8 +1804,7 @@ def run(args):
                     # Independent guest readback and actual runner invocation evidence
                     # must be collected before disposable diagnostics are removed.
                     result = machine.ssh(resource, smoke.readback_script(), timeout=30, check=False)
-                    if result.returncode:
-                        raise RoutingError("exact smoke independent source/runtime readback failed")
+                    smoke.verify_readback(result)
                     report["exact_smoke_readback"] = result.stdout
                 elapsed("job_observation")
                 print(json.dumps(report["job"]), flush=True)
@@ -1872,7 +1873,9 @@ def run(args):
                 state.update(resource, "destroyed" if not errors else "uncertain", pilot_result=report)
                 print(json.dumps(report), flush=True)
             wanted = "failure" if repo == CANARY and args.name == "failure-proof" else "success"
-            if errors or "job" not in report:
+            if errors or "job" not in report or (smoke and (
+                "error" in report or "exact_smoke_readback" not in report
+            )):
                 return 2
             return 0 if report["job"]["conclusion"] == wanted else 1
     finally:
