@@ -46,7 +46,7 @@ qualification effects.
 The new plan must bind the exact image path/digest, image source, controller,
 recipe and tool closure digests, the source-named candidate manifest digest,
 execution source/controller digests, all eleven repositories in configuration
-order, each repository's reviewed workload ref and exact source SHA, bounded
+order, each repository's reviewed workload ref, workflow path and exact source SHA, bounded
 admission and cleanup, the complete acceptance matrix, and
 qualified/rollback pair digests. A changed input or scope
 invalidates approval. The plan must never claim exact-run isolation.
@@ -83,6 +83,12 @@ invalidates approval. The plan must never claim exact-run isolation.
    with the retained private receipt and planned ref/SHA. Its result is eligible workload evidence,
    never an accepted matrix cell. The acceptance ledger and independent fault
    verifiers remain to be implemented.
+   Technical Explainer Video retains its existing run-specific direct workflow;
+   its separate manual `candidate-fleet-qualification.yml` is the planned
+   queue-scoped workload. That workflow must reach the reviewed `main` revision
+   before its acceptance cell can run. Langfuse Monitor likewise needs its new
+   manual qualification workflow on `main`; Homelike KPI Conky needs its
+   implemented-validation step label on `main`.
 4. Qualify a platform `ci/*` push at its exact SHA, then all eleven repositories
    on the same image. Prove deliberate failure/fix, two-slot capacity and
    fairness, freshness, registration cleanup, cancellation, guest loss, manager

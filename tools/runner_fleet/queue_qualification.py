@@ -78,10 +78,16 @@ def validate_qualification_plan(
     for repository in plan["repositories"]:
         target = revisions[repository]
         ref = "ci/strix-push-validation" if repository.endswith("/runspindle-platform") else "main"
+        workflow = (
+            ".github/workflows/candidate-fleet-qualification.yml"
+            if repository.endswith("/technical-explainer-video")
+            else ".github/workflows/fleet-qualification.yml"
+        )
         if (
             not isinstance(target, dict)
-            or set(target) != {"ref", "sha"}
+            or set(target) != {"ref", "sha", "workflow_path"}
             or target["ref"] != ref
+            or target["workflow_path"] != workflow
             or not isinstance(target["sha"], str)
             or not re.fullmatch(r"[0-9a-f]{40}", target["sha"])
         ):
