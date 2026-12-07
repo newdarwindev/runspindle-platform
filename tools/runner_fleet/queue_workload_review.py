@@ -107,16 +107,21 @@ def review_workload(
         _require(job.get("runner_name") == receipt.get("registered_runner_name"), "GitHub runner name mismatch")
         _require(claim.get("runner_id") == job["runner_id"] and claim.get("runner_name") == job["runner_name"], "Claimed runner mismatch")
         _require(claim.get("status") == job.get("status") and claim.get("conclusion") == job.get("conclusion"), "Claimed outcome mismatch")
+        created = job.get("created_at")
+        _require(isinstance(created, str) and claim.get("created_at") == created,
+                 "Claimed queue creation time differs from GitHub")
         started, completed = job.get("started_at"), job.get("completed_at")
         _require(
             isinstance(started, str) and isinstance(completed, str)
             and claim.get("started_at") == started and claim.get("completed_at") == completed,
             "Claimed job time differs from GitHub",
         )
+        created_time = datetime.fromisoformat(created.replace("Z", "+00:00"))
         start_time = datetime.fromisoformat(started.replace("Z", "+00:00"))
         completion_time = datetime.fromisoformat(completed.replace("Z", "+00:00"))
-        _require(start_time.tzinfo is not None and completion_time.tzinfo is not None
-                 and start_time < completion_time, "Invalid job time interval")
+        _require(created_time.tzinfo is not None and start_time.tzinfo is not None
+                 and completion_time.tzinfo is not None
+                 and created_time <= start_time < completion_time, "Invalid job time interval")
         _require(claim.get("name") == job["name"] and set(claim.get("labels") or []) == set(job.get("labels") or []), "Claimed lane mismatch")
         status, reason = classify_job(job | {"head_sha": expected_sha}, expected_sha, cfg["lanes"]["strix-linux-x64"])
         _require(status == "passed", reason or "Workload did not pass")
@@ -142,6 +147,7 @@ def review_workload(
         "run_id": run_id,
         "run_attempt": attempt,
         "job_id": job_id,
+        "created_at": created,
         "started_at": started,
         "completed_at": completed,
         "runner_id": job["runner_id"],

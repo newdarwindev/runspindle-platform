@@ -517,6 +517,7 @@ def receipts(state: Any, campaign_id: str) -> list[dict[str, Any]]:
                         "status",
                         "started_at",
                         "completed_at",
+                        "created_at",
                         "html_url",
                     )
                 },

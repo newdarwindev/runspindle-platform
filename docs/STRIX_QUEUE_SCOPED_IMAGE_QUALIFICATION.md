@@ -129,8 +129,8 @@ invalidates approval. The plan must never claim exact-run isolation.
    one two-job observation into eleven-repository or fault-matrix coverage.
    `tools/runner_fleet/queue_workload_review.py` provides a read-only
    workload evidence check: it compares the exact attempt's GitHub run/job,
-   registered runner, labels, exact job time interval, implemented-validation
-   step and remote job log
+   registered runner, labels, exact queue creation and job time interval,
+   implemented-validation step and remote job log
    with the retained private receipt and planned ref/SHA. Its result is eligible
    workload evidence, never an accepted matrix cell. The read-only
    `queue_acceptance.py` ledger aggregates these checks for the platform push
