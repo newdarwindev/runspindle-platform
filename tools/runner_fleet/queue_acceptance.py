@@ -19,6 +19,7 @@ from .queue_architecture_review import review_architecture_exclusion
 from .queue_cancellation_review import review_cancellation
 from .queue_cleanup_review import review_cleanup
 from .queue_fairness_review import review_fairness
+from .queue_guest_loss_review import review_guest_loss
 from .queue_isolation_review import review_isolation
 from .queue_qualification import FAULT_SCENARIOS, validate_qualification_plan
 from .queue_registration_review import review_registration_cleanup
@@ -47,7 +48,7 @@ def review_selection(
     if (
         not isinstance(selection, dict)
         or set(selection) != {"schema_version", "plan_id", "image_sha256", "workloads", "faults"}
-        or selection["schema_version"] != 6
+        or selection["schema_version"] != 7
         or selection["plan_id"] != plan_id(plan)
         or selection["image_sha256"] != plan["image_sha256"]
         or not isinstance(selection["workloads"], list)
@@ -160,7 +161,7 @@ def review_selection(
     faults: list[dict[str, Any]] = []
     for name in FAULT_SCENARIOS:
         item = selected_faults.get(name)
-        if name not in ("registration-cleanup", "cancellation", "two-slot-capacity-fairness", "guest-freshness-isolation",
+        if name not in ("registration-cleanup", "cancellation", "guest-loss", "two-slot-capacity-fairness", "guest-freshness-isolation",
                         "incompatible-architecture-exclusion"):
             faults.append({"scenario": name, "status": "blocked", "reason": "Independent live fault verifier missing"})
             continue
@@ -223,15 +224,17 @@ def review_selection(
                         raise ValueError("Live GitHub job reused for another acceptance cell")
                     used_jobs.update(identities)
                     result["status"] = "eligible_fault_evidence"
-            elif name == "cancellation":
+            elif name in ("cancellation", "guest-loss"):
                 matches = [r for r in campaign.get("receipts", []) if r.get("resource_id") == item["resource_id"]]
                 if len(matches) != 1:
-                    raise ValueError("Selected cancellation resource is ambiguous or absent")
-                result = review_cancellation(
+                    raise ValueError("Selected fault resource is ambiguous or absent")
+                review_fault = review_cancellation if name == "cancellation" else review_guest_loss
+                result = review_fault(
                     plan, campaign, matches[0], cfg, state_dir,
                     read_run=read_run, read_jobs=read_jobs,
                 )
-                if result["status"] == "eligible_cancellation_evidence":
+                if result["status"] == ("eligible_cancellation_evidence" if name == "cancellation"
+                                        else "eligible_guest_loss_evidence"):
                     result["status"] = "eligible_fault_evidence"
             else:
                 matches = [r for r in campaign.get("receipts", []) if r.get("resource_id") == item["resource_id"]]
@@ -242,7 +245,7 @@ def review_selection(
                     read_run=read_run, read_jobs=read_jobs, read_log=read_log,
                 )
             result["scenario"] = name
-            if name in ("registration-cleanup", "cancellation") and result["status"] == "eligible_fault_evidence":
+            if name in ("registration-cleanup", "cancellation", "guest-loss") and result["status"] == "eligible_fault_evidence":
                 identity = (result["repository"], result["run_id"], result["run_attempt"], result["job_id"])
                 if identity in used_jobs:
                     raise ValueError("Live GitHub job reused for another acceptance cell")
