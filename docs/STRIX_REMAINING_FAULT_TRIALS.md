@@ -59,8 +59,10 @@ reservations, and continues or fails closed without registering a replacement
 runner. A live trial still needs retained pre-restart and post-restart process
 logs and independent review of its durable recovery event and exact job. The
 read-only `runner_fleet.queue_restart_work_review` verifier checks those
-bindings for one selected resource, including a closed checkpoint and distinct
-process markers. It does not supply the live trial or recover a guest.
+bindings for one selected resource, including a per-campaign settled checkpoint
+event and distinct process markers. This event keeps the receipt reviewable
+after the current checkpoint advances to later campaigns. The verifier does
+not supply the live trial or recover a guest.
 
 The live trial must restart the campaign process while an attributed job is
 running, observe the exact existing runner/job after recovery, then prove the

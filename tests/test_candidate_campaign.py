@@ -21,6 +21,7 @@ from tools.runner_fleet.candidate import (
     cleanup_campaign,
     receipts,
     run_campaign,
+    settle_campaign_checkpoint,
     time_budget,
     validate_plan,
     verify_executor,
@@ -53,6 +54,22 @@ def plan() -> dict[str, Any]:
 
 
 class PlanTests(unittest.TestCase):
+    def test_settlement_retains_per_campaign_checkpoint_event(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            state = State(directory)
+            checkpoint = {"campaign_id": "a" * 32, "phase": "active",
+                          "plan_sha256": "b" * 64}
+            state.set("candidate_campaign_checkpoint", checkpoint | {"phase": "cleaning"})
+            receipt = Path(directory) / ("candidate-queue-" + "a" * 32 + ".json")
+            receipt.write_text("{}")
+            settled = settle_campaign_checkpoint(state, checkpoint, "closed", receipt)
+            self.assertEqual(state.get("candidate_campaign_checkpoint"), settled)
+            row = state.db.execute(
+                "SELECT details FROM events WHERE kind='candidate_checkpoint_settled'"
+            ).fetchone()
+            self.assertEqual(json.loads(row[0])["checkpoint"], settled)
+            state.db.close()
+
     def test_candidate_backend_refuses_preparation_before_effects(self) -> None:
         backend = CandidateBackend(Mock(), plan(), "synthetic-campaign")
         self.assertTrue(backend.discard_ci_guest_disk)

@@ -46,6 +46,34 @@ def emit_campaign_marker(kind: str, payload: dict[str, Any]) -> None:
         pass
 
 
+def settle_campaign_checkpoint(
+    state: Any, checkpoint: dict[str, Any], phase: str, receipt_path: Path,
+    *, recovery_started_unix: float | None = None,
+) -> dict[str, Any]:
+    """Atomically retain the final checkpoint and a per-campaign audit event."""
+    if phase not in ("closed", "needs_recovery"):
+        raise ValueError("Invalid candidate checkpoint phase")
+    settled = checkpoint | {"phase": phase, "receipt_sha256": digest(receipt_path)}
+    if recovery_started_unix is not None:
+        settled["recovery_started_unix"] = recovery_started_unix
+    with state.transaction():
+        row = state.db.execute(
+            "SELECT value FROM control WHERE key='candidate_campaign_checkpoint'"
+        ).fetchone()
+        current = json.loads(row[0]) if row else None
+        if (not isinstance(current, dict)
+                or current.get("campaign_id") != checkpoint.get("campaign_id")
+                or current.get("phase") != "cleaning"):
+            raise RuntimeError("Candidate checkpoint changed before settlement")
+        state.db.execute("INSERT OR REPLACE INTO control VALUES(?,?)", (
+            "candidate_campaign_checkpoint", json.dumps(settled),
+        ))
+        state._event(None, "candidate_checkpoint_settled", {
+            "campaign_id": checkpoint["campaign_id"], "checkpoint": settled,
+        })
+    return settled
+
+
 def validate_plan(p: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
     fields = {
         "repositories",
@@ -828,10 +856,9 @@ def run_campaign(
                 os.fsync(directory_descriptor)
             finally:
                 os.close(directory_descriptor)
-            state.set("candidate_campaign_checkpoint", checkpoint | {
-                "phase": "closed" if clean else "needs_recovery",
-                "receipt_sha256": digest(output),
-            })
+            settle_campaign_checkpoint(
+                state, checkpoint, "closed" if clean else "needs_recovery", output,
+            )
             return report
     finally:
         for sig, previous in old_handlers.items():
