@@ -149,8 +149,15 @@ invalidates approval. The plan must never claim exact-run isolation.
    it records the observed queue, exact source and lane routing fields, cursor,
    and policy proposal before memory and reservation checks. It retains at most
    100 queued identities and skips unchanged snapshots. A proposal is not
-   evidence of admission or fairness
-   by itself; the later reviewer must match it to actual reservations and jobs.
+   evidence of admission or fairness by itself; the later reviewer must match
+   it to actual reservations and jobs.
+   `queue_fairness_review.py` performs that read-only comparison for a
+   three-repository trial: two attributed jobs must overlap in different slots,
+   and the third queued job must receive a reservation after one slot's durable
+   teardown. It replays the recorded policy choice and requires independent
+   cleanup for all three jobs. Its result is eligible fairness evidence only;
+   the acceptance ledger still blocks the combined fault cell until the live
+   trial is selected and reviewed.
    Technical Explainer Video and Tether retain their existing run-specific direct
    workflows; their separate manual `candidate-fleet-qualification.yml` workflows
    are the planned queue-scoped workloads. Tether's workflow must reach a
