@@ -7,13 +7,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tests.test_queue_qualification_plan import qualification_plan
+from tests.test_queue_failure_fix_arm import manifest as failure_fix_manifest
 from tools.runner_fleet.model import config
 from tools.runner_fleet.queue_acceptance import plan_id, review_selection
 
 
 class AcceptanceLedgerTests(unittest.TestCase):
     def selection(self, plan):
-        return {"schema_version": 10, "plan_id": plan_id(plan),
+        return {"schema_version": 11, "plan_id": plan_id(plan),
                 "image_sha256": plan["image_sha256"], "workloads": [], "faults": []}
 
     def test_empty_ledger_blocks_all_live_scenarios(self):
@@ -95,6 +96,39 @@ class AcceptanceLedgerTests(unittest.TestCase):
             self.assertEqual(next(row for row in report["faults"] if row["scenario"] == "drain-resume")["status"],
                              "eligible_fault_evidence")
             selection["faults"][0]["resource_ids"] = ["b" * 32, "b" * 32]
+            with self.assertRaisesRegex(ValueError, "Duplicate, foreign"):
+                review_selection(plan, selection, config(), directory)
+
+    def test_failure_fix_selection_loads_both_campaigns_and_rejects_reuse(self):
+        plan = qualification_plan()
+        selection = self.selection(plan)
+        item = {
+            "scenario": "deliberate-failure-fix", "campaign_id": "b" * 32,
+            "resource_id": "d" * 32, "failure_campaign_id": "a" * 32,
+            "failure_resource_id": "c" * 32, "arm_event_id": 1,
+            "manifest": failure_fix_manifest(),
+        }
+        selection["faults"] = [item]
+        with tempfile.TemporaryDirectory() as directory:
+            for campaign_id, resource_id in (("a" * 32, "c" * 32),
+                                             ("b" * 32, "d" * 32)):
+                Path(directory, f"candidate-queue-{campaign_id}.json").write_text(json.dumps({
+                    "campaign_id": campaign_id,
+                    "receipts": [{"resource_id": resource_id}],
+                }))
+            jobs = [{"repository": "newdarwindev/runspindle-core", "run_id": 1,
+                     "run_attempt": 1, "job_id": 10},
+                    {"repository": "newdarwindev/runspindle-core", "run_id": 2,
+                     "run_attempt": 1, "job_id": 20}]
+            with patch("tools.runner_fleet.queue_acceptance.review_failure_fix",
+                       return_value={"status": "eligible_failure_fix_evidence", "jobs": jobs}) as review:
+                report = review_selection(plan, selection, config(), directory)
+            review.assert_called_once()
+            self.assertEqual(next(row for row in report["faults"] if row["scenario"] == "deliberate-failure-fix")["status"],
+                             "eligible_fault_evidence")
+            selection["faults"].append({"scenario": "registration-cleanup",
+                                        "campaign_id": "a" * 32,
+                                        "resource_id": "c" * 32})
             with self.assertRaisesRegex(ValueError, "Duplicate, foreign"):
                 review_selection(plan, selection, config(), directory)
         self.assertEqual(report["workload_status"], "blocked")
