@@ -1923,6 +1923,8 @@ def run(args):
                     "guest_payload_disposal": "not_attempted",
                     "runner_registration_removal": "not_attempted",
                 }
+                if smoke:
+                    report["exact_smoke"] = vars(smoke)
                 try:
                     current = installed_helper("observe", slot)
                     if current.get("resource_id") == identity:
@@ -1974,6 +1976,18 @@ def run(args):
                     ),
                     "bytes_reclaimed": None,
                 }
+                if smoke:
+                    try:
+                        evidence_path, evidence_sha256 = Smoke.persist_report(report)
+                        report["evidence_artifact"] = {
+                            "path": str(evidence_path), "sha256": evidence_sha256,
+                            "source": "local exact-smoke pilot report after cleanup",
+                        }
+                    except Exception as error:
+                        errors.append(f"evidence artifact: {type(error).__name__}")
+                        report["cleanup"] = "uncertain"
+                        report["cleanup_errors"] = errors
+                        report["cleanup_outcome"]["status"] = "uncertain"
                 state.update(resource, "destroyed" if not errors else "uncertain", pilot_result=report)
                 print(json.dumps(report), flush=True)
             wanted = "failure" if repo == CANARY and args.name == "failure-proof" else "success"

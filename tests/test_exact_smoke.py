@@ -1,5 +1,6 @@
 from dataclasses import replace
 import json
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,6 +21,29 @@ class ExactSmokeTests(unittest.TestCase):
 
     def test_exact_unassigned_job(self):
         self.assertEqual(self.pin.verify(self.attempt, [self.job]), self.job)
+
+    def test_report_is_atomic_checksummed_and_never_overwritten(self):
+        from tools.runner_fleet.exact_smoke import persist_report
+        from tools.runner_fleet.github_jobs import RoutingError
+        with tempfile.TemporaryDirectory(prefix="exact-smoke-report-test-",
+                                         dir="/srv/builds/runspindle-quality") as directory:
+            report = {"exact_smoke": vars(self.pin), "cleanup": "verified",
+                      "exact_smoke_readback": self.pin.sha + "\\n" + self.pin.workflow_blob}
+            path, digest = persist_report(report, directory)
+            payload = path.read_bytes()
+            self.assertEqual(hashlib.sha256(payload).hexdigest(), digest)
+            envelope = json.loads(payload)
+            canonical = json.dumps(report, sort_keys=True, separators=(",", ":"),
+                                   ensure_ascii=False).encode()
+            self.assertEqual(envelope["report_sha256"], hashlib.sha256(canonical).hexdigest())
+            self.assertEqual(envelope["report"], report)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            with self.assertRaises(FileExistsError):
+                persist_report(report, directory)
+            self.assertEqual(path.read_bytes(), payload)
+        with tempfile.TemporaryDirectory(prefix="exact-smoke-report-test-") as directory:
+            with self.assertRaisesRegex(RoutingError, "build volume"):
+                persist_report({"exact_smoke": vars(self.pin)}, directory)
 
     def test_smoke_keeps_24_gib_overlay_and_exact_cleanup_image(self):
         from tools import strix_pilot

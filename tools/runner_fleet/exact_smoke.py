@@ -4,14 +4,68 @@ Loading this contract grants no authority. The operator must obtain separate
 review/installation/admission approval; no watched route or pin is changed.
 """
 from dataclasses import dataclass
+import hashlib
 import json
+import os
 import re
+import tempfile
+from pathlib import Path
 from .github_jobs import Route, RoutingError
 
 IMAGE_PATH = "/var/lib/runspindle-fleet/images/candidate-a8e34d47c637.qcow2"
 IMAGE_SHA = "7aee2fa14bb8c5546dc42a80197858fa787f585c8920ec76404ca245b0be66a9"
 MANIFEST = "candidate-a8e34d47c6375cae4fad755b325fecab2c238583.json"
 MANIFEST_SHA256 = "8df624632148948c8050d36b6d48e21557c7540dd2ee31f4e3d2318c643983c1"
+EVIDENCE_ROOT = Path("/srv/builds/runspindle-quality/exact-smoke")
+
+
+def persist_report(report, directory=EVIDENCE_ROOT):
+    """Atomically retain a checksummed report without overwriting prior evidence."""
+    identity = report.get("exact_smoke")
+    if type(identity) is not dict:
+        raise RoutingError("exact smoke report identity unavailable")
+    smoke = Smoke(**identity)
+    directory = Path(directory)
+    if directory.is_symlink() or not directory.is_dir():
+        raise RoutingError("exact smoke evidence directory unavailable")
+    directory = directory.resolve(strict=True)
+    if not directory.is_relative_to(Path("/srv/builds")):
+        raise RoutingError("exact smoke evidence must stay on build volume")
+    report_bytes = json.dumps(report, sort_keys=True, separators=(",", ":"),
+                              ensure_ascii=False).encode("utf-8")
+    envelope = {
+        "schema": "runspindle.exact-smoke-report.v1",
+        "report_sha256": hashlib.sha256(report_bytes).hexdigest(),
+        "report": report,
+    }
+    payload = (json.dumps(envelope, sort_keys=True, indent=2, ensure_ascii=False) + "\n").encode("utf-8")
+    name = f"run-{smoke.run_id}-attempt-{smoke.attempt}-job-{smoke.job_id}.json"
+    descriptor, temporary = tempfile.mkstemp(prefix=".exact-smoke-", dir=directory)
+    try:
+        os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+        destination = directory / name
+        # Hard-link publication is atomic and fails if evidence already exists.
+        os.link(temporary, destination, follow_symlinks=False)
+        os.unlink(temporary)
+        directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+        observed = destination.read_bytes()
+        if observed != payload or hashlib.sha256(observed).hexdigest() != hashlib.sha256(payload).hexdigest():
+            raise RoutingError("exact smoke evidence readback changed")
+        return destination, hashlib.sha256(observed).hexdigest()
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except FileNotFoundError:
+            pass
+        raise
 
 @dataclass(frozen=True)
 class Smoke:
