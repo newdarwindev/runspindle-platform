@@ -57,6 +57,7 @@ class WorkloadReviewTests(unittest.TestCase):
                 "head_branch": "main",
                 "runner_id": 123, "runner_name": "runspindle-fleet-synthetic",
                 "name": "strix-linux-x64", "status": "completed", "conclusion": "success",
+                "started_at": "2026-12-07T12:00:00Z", "completed_at": "2026-12-07T12:05:00Z",
                 "labels": config()["lanes"]["strix-linux-x64"]["labels"],
             },
             "github_job_log": {
@@ -75,6 +76,7 @@ class WorkloadReviewTests(unittest.TestCase):
             "name": "strix-linux-x64",
             "labels": config()["lanes"]["strix-linux-x64"]["labels"],
             "status": "completed", "conclusion": "success",
+            "started_at": "2026-12-07T12:00:00Z", "completed_at": "2026-12-07T12:05:00Z",
             "steps": [{"name": "Run implemented validation", "conclusion": "success"}],
         }
         return plan, campaign, receipt, repository, source, run, job, log
@@ -93,6 +95,17 @@ class WorkloadReviewTests(unittest.TestCase):
             result = self.review(self.evidence(directory), directory)
             self.assertEqual(result["status"], "eligible_workload_evidence")
             self.assertEqual(result["qualification"], "not_claimed")
+            self.assertEqual(result["started_at"], "2026-12-07T12:00:00Z")
+
+    def test_job_time_mismatch_or_invalid_interval_blocks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            items = list(self.evidence(directory))
+            items[2]["actual_claim"]["started_at"] = "2026-12-07T12:01:00Z"
+            self.assertEqual(self.review(items, directory)["status"], "blocked")
+            items[2]["actual_claim"]["started_at"] = items[6]["started_at"]
+            items[6]["completed_at"] = items[6]["started_at"]
+            items[2]["actual_claim"]["completed_at"] = items[6]["completed_at"]
+            self.assertEqual(self.review(items, directory)["status"], "blocked")
 
     def test_wrong_attempt_runner_or_missing_log_blocks(self):
         with tempfile.TemporaryDirectory() as directory:
