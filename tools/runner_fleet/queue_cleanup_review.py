@@ -75,13 +75,41 @@ def review_cleanup(
                 or details.get("candidate_sha256") != image
                 or details.get("runner_id") != runner_id
                 or details.get("cleanup_verified") is not True
+                or details.get("candidate_cleanup_stage") != "candidate_runner_removed"
                 or receipt.get("phase") != "destroyed"
                 or receipt.get("cleanup_verified") is not True
             ):
                 return blocked("Retained state and receipt disagree")
-            events = [r[0] for r in db.execute("SELECT kind FROM events WHERE resource=? ORDER BY id", (identity,))]
-            if not events or events[0] != "reserved" or events[-2:] != ["cleaning", "destroyed"]:
+            events = [dict(r) for r in db.execute(
+                "SELECT id,kind,details FROM events WHERE resource=? ORDER BY id", (identity,)
+            )]
+            kinds = [event["kind"] for event in events]
+            if (not kinds or kinds[0] != "reserved" or kinds[-1] != "destroyed"
+                    or kinds.count("candidate_guest_destroyed") != 1
+                    or kinds.count("candidate_runner_removed") != 1
+                    or not any(kind == "cleaning" for kind in kinds)
+                    or not (max(i for i, kind in enumerate(kinds) if kind == "cleaning") <
+                            kinds.index("candidate_guest_destroyed") <
+                            kinds.index("candidate_runner_removed") < len(kinds) - 1)):
                 return blocked("Teardown event sequence incomplete")
+            effects = details.get("candidate_cleanup_effects")
+            guest = effects.get("candidate_guest_destroyed") if isinstance(effects, dict) else None
+            removed = effects.get("candidate_runner_removed") if isinstance(effects, dict) else None
+            if (not isinstance(guest, dict)
+                    or guest.get("slot") != row["slot"]
+                    or guest.get("runner_id") != runner_id
+                    or guest.get("runner_name") != runner_name
+                    or guest.get("slot_empty") is not True
+                    or guest.get("observed_guest", {}).get("slot") != row["slot"]
+                    or guest["observed_guest"].get("resource_id") is not None
+                    or guest["observed_guest"].get("ActiveState") != "inactive"
+                    or int(guest["observed_guest"].get("MainPID", -1)) != 0
+                    or removed != {"repository": repository, "runner_id": runner_id,
+                                   "runner_name": runner_name, "registration_absent": True}
+                    or any(json.loads(event["details"]) != effects[event["kind"]]
+                           for event in events if event["kind"] in
+                           ("candidate_guest_destroyed", "candidate_runner_removed"))):
+                return blocked("Durable teardown effects differ from state")
             if db.execute("SELECT count(*) FROM resources WHERE slot=? AND phase!='destroyed'", (row["slot"],)).fetchone()[0]:
                 return blocked("Slot reservation still occupied")
             slot = row["slot"]

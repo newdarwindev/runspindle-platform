@@ -2,7 +2,7 @@
 
 Status: design input for the queue-scoped a8 candidate. No trial or image
 qualification is claimed. The private selection currently has no live receipts.
-The ledger and final review gate keep all three cells blocked.
+The ledger and final review gate keep both cells blocked.
 
 ## Current execution boundary
 
@@ -103,7 +103,11 @@ job. The separately acknowledged `runner_fleet.queue_cleanup_resume` command
 can finish only that existing runner removal and reservation; it never replays
 guest destruction or admits work. Both have synthetic tests. An independent
 live reviewer and an approved interruption trial are still required; these
-paths alone do not fill the cell.
+paths alone do not fill the cell. The read-only
+`runner_fleet.queue_restart_cleanup_review` verifier now requires the two
+private process logs, a passing exact job completed before cleanup, guest
+destruction before the recovery event, runner removal after it, and a closed
+checkpoint. A live interruption trial has not been admitted.
 
 ## Drain and resume
 

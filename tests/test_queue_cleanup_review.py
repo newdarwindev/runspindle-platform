@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from runner_fleet.queue_cleanup_review import review_cleanup
+from runner_fleet.candidate import record_cleanup_effect
 from runner_fleet.state import State
 
 
@@ -23,6 +24,17 @@ class CleanupReviewTests(unittest.TestCase):
                                                           "candidate_sha256": self.image})
         self.state.update(self.resource, "running", runner_id=123)
         self.state.update(self.resource, "cleaning")
+        observed = {"slot": self.resource["slot"], "resource_id": None,
+                    "ActiveState": "inactive", "MainPID": "0"}
+        record_cleanup_effect(self.state, self.state.active()[0], "candidate_guest_destroyed", {
+            "slot": self.resource["slot"], "runner_id": 123,
+            "runner_name": self.resource["runner_name"],
+            "observed_guest": observed, "slot_empty": True,
+        })
+        record_cleanup_effect(self.state, self.state.active()[0], "candidate_runner_removed", {
+            "repository": "runspindle-core", "runner_id": 123,
+            "runner_name": self.resource["runner_name"], "registration_absent": True,
+        })
         self.state.update(self.resource, "destroyed", cleanup_verified=True)
         self.receipt = {"resource_id": self.resource["id"], "repository": "runspindle-core",
                         "registered_runner_id": 123, "registered_runner_name": self.resource["runner_name"],

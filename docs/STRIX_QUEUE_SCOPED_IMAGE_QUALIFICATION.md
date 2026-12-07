@@ -60,7 +60,7 @@ PYTHONPATH=tools python3 -m runner_fleet.queue_acceptance \
   --selection /absolute/private/workload-selection.json
 ```
 
-The selection binds `schema_version: 8`, the canonical `plan_id`, exact
+The selection binds `schema_version: 9`, the canonical `plan_id`, exact
 `image_sha256`, and distinct `workloads` and `faults` lists of
 `{scenario, campaign_id, resource_id}` records. The capacity/fairness fault
 uses `{scenario, campaign_id, resource_ids: [first, second, third],
@@ -94,7 +94,9 @@ SHA-256 and size under one pre-created private
 durable recovery event between an in-progress claim and cleanup, the same
 GitHub job spanning that event, a durable per-campaign checkpoint settlement,
 and independent teardown.
-Preserve both logs. The other three fault cells
+Preserve both logs. Cleanup restart uses the same pinned log shape and requires
+the completed job, guest destruction before process loss, runner removal after
+recovery, a unique settled checkpoint, and independent teardown. The other two fault cells
 remain blocked because they lack independent live verifiers. Their current
 execution gaps and required trial evidence are in
 [STRIX_REMAINING_FAULT_TRIALS.md](STRIX_REMAINING_FAULT_TRIALS.md).

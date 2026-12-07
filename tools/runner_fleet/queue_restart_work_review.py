@@ -13,31 +13,10 @@ from typing import Any, Callable
 
 from .backend import digest
 from .queue_cleanup_review import live_registrations, live_slot, review_cleanup
+from .queue_process_log_review import read_handoff_markers
 from .queue_qualification import OBSERVATION_FIELDS, validate_qualification_plan
 from .queue_workload_review import live_jobs, live_log, live_run, review_workload
 from .state import _validate_schema
-
-MARKER = "RUNSPINDLE_CANDIDATE_EVENT "
-
-
-def _marker(path: Path, claim: dict[str, Any]) -> dict[str, Any]:
-    """Read a pinned private process log and its sole campaign marker."""
-    if (not isinstance(claim, dict) or set(claim) != {"path", "sha256", "size"}
-            or claim["path"] != str(path) or path.is_symlink() or not path.is_file()
-            or not re.fullmatch(r"[0-9a-f]{64}", str(claim["sha256"]))
-            or type(claim["size"]) is not int or claim["size"] <= 0
-            or path.stat().st_size != claim["size"] or digest(path) != claim["sha256"]):
-        raise ValueError("Pinned process log unavailable or changed")
-    markers = []
-    with path.open("r", encoding="utf-8", errors="replace") as stream:
-        for line in stream:
-            if line.startswith(MARKER):
-                markers.append(json.loads(line[len(MARKER):]))
-    if (digest(path) != claim["sha256"] or path.stat().st_size != claim["size"]
-            or len(markers) != 1 or not isinstance(markers[0], dict)):
-        raise ValueError("Exact process marker unavailable")
-    return markers[0]
-
 
 def review_restart_work(
     plan: dict[str, Any], campaign: dict[str, Any], receipt: dict[str, Any],
@@ -178,23 +157,7 @@ def review_restart_work(
                 or claim.get("run_attempt") != workload["run_attempt"]
                 or claim.get("runner_id") != workload["runner_id"]):
             return blocked("Pre-restart claim differs from completed job")
-        log_root = Path(state_dir).resolve() / "candidate-process-logs"
-        if (log_root.is_symlink() or not log_root.is_dir()
-                or not isinstance(before_log, dict) or not isinstance(after_log, dict)
-                or not isinstance(before_log.get("path"), str)
-                or not isinstance(after_log.get("path"), str)):
-            return blocked("Private process log directory unavailable")
-        before_path = Path(before_log["path"])
-        after_path = Path(after_log["path"])
-        log_dir = before_path.parent
-        if (not re.fullmatch(r"trial-[0-9a-f]{32}", log_dir.name)
-                or log_dir.parent != log_root or log_dir.is_symlink()
-                or not log_dir.is_dir()
-                or before_path != log_dir / "before.log"
-                or after_path != log_dir / "after.log"):
-            return blocked("Pinned process logs are outside one private trial")
-        before = _marker(before_path, before_log)
-        after = _marker(after_path, after_log)
+        before, after = read_handoff_markers(state_dir, before_log, after_log)
         if (before.get("kind") != "start" or after.get("kind") != "resume"
                 or before.get("campaign_id") != campaign_id
                 or after.get("campaign_id") != campaign_id
