@@ -29,6 +29,7 @@ class CapacityReviewTests(unittest.TestCase):
             self.resources.append(resource)
         for index, resource in enumerate(self.resources):
             self.state.update(resource, "running", runner_id=index + 100)
+            self.state.update(resource, "running", claimed_job={"id": index + 20})
         for resource in self.resources:
             self.state.update(resource, "cleaning")
             self.state.update(resource, "destroyed", cleanup_verified=True)
@@ -84,6 +85,10 @@ class CapacityReviewTests(unittest.TestCase):
 
     def test_nonoverlapping_github_jobs_block(self):
         self.assertEqual(self.review(second_start="2026-12-07T12:06:00Z")["status"], "blocked")
+
+    def test_running_after_cleanup_blocks(self):
+        self.state.update(self.resources[0], "running", diagnostic_at=1)
+        self.assertEqual(self.review()["status"], "blocked")
 
 
 if __name__ == "__main__":
