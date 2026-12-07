@@ -86,6 +86,38 @@ class PlanTests(unittest.TestCase):
                     "slot": 0, "runner_id": 13,
                 })
 
+    def test_acknowledged_cleanup_hold_starts_after_durable_guest_effect(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "slots" / "0").mkdir(parents=True)
+            state = State(directory)
+            self.addCleanup(state.db.close)
+            resource = state.reserve(
+                {"repository": "runspindle-core", "id": 12},
+                details={"candidate_campaign": "campaign", "runner_id": 13,
+                         "claimed_job": {"status": "completed", "conclusion": "success"}},
+            )
+            state.update(resource, "cleaning")
+            resource = state.active()[0]
+            backend = CandidateBackend(state, plan(), "campaign", cleanup_hold_seconds=60)
+            observed = {"slot": 0, "resource_id": None,
+                        "ActiveState": "inactive", "MainPID": "0"}
+            def hold(seconds):
+                self.assertEqual(seconds, 60)
+                self.assertEqual(state.active()[0]["details"]["candidate_cleanup_stage"],
+                                 "candidate_guest_destroyed")
+            with patch("tools.runner_fleet.candidate.Backend.destroy"), \
+                 patch("tools.runner_fleet.candidate.ROOT", root), \
+                 patch("tools.runner_fleet.candidate.helper", return_value=observed), \
+                 patch("tools.runner_fleet.candidate.time.sleep", side_effect=hold) as sleep:
+                backend.destroy(resource)
+            sleep.assert_called_once_with(60)
+            self.assertTrue(backend.cleanup_hold_used)
+            event = state.db.execute(
+                "SELECT details FROM events WHERE kind='candidate_cleanup_hold_started'"
+            ).fetchone()
+            self.assertEqual(json.loads(event[0])["stage"], "candidate_guest_destroyed")
+
     def test_runner_removal_requires_guest_effect_first(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             state = State(directory)
@@ -294,6 +326,18 @@ class QueueTests(unittest.TestCase):
             remove.assert_called_once()
             self.assertEqual(manager.state.active()[0]["details"]["candidate_cleanup_stage"],
                              "candidate_runner_removed")
+
+    def test_cleanup_hold_allows_at_most_one_reservation(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = self.manager(directory)
+            manager.backend.cleanup_hold_seconds = 60
+            manager.backend.cleanup_hold_used = False
+            self.assertTrue(manager.can_admit())
+            resource = self.resource(manager)
+            self.assertFalse(manager.can_admit())
+            manager.state.update(resource, "destroyed")
+            manager.backend.cleanup_hold_used = True
+            self.assertFalse(manager.can_admit())
 
     def test_candidate_video_workflow_admitted_without_expanding_normal_fleet(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -50,6 +50,11 @@ class RestartCleanupReviewTests(unittest.TestCase):
                                "ActiveState": "inactive", "MainPID": "0"},
             "slot_empty": True,
         })
+        with self.state.transaction():
+            self.state._event(self.resource_id, "candidate_cleanup_hold_started", {
+                "campaign_id": self.campaign_id,
+                "seconds": 60, "stage": "candidate_guest_destroyed",
+            })
         self.recovery_at = time.time()
         with self.state.transaction():
             self.state._event(None, "candidate_cleanup_recovery_started", {
@@ -159,6 +164,14 @@ class RestartCleanupReviewTests(unittest.TestCase):
     def test_wrong_recovery_stage_blocks(self):
         self.campaign["recovery"]["stage_before"] = "candidate_runner_removed"
         self.assertIn("Single recovered cleanup", self.review()["reason"])
+
+    def test_missing_explicit_hold_blocks(self):
+        self.state.db.execute(
+            "DELETE FROM events WHERE resource=? AND kind='candidate_cleanup_hold_started'",
+            (self.resource_id,),
+        )
+        self.state.db.commit()
+        self.assertIn("Unique candidate_cleanup_hold_started", self.review()["reason"])
 
     def test_duplicate_runner_effect_blocks(self):
         with self.state.transaction():

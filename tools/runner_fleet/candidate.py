@@ -243,11 +243,16 @@ def idle_host(manager: "QueueManager") -> dict[str, str]:
 
 
 class CandidateBackend(Backend):
-    def __init__(self, state: Any, plan: dict[str, Any], campaign_id: str) -> None:
+    def __init__(
+        self, state: Any, plan: dict[str, Any], campaign_id: str,
+        cleanup_hold_seconds: int = 0,
+    ) -> None:
         cast(Callable[..., None], super().__init__)(
             state, Path(plan["image_path"]), discard_ci_guest_disk=True
         )
         self.plan, self.campaign_id = plan, campaign_id
+        self.cleanup_hold_seconds = cleanup_hold_seconds
+        self.cleanup_hold_used = False
 
     def create(self, resource: dict[str, Any], prepare: bool = False) -> None:
         if prepare:
@@ -271,6 +276,19 @@ class CandidateBackend(Backend):
             "runner_name": resource["runner_name"], "observed_guest": observed,
             "slot_empty": True,
         })
+        claim = resource["details"].get("claimed_job", {})
+        if (self.cleanup_hold_seconds and not self.cleanup_hold_used
+                and claim.get("status") == "completed"
+                and claim.get("conclusion") == "success"
+                and type(resource["details"].get("runner_id")) is int):
+            self.cleanup_hold_used = True
+            with self.state.transaction():
+                self.state._event(resource["id"], "candidate_cleanup_hold_started", {
+                    "campaign_id": self.campaign_id,
+                    "seconds": self.cleanup_hold_seconds,
+                    "stage": "candidate_guest_destroyed",
+                })
+            time.sleep(self.cleanup_hold_seconds)
 
 
 def record_cleanup_effect(
@@ -418,10 +436,14 @@ GUEST
         return super().memory_available(candidate, active)
 
     def can_admit(self) -> bool:
+        hold = getattr(self.backend, "cleanup_hold_seconds", 0)
+        hold_enabled = type(hold) is int and hold > 0
         return (
             not self.stopping
             and self.clock() < self.admission_end
             and not self.state.get("error")
+            and not (hold_enabled and (getattr(self.backend, "cleanup_hold_used", False) is True
+                                      or bool(self.state.active())))
             and not any(
                 r["phase"] in ("uncertain", "cleaning") for r in self.state.active()
             )
@@ -719,6 +741,7 @@ def run_campaign(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     budget: Callable[[float], ContextManager[None]] = time_budget,
+    *, cleanup_hold_seconds: int = 0,
 ) -> dict[str, Any]:
     if acknowledge is not True:
         raise ValueError(
@@ -726,6 +749,8 @@ def run_campaign(
         )
     cfg = config()
     validate_plan(plan, cfg)
+    if type(cleanup_hold_seconds) is not int or not 0 <= cleanup_hold_seconds <= 90:
+        raise ValueError("Invalid bounded cleanup fault hold")
     verify_image(plan, directory)
     execution_identity = verify_executor(plan)
     campaign_id = uuid.uuid4().hex
@@ -733,7 +758,7 @@ def run_campaign(
     manager = QueueManager(
         cfg,
         directory,
-        CandidateBackend(state, plan, campaign_id),
+        CandidateBackend(state, plan, campaign_id, cleanup_hold_seconds),
         clock() + plan["admission_seconds"],
         clock,
     )
@@ -814,6 +839,8 @@ def run_campaign(
                             reason = "uncertain_lifecycle"
                             break
                         if clock() >= manager.admission_end and not state.active():
+                            break
+                        if cleanup_hold_seconds and manager.backend.cleanup_hold_used and not state.active():
                             break
                         sleep(min(cfg["poll_seconds"], 2))
                     if manager.stopping:

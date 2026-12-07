@@ -131,6 +131,39 @@ class QualificationPlanTests(unittest.TestCase):
         self.assertEqual(report["observation_status"], "passed")
         self.assertEqual(report["qualification"], "blocked_pending_live_acceptance")
 
+    def test_cleanup_fault_hold_needs_separate_ack_and_stays_bounded(self):
+        p = qualification_plan()
+        with (
+            patch("tools.runner_fleet.queue_qualification.inspect_qualification_plan") as inspect,
+            patch("tools.runner_fleet.queue_qualification.run_campaign") as campaign,
+        ):
+            for seconds, ack in ((90, False), (91, True), (0, True), (-1, True)):
+                with self.subTest(seconds=seconds, ack=ack), self.assertRaises(ValueError):
+                    execute_qualification_campaign(
+                        p, config(), "/private/state",
+                        acknowledge_repository_queue=True,
+                        acknowledge_qualification_scope=True,
+                        cleanup_hold_seconds=seconds,
+                        acknowledge_cleanup_fault_interruption=ack,
+                    )
+            inspect.assert_not_called()
+            campaign.assert_not_called()
+        with (
+            patch("tools.runner_fleet.queue_qualification.inspect_qualification_plan"),
+            patch("tools.runner_fleet.queue_workflow_preflight.inspect_remote_workflows",
+                  return_value={"status": "source_preflight_passed"}),
+            patch("tools.runner_fleet.queue_qualification.run_campaign",
+                  return_value={"status": "blocked", "campaign_id": "synthetic"}) as campaign,
+        ):
+            execute_qualification_campaign(
+                p, config(), "/private/state",
+                acknowledge_repository_queue=True,
+                acknowledge_qualification_scope=True,
+                cleanup_hold_seconds=60,
+                acknowledge_cleanup_fault_interruption=True,
+            )
+            self.assertEqual(campaign.call_args.kwargs["cleanup_hold_seconds"], 60)
+
     def test_blocked_remote_sources_never_register_candidate_runners(self):
         p = qualification_plan()
         with (

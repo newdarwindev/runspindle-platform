@@ -109,6 +109,18 @@ private process logs, a passing exact job completed before cleanup, guest
 destruction before the recovery event, runner removal after it, and a closed
 checkpoint. A live interruption trial has not been admitted.
 
+For that separately approved trial only, the bounded qualification command
+accepts `--hold-after-guest-destroy-seconds 60` together with
+`--acknowledge-cleanup-fault-interruption`. The hold starts only after a
+successful job and a durable, independently observed guest-destroyed event.
+It limits the campaign to one reservation and ends after at most 90 seconds;
+if the process survives, cleanup continues and the campaign stops admitting.
+The operator must observe the exact hold event, confirm that the runner
+registration still exists, then stop only the original campaign process and
+run the read-only cleanup recovery preflight before any recovery action.
+Preserve complete before and after process logs in one private trial directory.
+The hold flag is inactive in ordinary campaigns and grants no live admission.
+
 ## Drain and resume
 
 The bounded candidate command intentionally never clears durable `drained`.
