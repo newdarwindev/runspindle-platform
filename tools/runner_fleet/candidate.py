@@ -34,6 +34,17 @@ pages: Any = _manager.pages
 trusted: Any = _manager.trusted
 
 
+def emit_campaign_marker(kind: str, payload: dict[str, Any]) -> None:
+    """Best-effort nonsecret identity marker for an operator-retained process log."""
+    try:
+        print("RUNSPINDLE_CANDIDATE_EVENT " + json.dumps(
+            {"kind": kind, **payload}, sort_keys=True, separators=(",", ":")
+        ), file=sys.stderr, flush=True)
+    except OSError:
+        # A broken log stream must never strand admitted work before cleanup.
+        pass
+
+
 def validate_plan(p: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
     fields = {
         "repositories",
@@ -676,6 +687,11 @@ def run_campaign(
                 "admission_deadline_unix": time.time() + plan["admission_seconds"],
             }
             state.set("candidate_campaign_checkpoint", checkpoint)
+            emit_campaign_marker("start", {
+                "campaign_id": campaign_id,
+                "plan_sha256": checkpoint["plan_sha256"],
+                "started_unix": checkpoint["started_unix"],
+            })
             # The durable drained flag is NEVER cleared by this foreground command.
             manager.admission_end = clock() + plan["admission_seconds"]
             for sig in (signal.SIGTERM, signal.SIGINT):
