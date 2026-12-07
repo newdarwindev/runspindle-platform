@@ -278,7 +278,9 @@ class QueueManager(Manager):
             # reviewer to compare with actual durable reservation events.
             def identity(job: dict[str, Any]) -> dict[str, Any]:
                 return {key: job.get(key) for key in
-                        ("repository", "id", "run_id", "run_attempt", "head_sha", "created_at")}
+                        ("repository", "id", "run_id", "run_attempt", "head_sha",
+                         "head_repository", "head_branch", "event", "workflow_path",
+                         "name", "labels", "created_at")}
 
             snapshot = {
                 "campaign_id": self.backend.campaign_id,

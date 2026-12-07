@@ -264,6 +264,10 @@ class QueueTests(unittest.TestCase):
             queue = [
                 {"repository": repo, "id": index + 41, "run_id": index + 51,
                  "run_attempt": 1, "head_sha": "a" * 40,
+                 "head_repository": "newdarwindev/" + repo,
+                 "head_branch": "main", "event": "workflow_dispatch",
+                 "workflow_path": ".github/workflows/fleet-qualification.yml",
+                 "name": "strix-linux-x64",
                  "created_at": "2026-12-07T12:00:00Z",
                  "labels": config()["lanes"]["strix-linux-x64"]["labels"]}
                 for index, repo in enumerate(("runspindle-core", "runspindle-host"))
@@ -279,6 +283,10 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(snapshot["campaign_id"], "campaign")
             self.assertEqual([j["id"] for j in snapshot["queue"]], [41, 42])
             self.assertEqual([j["id"] for j in snapshot["selected"]], [41, 42])
+            self.assertEqual(snapshot["queue"][0]["head_repository"],
+                             "newdarwindev/runspindle-core")
+            self.assertEqual(snapshot["queue"][0]["labels"],
+                             config()["lanes"]["strix-linux-x64"]["labels"])
             self.assertEqual(snapshot["cursor_before"], 0)
             self.assertEqual(snapshot["cursor_after_policy"], cursor)
             self.assertEqual(snapshot["reservation"], "not_claimed")
