@@ -46,7 +46,8 @@ qualification effects.
 The new plan must bind the exact image path/digest, image source, controller,
 recipe and tool closure digests, the source-named candidate manifest digest,
 execution source/controller digests, all eleven repositories in configuration
-order, bounded admission and cleanup, the complete acceptance matrix, and
+order, each repository's reviewed workload ref and exact source SHA, bounded
+admission and cleanup, the complete acceptance matrix, and
 qualified/rollback pair digests. A changed input or scope
 invalidates approval. The plan must never claim exact-run isolation.
 
@@ -79,7 +80,7 @@ invalidates approval. The plan must never claim exact-run isolation.
    `tools/runner_fleet/queue_workload_review.py` now provides a read-only
    workload evidence check: it compares the exact attempt's GitHub run/job,
    registered runner, labels, implemented-validation step and remote job log
-   with the retained private receipt. Its result is eligible workload evidence,
+   with the retained private receipt and planned ref/SHA. Its result is eligible workload evidence,
    never an accepted matrix cell. The acceptance ledger and independent fault
    verifiers remain to be implemented.
 4. Qualify a platform `ci/*` push at its exact SHA, then all eleven repositories

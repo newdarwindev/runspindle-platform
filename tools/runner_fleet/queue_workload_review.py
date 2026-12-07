@@ -29,7 +29,6 @@ def review_workload(
     cfg: dict[str, Any],
     state_dir: str | Path,
     expected_repository: str,
-    expected_sha: str,
     *,
     read_run: Callable[[str, int, int], dict[str, Any]],
     read_jobs: Callable[[str, int, int], list[dict[str, Any]]],
@@ -38,6 +37,8 @@ def review_workload(
     """Return eligible evidence only after exact local and GitHub comparisons."""
     try:
         _require(expected_repository in plan["repositories"], "Repository outside plan")
+        target = plan["workload_revisions"][expected_repository]
+        expected_sha = target["sha"]
         _require(bool(re.fullmatch(r"[0-9a-f]{40}", expected_sha)), "Invalid source SHA")
         _require(campaign.get("evidence_class") == "bounded_candidate_queue_observation", "Wrong receipt class")
         _require(campaign.get("status") == "passed", "Campaign did not pass")
@@ -81,6 +82,7 @@ def review_workload(
         branch = run.get("head_branch")
         _require(branch == "main" or (isinstance(branch, str) and branch.startswith("ci/")), "GitHub branch untrusted")
         _require(claim.get("head_branch") == branch, "Claimed branch mismatch")
+        _require(branch == target["ref"], "Planned ref mismatch")
         _require(run.get("head_repository", {}).get("full_name") == expected_repository, "GitHub source repository mismatch")
         jobs = read_jobs(expected_repository, run_id, attempt)
         matching = [job for job in jobs if job.get("id") == job_id]
