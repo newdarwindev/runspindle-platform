@@ -69,9 +69,15 @@ class ExactSmokeTests(unittest.TestCase):
         proof = '\n'.join(prefix + line for line in lines)
         self.assertTrue(node24_checkout_invocation(proof))
         for bad in [proof.replace('node24', 'node20'),
+                    proof.replace('INFO ProcessInvoker] ', 'INFO ScriptHandler] echo '),
                     proof.replace('93cb6efe', 'deadbeef'),
                     proof.replace('INFO ProcessInvoker', 'INFO ScriptHandler'),
                     '\n'.join(prefix + line for line in lines[:-1]),
                     proof.replace("Starting process:", 'echo Starting process:'),
                     proof.replace('dist/index.js', 'dist/other.js')]:
             self.assertFalse(node24_checkout_invocation(bad))
+
+    def test_generated_remote_parser_compiles(self):
+        script = self.pin.readback_script()
+        python = script.split("python3 - <<'NODEPROOF'\n", 1)[1].split('\nNODEPROOF', 1)[0]
+        compile(python, '<smoke guest readback>', 'exec')
