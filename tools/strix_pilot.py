@@ -1315,6 +1315,22 @@ def require_platform_boot_binding(read_api, route, job, manifest, image_sha):
         raise RoutingError(why) from None
 
 
+def require_checkout_smoke_lane(route, branch, smoke):
+    """Reserve checkout-smoke refs exclusively for the exact one-use lane."""
+    platform = (route is not None and route.repository == PLATFORM_REPOSITORY
+                and route.workflow_id == PLATFORM_VALIDATION_WORKFLOW)
+    if not platform:
+        if smoke:
+            raise RoutingError("exact smoke route changed")
+        return
+    if type(branch) is not str:
+        raise RoutingError("Platform run branch is unavailable")
+    if branch.startswith("ci/checkout-smoke-") and smoke is None:
+        raise RoutingError("checkout smoke requires exact admission")
+    if smoke and branch != smoke.ref.removeprefix("refs/heads/"):
+        raise RoutingError("exact smoke ref changed")
+
+
 def run(args):
     if socket.gethostname().split(".")[0] != "kali-strix1":
         raise RuntimeError("expected kali-strix1")
@@ -1397,10 +1413,10 @@ def run(args):
         found = [job for job in jobs if job["id"] == args.job_id]
         if len(found) != 1:
             raise RuntimeError("requested direct job is not queued")
-        if smoke:
+        if repo == PLATFORM_REPOSITORY and route.workflow_id == PLATFORM_VALIDATION_WORKFLOW:
             execution = api("GET", f"/repos/{repo}/actions/runs/{args.run_id}")
-            if execution.get("head_branch") != smoke.ref.removeprefix("refs/heads/"):
-                raise RoutingError("exact smoke ref changed")
+            require_checkout_smoke_lane(route, execution.get("head_branch"), smoke)
+        if smoke:
             exact_jobs = inventory(api, f"/repos/{repo}/actions/runs/{args.run_id}/attempts/{attempt.attempt}/jobs", "jobs")
             smoke.verify(attempt, exact_jobs)
         return found[0], attempt.workflow_blob

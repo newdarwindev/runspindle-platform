@@ -16,6 +16,22 @@ class ExactSmokeTests(unittest.TestCase):
     def test_exact_unassigned_job(self):
         self.assertEqual(self.pin.verify(self.attempt, [self.job]), self.job)
 
+    def test_checkout_smoke_ref_is_not_an_ordinary_platform_job(self):
+        from tools import strix_pilot
+        boundary = strix_pilot.require_checkout_smoke_lane
+        for branch in ("ci/checkout-smoke-fixture", "ci/checkout-smoke-other"):
+            with self.subTest(branch=branch), self.assertRaisesRegex(
+                RoutingError, "requires exact admission",
+            ):
+                boundary(self.pin.route, branch, None)
+        self.assertIsNone(boundary(self.pin.route, "main", None))
+        self.assertIsNone(boundary(self.pin.route, "ci/other-validation", None))
+        self.assertIsNone(boundary(self.pin.route, "ci/checkout-smoke-fixture", self.pin))
+        with self.assertRaisesRegex(RoutingError, "exact smoke ref changed"):
+            boundary(self.pin.route, "ci/checkout-smoke-other", self.pin)
+        with self.assertRaises(RoutingError):
+            boundary(self.pin.route, None, None)
+
     def test_contract_rejects_authority_expansion(self):
         for field, value in dict(owner_id=1, repository="Kozinas/fixture",
                 repository_id=1, ref="refs/heads/main", sha="main", workflow_id=1,
