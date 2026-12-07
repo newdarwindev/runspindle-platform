@@ -17,7 +17,8 @@ from typing import Any, Callable, ContextManager
 from .backend import digest
 from .candidate import (
     CandidateBackend, QueueManager, State, cleanup_campaign, idle_host,
-    protected_images, receipts, time_budget, verify_executor, verify_image,
+    emit_campaign_marker, protected_images, receipts, time_budget,
+    verify_executor, verify_image,
 )
 from .model import config
 from .queue_qualification import OBSERVATION_FIELDS, validate_qualification_plan
@@ -106,6 +107,11 @@ def resume_existing_work(
                     "mode": "existing_work_only",
                     "at": started,
                 })
+            emit_campaign_marker("resume", {
+                "campaign_id": campaign_id,
+                "resource_ids": ready["active_resources"],
+                "started_unix": started,
+            })
             for sig in (signal.SIGTERM, signal.SIGINT):
                 old_handlers[sig] = signal.getsignal(sig)
                 signal.signal(sig, lambda *args: setattr(manager, "stopping", True))
