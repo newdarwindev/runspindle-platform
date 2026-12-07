@@ -34,6 +34,7 @@ class IsolationReviewTests(unittest.TestCase):
         at = time.time()
         self.receipts = []
         for index, resource in enumerate(resources):
+            self.state.update(resource, "running", isolation={key: True for key in CHECKS})
             peer = resources[1 - index]
             proof = {"at": at, "resource_id": resource["id"], "slot": resource["slot"],
                      "peer_resource_id": peer["id"], "peer_slot": peer["slot"],
@@ -76,6 +77,15 @@ class IsolationReviewTests(unittest.TestCase):
     def test_changed_raw_probe_blocks(self):
         path = Path(self.receipts[0]["isolation_log"]["path"])
         path.write_text("{}")
+        self.assertEqual(self.review()["status"], "blocked")
+
+    def test_matching_receipt_and_raw_probe_cannot_override_durable_state(self):
+        changed = {key: True for key in CHECKS}
+        changed["guest_docker_builder"] = False
+        path = Path(self.receipts[0]["isolation_log"]["path"])
+        path.write_text(json.dumps(changed))
+        self.receipts[0]["isolation"] = changed
+        self.receipts[0]["isolation_log"]["sha256"] = digest(path)
         self.assertEqual(self.review()["status"], "blocked")
 
     def test_peer_proof_outside_guest_interval_blocks(self):
