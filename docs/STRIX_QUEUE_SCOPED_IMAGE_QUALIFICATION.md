@@ -76,6 +76,12 @@ invalidates approval. The plan must never claim exact-run isolation.
    Multiple bounded campaigns may contribute cells. The ledger must preserve
    each campaign's cleanup and image identity independently; it cannot turn
    one two-job observation into eleven-repository or fault-matrix coverage.
+   `tools/runner_fleet/queue_workload_review.py` now provides a read-only
+   workload evidence check: it compares the exact attempt's GitHub run/job,
+   registered runner, labels, implemented-validation step and remote job log
+   with the retained private receipt. Its result is eligible workload evidence,
+   never an accepted matrix cell. The acceptance ledger and independent fault
+   verifiers remain to be implemented.
 4. Qualify a platform `ci/*` push at its exact SHA, then all eleven repositories
    on the same image. Prove deliberate failure/fix, two-slot capacity and
    fairness, freshness, registration cleanup, cancellation, guest loss, manager
