@@ -76,7 +76,7 @@ class RestartWorkReviewTests(unittest.TestCase):
             "started_unix": self.started, "recovery_started_unix": self.recovery_at,
             "receipt_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         })
-        log_dir = self.directory / "candidate-process-logs" / self.campaign_id
+        log_dir = self.directory / "candidate-process-logs" / ("trial-" + "b" * 32)
         log_dir.mkdir(parents=True)
         self.before = self.write_log(log_dir / "before.log", {
             "kind": "start", "pid": 1001, "campaign_id": self.campaign_id,
@@ -148,6 +148,10 @@ class RestartWorkReviewTests(unittest.TestCase):
                 "mode": "existing_work_only", "at": self.recovery_at,
             })
         self.assertIn("Unique durable", self.review()["reason"])
+
+    def test_log_paths_must_share_private_trial(self):
+        self.after = self.after | {"path": str(self.directory / "after.log")}
+        self.assertIn("outside one private trial", self.review()["reason"])
 
 
 if __name__ == "__main__":

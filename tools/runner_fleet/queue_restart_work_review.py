@@ -169,11 +169,23 @@ def review_restart_work(
                 or claim.get("run_attempt") != workload["run_attempt"]
                 or claim.get("runner_id") != workload["runner_id"]):
             return blocked("Pre-restart claim differs from completed job")
-        log_dir = Path(state_dir) / "candidate-process-logs" / campaign_id
-        if log_dir.is_symlink() or not log_dir.is_dir():
+        log_root = Path(state_dir).resolve() / "candidate-process-logs"
+        if (log_root.is_symlink() or not log_root.is_dir()
+                or not isinstance(before_log, dict) or not isinstance(after_log, dict)
+                or not isinstance(before_log.get("path"), str)
+                or not isinstance(after_log.get("path"), str)):
             return blocked("Private process log directory unavailable")
-        before = _marker(log_dir / "before.log", before_log)
-        after = _marker(log_dir / "after.log", after_log)
+        before_path = Path(before_log["path"])
+        after_path = Path(after_log["path"])
+        log_dir = before_path.parent
+        if (not re.fullmatch(r"trial-[0-9a-f]{32}", log_dir.name)
+                or log_dir.parent != log_root or log_dir.is_symlink()
+                or not log_dir.is_dir()
+                or before_path != log_dir / "before.log"
+                or after_path != log_dir / "after.log"):
+            return blocked("Pinned process logs are outside one private trial")
+        before = _marker(before_path, before_log)
+        after = _marker(after_path, after_log)
         if (before.get("kind") != "start" or after.get("kind") != "resume"
                 or before.get("campaign_id") != campaign_id
                 or after.get("campaign_id") != campaign_id
