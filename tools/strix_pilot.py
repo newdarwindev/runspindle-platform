@@ -1629,9 +1629,7 @@ def run(args):
             directory.mkdir(mode=0o700, exist_ok=True)
             with (directory / "candidate.json").open("xb") as stream:
                 stream.write(manifest_bytes)
-            machine = backend.Backend(
-                IsolatedMetadata(state, directory), image, guest_disk_gib=guest_disk_gib,
-            )
+            machine = backend.Backend(IsolatedMetadata(state, directory), image)
             timing = {}
             report = {
                 "resource": identity, "slot": slot, "repository": repo, "capacity": budget,

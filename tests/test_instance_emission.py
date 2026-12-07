@@ -39,8 +39,9 @@ class InstanceEmissionTests(unittest.TestCase):
             (image.parent / "qualified.json").write_text(json.dumps(manifest))
             (root / "slots/0").mkdir(parents=True)
             state = Mock(directory=root / "state")
-            resource = {"id": "synthetic-resource", "slot": 0}
-            machine = Backend(state, image, guest_disk_gib=guest_disk_gib)
+            resource = {"id": "synthetic-resource", "slot": 0,
+                        "details": {"guest_disk_gib": guest_disk_gib}}
+            machine = Backend(state, image)
             (machine.directory(resource) / "key.pub").write_text("synthetic-key")
             original_stat = Path.stat
 
@@ -109,7 +110,7 @@ class InstanceEmissionTests(unittest.TestCase):
     def test_unreviewed_disk_size_is_refused(self) -> None:
         for bad in (True, 23, 25, 49, "48"):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                Backend(Mock(), guest_disk_gib=bad)
+                backend.resource_guest_disk_gib({"details": {"guest_disk_gib": bad}})
 
     def test_missing_provenance_fails_before_effects(self) -> None:
         for field in (
