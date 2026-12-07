@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -37,6 +38,7 @@ QUALIFICATION_FIELDS = frozenset(
         "qualification_scenarios",
         "qualified_pair_sha256",
         "image_manifest_sha256",
+        "workload_revisions",
     }
 )
 PROTECTED_IMAGES = (
@@ -70,6 +72,20 @@ def validate_qualification_plan(
         raise ValueError("Repository-wide assignment acknowledgment required")
     if plan["qualification_scenarios"] != required_scenarios(cfg):
         raise ValueError("Complete ordered live acceptance matrix required")
+    revisions = plan["workload_revisions"]
+    if not isinstance(revisions, dict) or set(revisions) != set(plan["repositories"]):
+        raise ValueError("Exact revisions for every configured repository required")
+    for repository in plan["repositories"]:
+        target = revisions[repository]
+        ref = "ci/strix-push-validation" if repository.endswith("/runspindle-platform") else "main"
+        if (
+            not isinstance(target, dict)
+            or set(target) != {"ref", "sha"}
+            or target["ref"] != ref
+            or not isinstance(target["sha"], str)
+            or not re.fullmatch(r"[0-9a-f]{40}", target["sha"])
+        ):
+            raise ValueError("Invalid exact workload revision")
     pins = plan["qualified_pair_sha256"]
     if not isinstance(pins, dict) or set(pins) != set(PROTECTED_IMAGES):
         raise ValueError("Complete qualified and rollback pair pins required")

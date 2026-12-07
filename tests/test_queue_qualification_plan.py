@@ -16,12 +16,20 @@ from tools.runner_fleet.queue_qualification import (
 
 
 def qualification_plan():
-    return observation_plan() | {
+    observation = observation_plan()
+    return observation | {
         "purpose": "strix-candidate-image-qualification-v1",
         "assignment_scope": "repository-queue-not-exact-run",
         "qualification_scenarios": required_scenarios(config()),
         "qualified_pair_sha256": {name: "a" * 64 for name in PROTECTED_IMAGES},
         "image_manifest_sha256": "b" * 64,
+        "workload_revisions": {
+            repository: {
+                "ref": "ci/strix-push-validation" if repository.endswith("/runspindle-platform") else "main",
+                "sha": "a" * 40,
+            }
+            for repository in observation["repositories"]
+        },
     }
 
 
@@ -42,6 +50,7 @@ class QualificationPlanTests(unittest.TestCase):
             {"qualified_pair_sha256": {name: "z" * 64 for name in PROTECTED_IMAGES}},
             {"image_sha256": "0"},
             {"image_manifest_sha256": "z" * 64},
+            {"workload_revisions": {}},
             {"unreviewed_override": True},
         ):
             with self.subTest(changed=changed), self.assertRaises(ValueError):

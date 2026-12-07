@@ -54,7 +54,7 @@ class WorkloadReviewTests(unittest.TestCase):
                 "head_sha": source, "source_trusted": True,
                 "workflow_path": ".github/workflows/fleet-qualification.yml",
                 "event": "push",
-                "head_branch": "ci/qualification",
+                "head_branch": "main",
                 "runner_id": 123, "runner_name": "runspindle-fleet-synthetic",
                 "name": "strix-linux-x64", "status": "completed", "conclusion": "success",
                 "labels": config()["lanes"]["strix-linux-x64"]["labels"],
@@ -67,7 +67,7 @@ class WorkloadReviewTests(unittest.TestCase):
         run = {
             "id": 456, "run_attempt": 2, "head_sha": source,
             "status": "completed", "path": ".github/workflows/fleet-qualification.yml",
-            "event": "push", "head_branch": "ci/qualification",
+            "event": "push", "head_branch": "main",
             "head_repository": {"full_name": repository},
         }
         job = {
@@ -82,7 +82,7 @@ class WorkloadReviewTests(unittest.TestCase):
     def review(self, items, directory):
         plan, campaign, receipt, repo, source, run, job, log = items
         return review_workload(
-            plan, campaign, receipt, config(), directory, repo, source,
+            plan, campaign, receipt, config(), directory, repo,
             read_run=lambda *_: run,
             read_jobs=lambda *_: [job],
             read_log=lambda *_: log.read_bytes(),
@@ -110,6 +110,13 @@ class WorkloadReviewTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             items = list(self.evidence(directory))
             items[2] = {k: v for k, v in items[2].items() if k != "runner_binding_matches"}
+            self.assertEqual(self.review(items, directory)["status"], "blocked")
+
+    def test_changed_planned_revision_blocks_green_job(self):
+        with tempfile.TemporaryDirectory() as directory:
+            items = list(self.evidence(directory))
+            plan = items[0]
+            plan["workload_revisions"][items[3]]["sha"] = "b" * 40
             self.assertEqual(self.review(items, directory)["status"], "blocked")
 
 
