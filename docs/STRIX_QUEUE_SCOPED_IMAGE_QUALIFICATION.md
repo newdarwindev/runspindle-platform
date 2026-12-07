@@ -59,18 +59,21 @@ PYTHONPATH=tools python3 -m runner_fleet.queue_acceptance \
   --selection /absolute/private/workload-selection.json
 ```
 
-The selection binds `schema_version: 3`, the canonical `plan_id`, exact
+The selection binds `schema_version: 4`, the canonical `plan_id`, exact
 `image_sha256`, and distinct `workloads` and `faults` lists of
 `{scenario, campaign_id, resource_id}` records. The capacity/fairness fault
 uses `{scenario, campaign_id, resource_ids: [first, second, third],
-selection_event_id}`. It rechecks each selected run
-attempt, job and retained log against GitHub. Missing, duplicate or reused
-evidence blocks the corresponding cell. Registration cleanup can become
-eligible only when a separate live job also passes independent SQLite, host
-slot and GitHub runner-removal readback. The capacity/fairness cell additionally
+selection_event_id}`. The freshness/isolation fault uses
+`{scenario, campaign_id, resource_ids: [first, second]}`. The ledger rechecks
+each selected run attempt, job and retained log against GitHub. Missing,
+duplicate or reused evidence blocks the corresponding cell. Registration
+cleanup can become eligible only when a separate live job also passes
+independent SQLite, host slot and GitHub runner-removal readback. The
+capacity/fairness cell additionally
 requires three distinct live jobs, two-slot overlap and durable policy and
-reservation readback. The other eight fault cells remain
-blocked because they lack independent live verifiers.
+reservation readback. The freshness/isolation cell also requires two live
+guests, raw boot probes and a simultaneous peer challenge. The other seven
+fault cells remain blocked because they lack independent live verifiers.
 The command always exits 2 and never qualifies or promotes the image. Run the
 image/rollback inspector separately before treating its workload result as
 current evidence.
@@ -140,7 +143,7 @@ invalidates approval. The plan must never claim exact-run isolation.
    `queue_acceptance.py` ledger aggregates these checks for the platform push
    and eleven repository workloads, independently rechecks each workload's
    released reservation, stopped guest and removed GitHub runner, rejects
-   duplicate resource/job identities, and keeps the other eight fault cells
+   duplicate resource/job identities, and keeps the other seven fault cells
    blocked. Independent fault verifiers and a final acceptance verdict remain
    to be implemented.
    `queue_capacity_review.py` can independently confirm that two distinct
@@ -162,6 +165,15 @@ invalidates approval. The plan must never claim exact-run isolation.
    cleanup for all three jobs. Its result is eligible fairness evidence only;
    the acceptance ledger can mark this fault cell eligible after the distinct
    live trial is selected and reviewed. The overall image verdict stays blocked.
+   The candidate campaign also attempts an optional live peer challenge when
+   both owned guests are running. Host SSH reachability to each guest precedes
+   denial probes from each guest to the other guest's SSH port. A failed or
+   missed challenge does not change the bounded observation verdict.
+   `queue_isolation_review.py` compares both retained challenges with durable
+   events and the raw boot-time isolation probes, including fresh workdirs,
+   then requires the two-slot job and cleanup readback. Its result is eligible
+   isolation evidence only; the ledger can mark the freshness/isolation cell
+   eligible after a distinct live trial is selected and reviewed.
    Technical Explainer Video and Tether retain their existing run-specific direct
    workflows; their separate manual `candidate-fleet-qualification.yml` workflows
    are the planned queue-scoped workloads. Tether's workflow must reach a

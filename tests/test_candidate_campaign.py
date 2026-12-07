@@ -297,6 +297,59 @@ class QueueTests(unittest.TestCase):
                 "SELECT count(*) FROM events WHERE kind='candidate_selection'"
             ).fetchone()[0], 1)
 
+    def test_peer_probe_needs_two_owned_running_guests(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            m = self.manager(directory)
+            resources = [m.state.reserve(
+                {"repository": repo, "id": index + 41},
+                details={"candidate_campaign": "campaign",
+                         "candidate_sha256": plan()["image_sha256"]},
+            ) for index, repo in enumerate(("runspindle-core", "runspindle-host"))]
+            for resource in resources:
+                m.state.update(resource, "running")
+
+            def ssh(resource, script, **_):
+                if script == "true\n":
+                    return Mock(returncode=0, stdout="")
+                peer = 1 - resource["slot"]
+                return Mock(returncode=0, stdout=json.dumps({
+                    "peer_address": f"10.231.{peer}.2", "peer_port": 22,
+                    "peer_denied": True,
+                }))
+
+            m.backend.ssh.side_effect = ssh
+            def observe(_, slot):
+                resource = resources[slot]
+                return {"slot": slot, "resource_id": resource["id"],
+                        "ActiveState": "active", "MainPID": "123"}
+
+            with patch("tools.runner_fleet.candidate.helper", side_effect=observe):
+                m.probe_peers()
+                m.probe_peers()
+            self.assertTrue(m.cross_guest_verified)
+            self.assertEqual(m.cross_guest_attempts, 1)
+            for resource in m.state.active():
+                proof = resource["details"]["cross_guest_probe"]
+                self.assertEqual(proof["resource_id"], resource["id"])
+                self.assertTrue(proof["host_peer_ssh_reachable"])
+                self.assertTrue(proof["peer_denied"])
+
+    def test_peer_probe_failure_does_not_change_campaign_outcome(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            m = self.manager(directory)
+            for index, repo in enumerate(("runspindle-core", "runspindle-host")):
+                resource = m.state.reserve(
+                    {"repository": repo, "id": index + 41},
+                    details={"candidate_campaign": "campaign",
+                             "candidate_sha256": plan()["image_sha256"]},
+                )
+                m.state.update(resource, "running")
+            with patch("tools.runner_fleet.candidate.helper", side_effect=OSError("unavailable")):
+                m.probe_peers()
+            self.assertFalse(m.cross_guest_verified)
+            self.assertEqual(m.cross_guest_error, "OSError")
+            self.assertEqual(len(m.state.active()), 2)
+
     def test_admission_honors_deadline_error_uncertainty_without_clearing_drain(
         self,
     ) -> None:
