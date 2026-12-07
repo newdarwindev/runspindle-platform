@@ -46,6 +46,12 @@ def emit_campaign_marker(kind: str, payload: dict[str, Any]) -> None:
         pass
 
 
+def process_start_ticks(pid: int) -> int:
+    """Linux process birth identity, so a reused PID cannot control a campaign."""
+    stat = Path(f"/proc/{pid}/stat").read_text()
+    return int(stat.rsplit(") ", 1)[1].split()[19])
+
+
 def settle_campaign_checkpoint(
     state: Any, checkpoint: dict[str, Any], phase: str, receipt_path: Path,
     *, recovery_started_unix: float | None = None,
@@ -415,8 +421,17 @@ GUEST
                     "candidate_sha256": self.backend.plan["image_sha256"],
                     "memory_profile": memory_profile or profile(job),
                 },
+                candidate_campaign_id=self.backend.campaign_id,
             ),
         )
+
+    def tick(self, poll: bool = True) -> None:
+        try:
+            super().tick(poll=poll)
+        except _state.CandidateAdmissionPaused:
+            # A concurrent pause won the SQLite writer transaction. Existing
+            # resources were advanced; the next tick observes the pause.
+            self.state.set("heartbeat", time.time())
 
     def remove_registration(self, resource: dict[str, Any]) -> None:
         """Pin verified runner removal after the guest-destroyed boundary."""
@@ -442,8 +457,12 @@ GUEST
     def can_admit(self) -> bool:
         hold = getattr(self.backend, "cleanup_hold_seconds", 0)
         hold_enabled = type(hold) is int and hold > 0
+        control = self.state.get("candidate_drain_control")
         return (
             not self.stopping
+            and isinstance(control, dict)
+            and control.get("campaign_id") == self.backend.campaign_id
+            and control.get("paused") is False
             and self.clock() < self.admission_end
             and not self.state.get("error")
             and not (hold_enabled and (getattr(self.backend, "cleanup_hold_used", False) is True
@@ -801,9 +820,15 @@ def run_campaign(
                 "protected_images": originals,
                 "service_before": before_service,
                 "started_unix": time.time(),
+                "manager_pid": os.getpid(),
+                "manager_start_ticks": process_start_ticks(os.getpid()),
                 "admission_deadline_unix": time.time() + plan["admission_seconds"],
             }
             state.set("candidate_campaign_checkpoint", checkpoint)
+            state.set("candidate_drain_control", {
+                "campaign_id": campaign_id, "paused": False,
+                "changed_unix": time.time(),
+            })
             emit_campaign_marker("start", {
                 "campaign_id": campaign_id,
                 "plan_sha256": checkpoint["plan_sha256"],

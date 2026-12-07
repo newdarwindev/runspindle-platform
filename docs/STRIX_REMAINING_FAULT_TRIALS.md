@@ -123,14 +123,26 @@ The hold flag is inactive in ordinary campaigns and grants no live admission.
 ## Drain and resume
 
 The bounded candidate command intentionally never clears durable `drained`.
-To test drain/resume without changing the qualified fleet, add a separate,
-explicitly authorized candidate control path. It must record a durable drain
-request, stop new reservations while allowing owned work to finish, verify
-both slots and registrations, then resume bounded candidate admissions under
-the same exact source and image pins. The reviewer must compare queue and
-reservation events before drain, during drain, and after resume, including a
-queued job that was not claimed while drained. Restoring the standing fleet is
-a distinct later operation and cannot substitute for this candidate cell.
+Its separate `candidate_drain_control` row starts unpaused for each campaign.
+`runner_fleet.queue_drain_control` inspects the exact plan, remote workflows,
+inactive standing controllers, live campaign process identity, and admission
+deadline. Its default mode opens SQLite read-only. `--pause --execute` requires
+`--acknowledge-candidate-drain-trial` and writes the paused control row and
+`candidate_admission_paused` event in one transaction. Candidate reservations
+check that row inside their own writer transaction, so a reservation cannot
+commit after the pause event. Existing owned work may finish. `--resume` first
+requires zero active resources, empty guest slots, absent fleet runner
+registrations, and unchanged image, executor, rollback and remote source.
+It writes `candidate_admission_resumed` only while the original process is
+still alive and the bounded admission window remains open. Neither command
+starts a runner or changes the normal fleet's durable drained flag.
+
+The independent live verifier is still missing. It must compare queue and
+reservation events before pause, during pause, and after resume, including a
+queued job that was not claimed while paused and a distinct later job that
+was admitted after resume. The commands have synthetic tests only; they have
+not been used on the host. Restoring the standing fleet is a distinct later
+operation and cannot substitute for this candidate cell.
 
 ## Admission order
 
