@@ -28,8 +28,10 @@ credential-free checkout and implemented-validation step, plus the platform
 the image. The current plan passes ten of eleven source checks. Tether's
 candidate workflow is still on [PR #88](https://github.com/newdarwindev/runspindle-tether/pull/88):
 protected `main` requires the run-specific direct validation check, whose
-older pinned image is unavailable at its route path. The other three
-supporting workflows reached reviewed `main` revisions on December 7.
+older pinned image was restored and independently verified on December 7.
+The required check has not run, and separate foreground runner admission is
+pending owner approval. The other three supporting workflows reached reviewed
+`main` revisions on December 7.
 
 After reviewing the exact private plan and its repository-wide assignment
 warning, the bounded observation wrapper is invoked with both acknowledgments:
