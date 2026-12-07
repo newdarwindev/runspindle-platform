@@ -19,11 +19,26 @@ partition when comparing existing runs. Read job timestamps separately and
 keep summed job time distinct from end-to-end elapsed time. These values
 do not prove a cache hit, an eligible candidate, or any speedup.
 
-The older [single-check run](https://github.com/newdarwindev/runspindle-platform/actions/runs/43697424392)
-does not cover the present partition graph, and the latest
-[ordinary main run at the time of review](https://github.com/newdarwindev/runspindle-platform/actions/runs/46063838288)
-was canceled. In this revision the `mutation_2` contract is unqualified
-Linux ARM64; timing output must not turn it into an accepted check.
-The [existing verified input cache](CACHED_INPUTS.md) remains unchanged.
-Compare cold and warm only with matched jobs and actual restoration and
-population costs; no timing or cache speedup is claimed here.
+## Verified partitioned x64 baseline
+
+These are ordinary `main` pushes. Each linked component job emitted the v1
+timing record. Milliseconds are the values reported by the job, not estimates.
+
+| Exact Strix component job | Binding | Body | Python tests | Shared / native fixture checks |
+| --- | ---: | ---: | ---: | ---: |
+| [003fdbc](https://github.com/newdarwindev/runspindle-platform/actions/runs/47515319238/job/145659435517) | 5 | 82,325 | 82,102 | 64 / 54 |
+| [52568e2](https://github.com/newdarwindev/runspindle-platform/actions/runs/47539172133/job/145733320240) | 7 | 65,405 | 65,229 | 44 / 38 |
+| [da937c5](https://github.com/newdarwindev/runspindle-platform/actions/runs/47544543972/job/145750097102) | 29 | 83,643 | 83,466 | 51 / 56 |
+
+`distributable-build` was reported with a null duration in all three, not
+as a cache hit. Python tests account for over 99% of the measured component
+body in each sample. These are different commits and not a cold/warm
+comparison. The [existing input cache](CACHED_INPUTS.md) stays unchanged.
+Profile the canonical Python suite on the same source and guest first;
+if a separate deterministic setup phase is costly, measure both restore
+and population against a fresh run before adding a cache. Always execute
+all required tests and generate fresh receipts.
+
+The earlier [single-check run](https://github.com/newdarwindev/runspindle-platform/actions/runs/43697424392)
+is historical, not a partitioned comparison. These records establish
+neither ARM64 qualification nor queue or guest lifecycle improvements.
