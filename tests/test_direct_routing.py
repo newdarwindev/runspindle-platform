@@ -521,6 +521,49 @@ class DirectRoutingTest(unittest.TestCase):
             with self.assertRaisesRegex(RoutingError, "unreviewed Monitor"):
                 Route(repo, *rejected)
 
+    def test_monitor_candidate_runs_alone_in_watcher_batch(self):
+        monitor = Route(
+            github_jobs.MONITOR, github_jobs.MONITOR_REPOSITORY_ID,
+            999, github_jobs.MONITOR_WORKFLOW_BLOB,
+        )
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            with (
+                patch.object(strix_pilot, "FLEET_STATE", root),
+                patch.object(strix_pilot, "mixed_slots_enabled", return_value=False),
+                patch.object(strix_pilot, "light_slot_enabled", return_value=False),
+                patch.object(strix_pilot, "third_ordinary_slot_enabled", return_value=False),
+                patch.object(strix_pilot, "run", return_value=0),
+                patch.object(strix_pilot, "next_queued_job",
+                             side_effect=AssertionError("second guest was considered")),
+            ):
+                statuses, route_key = strix_pilot.run_parallel(
+                    root / "routes.json", [monitor, self.route], (0, 300, 400), Event(),
+                )
+            self.assertEqual(statuses, {0})
+            self.assertEqual(route_key, (monitor.repository, monitor.workflow_id))
+
+    def test_monitor_is_not_selected_while_another_watcher_worker_runs(self):
+        monitor = Route(
+            github_jobs.MONITOR, github_jobs.MONITOR_REPOSITORY_ID,
+            999, github_jobs.MONITOR_WORKFLOW_BLOB,
+        )
+        other = self.route
+
+        def inventory(_api, path, _field, filters):
+            if monitor.repository in path:
+                raise AssertionError("Monitor workflow was queried during another job")
+            return [{"id": 700}] if filters["status"] == "queued" else []
+
+        with (
+            patch.object(strix_pilot, "github_rate_limit_delay", return_value=0),
+            patch.object(strix_pilot, "inventory", side_effect=inventory),
+            patch.object(strix_pilot, "queued_jobs", return_value=(None, [{"id": 900}])),
+        ):
+            self.assertEqual(strix_pilot.next_queued_job(
+                [monitor, other], 0, exclude_repositories=(github_jobs.MONITOR,),
+            ), (1, 700, 900))
+
     def test_browser_gateway_requires_exact_main_push_and_label(self):
         repo = "newdarwindev/runspindle-browser"
         workflow = 417165284

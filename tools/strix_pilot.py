@@ -1486,6 +1486,8 @@ def run(args):
     if args.lane == "host":
         route = Route(HOST, REPOS[HOST], HOST_WORKFLOW, args.workflow_blob)
     repo = route.repository if route else CANARY
+    if repo == MONITOR and expanded:
+        raise RoutingError("Monitor qualification requires the ordinary single-guest profile")
 
     def lookup():
         if repo == CANARY:
@@ -1517,8 +1519,6 @@ def run(args):
     backend.helper = read_only_helper
     try:
         batch = getattr(args, "batch", None)
-        if repo == MONITOR and batch:
-            raise RoutingError("Monitor qualification requires one isolated guest")
         with (nullcontext() if batch else state.lock()), ExitStack() as admission:
             manager_stopped()
             if batch:
@@ -1543,6 +1543,8 @@ def run(args):
                         ):
                             continue
                         active.append(peer)
+                if repo == MONITOR and occupied:
+                    raise CapacityUnavailable("Monitor qualification requires an empty fleet")
                 unready = [
                     peer for peer in active
                     if not peer_ready_for_admission(
@@ -2116,6 +2118,7 @@ def queue_listing_api(method, path, *, field="workflow_runs"):
 
 def next_queued_job(
     routes, cursor, exclude=(), *, light_only=False, active_single_runs=(), compact_only=False,
+    exclude_repositories=(),
 ):
     """Poll one rotation, preserving FIFO order within each workflow."""
     # Leave capacity for terminal observations and runner removal.
@@ -2129,6 +2132,8 @@ def next_queued_job(
         return None
     def candidate_for_route(index):
         route = routes[index]
+        if route.repository in exclude_repositories:
+            return None
         path = f"/repos/{route.repository}/actions/workflows/{route.workflow_id}/runs"
         run_ids = set()
         def runs_with_status(query):
@@ -2328,7 +2333,9 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None, s
         raise RoutingError("parallel dispatch requires the canonical fleet state directory")
     light_enabled = light_slot_enabled()
     mixed = mixed_slots_enabled()
-    capacity = 4 if mixed else 3 if third_ordinary_slot_enabled() or light_enabled else 2
+    # Monitor's qualification is one guest even when other routes are queued.
+    capacity = (1 if routes[first[0]].repository == MONITOR else
+                4 if mixed else 3 if third_ordinary_slot_enabled() or light_enabled else 2)
     slim_fill_until = time.monotonic() + SLIM_FILL_SECONDS if mixed and slim_fill else 0
     batch = uuid4().hex
     process_context = get_context("fork")
@@ -2436,6 +2443,8 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None, s
                     light_fallback = False
                     cursor = light_index if light_only else general_index
                     queue_options = {"light_only": True} if light_only else {}
+                    if any(route.repository == MONITOR for route in routes):
+                        queue_options["exclude_repositories"] = (MONITOR,)
                     if light_workers:
                         # Lab and Next have only one job per run attempt. A
                         # rerun can be discovered after this worker releases it.
