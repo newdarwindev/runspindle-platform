@@ -103,6 +103,9 @@ invalidates approval. The plan must never claim exact-run isolation.
    `main` revisions before their acceptance cells can run. Langfuse Monitor likewise needs its new
    manual qualification workflow on `main`; Homelike KPI Conky needs its
    implemented-validation step label on `main`.
+   Candidate scheduling admits the Video candidate workflow only after GitHub
+   reports the exact owner, `main` branch, manual event, Strix labels and job
+   name. The normal fleet still admits only its original Video workflow path.
 4. Qualify a platform `ci/*` push at its exact SHA, then all eleven repositories
    on the same image. Prove deliberate failure/fix, two-slot capacity and
    fairness, freshness, registration cleanup, cancellation, guest loss, manager

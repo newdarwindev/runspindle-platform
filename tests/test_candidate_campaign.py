@@ -205,6 +205,58 @@ class QueueTests(unittest.TestCase):
         )
         return cast(dict[str, Any], m.state.active()[0])
 
+    def test_candidate_video_workflow_admitted_without_expanding_normal_fleet(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            m = self.manager(directory)
+            job = {
+                "repository": "technical-explainer-video",
+                "head_repository": "newdarwindev/technical-explainer-video",
+                "head_branch": "main",
+                "head_sha": "a" * 40,
+                "event": "workflow_dispatch",
+                "workflow_path": ".github/workflows/candidate-fleet-qualification.yml",
+                "name": "strix-linux-x64",
+                "labels": config()["lanes"]["strix-linux-x64"]["labels"],
+                "id": 49,
+            }
+            self.assertEqual(Manager.select_jobs(m, [job], [], 0, False)[0], [])
+            self.assertEqual(m.select_jobs([job], [], 0, False)[0], [job])
+            for change in (
+                {"head_repository": "foreign/technical-explainer-video"},
+                {"head_branch": "ci/unreviewed"},
+                {"event": "pull_request"},
+                {"workflow_path": ".github/workflows/fixture-ci.yml"},
+                {"labels": job["labels"][:-1]},
+            ):
+                with self.subTest(change=change):
+                    self.assertEqual(m.select_jobs([job | change], [], 0, False)[0], [])
+
+    def test_candidate_inventory_carries_authoritative_source_repository(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            m = self.manager(directory)
+            run = {
+                "id": 21, "run_attempt": 1, "status": "queued", "head_sha": "a" * 40,
+                "event": "workflow_dispatch", "head_branch": "main",
+                "head_repository": {"full_name": "newdarwindev/technical-explainer-video"},
+                "path": ".github/workflows/candidate-fleet-qualification.yml",
+            }
+            job = {"id": 49, "status": "queued", "name": "strix-linux-x64",
+                   "labels": config()["lanes"]["strix-linux-x64"]["labels"]}
+
+            def pages(path, key):
+                if "technical-explainer-video" not in path:
+                    return []
+                if key == "workflow_runs" and "status=queued" in path:
+                    return [run]
+                return [job] if key == "jobs" else []
+
+            with patch("tools.runner_fleet.candidate.pages", side_effect=pages):
+                queue, observed = m.inventory()
+            self.assertEqual(len(queue), 1)
+            self.assertEqual(queue, observed)
+            self.assertEqual(queue[0]["head_repository"], "newdarwindev/technical-explainer-video")
+            self.assertEqual(m.select_jobs(queue, [], 0, False)[0], queue)
+
     def test_admission_honors_deadline_error_uncertainty_without_clearing_drain(
         self,
     ) -> None:

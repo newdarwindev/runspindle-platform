@@ -265,6 +265,13 @@ class QueueManager(Manager):
             )
         )
 
+    def select_jobs(self, queue, active, cursor, drained):
+        """Admit the candidate-specific public workflow on trusted main only."""
+        return _model.choose_jobs(
+            self.cfg, "strix", queue, active, cursor, drained,
+            candidate_video_workflow=True,
+        )
+
     def inventory(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         # Inventory all eligible-server observations, including untrusted runs,
         # so actual claims cannot silently inherit a selected job's identity.
@@ -330,6 +337,7 @@ class QueueManager(Manager):
                         "head_sha": run["head_sha"],
                         "event": run["event"],
                         "head_branch": run["head_branch"],
+                        "head_repository": run.get("head_repository", {}).get("full_name"),
                         "workflow_path": run.get("path"),
                         "source_trusted": trusted(run, full),
                     }

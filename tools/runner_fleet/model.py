@@ -66,6 +66,8 @@ def choose_jobs(
     active: list[dict[str, Any]],
     cursor: int = 0,
     drained: bool = False,
+    *,
+    candidate_video_workflow: bool = False,
 ) -> tuple[list[dict[str, Any]], int]:
     """One reservation per queued job, round-robin, capacity shared by lanes.
 
@@ -74,6 +76,8 @@ def choose_jobs(
     """
     # An offline candidate must never become an operational repository allowlist.
     validate_config(cfg)
+    if type(candidate_video_workflow) is not bool:
+        raise ValueError("Invalid candidate workflow policy")
     if drained:
         return [], cursor
     slots = max(0, cfg["hosts"][host]["capacity"] - len(active))
@@ -103,7 +107,7 @@ def choose_jobs(
                     and (host != "macbook" or admissible_mac_job(cfg, j))
                     and (
                         repo != "technical-explainer-video"
-                        or admissible_video_job(host, j)
+                        or admissible_video_job(host, j, candidate_video_workflow)
                     )
                 ),
                 None,
@@ -119,7 +123,10 @@ def choose_jobs(
     return selected, cursor
 
 
-def admissible_video_job(host: str, job: dict[str, Any]) -> bool:
+def admissible_video_job(
+    host: str, job: dict[str, Any],
+    candidate_workflow: bool = False,
+) -> bool:
     """Only the public scaffold's trusted offline qualification can reserve Strix."""
     revision = job.get("head_sha")
     return (
@@ -127,7 +134,10 @@ def admissible_video_job(host: str, job: dict[str, Any]) -> bool:
         and job.get("head_repository") == "newdarwindev/technical-explainer-video"
         and job.get("event") == "workflow_dispatch"
         and job.get("head_branch") == "main"
-        and job.get("workflow_path") == ".github/workflows/fleet-qualification.yml"
+        and job.get("workflow_path") in (
+            (".github/workflows/fleet-qualification.yml", ".github/workflows/candidate-fleet-qualification.yml")
+            if candidate_workflow is True else (".github/workflows/fleet-qualification.yml",)
+        )
         and job.get("name") == "strix-linux-x64"
         and isinstance(revision, str)
         and re.fullmatch(r"[0-9a-f]{40}", revision) is not None
