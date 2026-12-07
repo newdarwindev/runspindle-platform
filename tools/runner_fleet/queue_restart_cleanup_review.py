@@ -106,15 +106,22 @@ def review_restart_cleanup(
                 raise ValueError("Unique " + kind + " event unavailable")
             return rows[0]
         guest = one("candidate_guest_destroyed")
+        hold = one("candidate_cleanup_hold_started")
         recovery_event = one("candidate_cleanup_recovery_started", global_event=True)
         runner = one("candidate_runner_removed")
         destroyed = one("destroyed")
         settlement = one("candidate_checkpoint_settled", global_event=True)
         recovery_at = recovery["started_unix"]
-        if (not (campaign["checkpoint_started_unix"] < completed < guest["at"] <
-                 recovery_event["at"] < runner["at"] <=
+        hold_details = json.loads(hold["details"])
+        if (hold_details.get("campaign_id") != campaign_id
+                or hold_details.get("stage") != "candidate_guest_destroyed"
+                or type(hold_details.get("seconds")) is not int
+                or not 1 <= hold_details["seconds"] <= 90):
+            return blocked("Explicit bounded cleanup hold evidence unavailable")
+        if (not (campaign["checkpoint_started_unix"] < completed < guest["at"] <=
+                 hold["at"] < recovery_event["at"] < runner["at"] <=
                  destroyed["at"] <= settlement["at"])
-                or not (guest["id"] < recovery_event["id"] < runner["id"] <
+                or not (guest["id"] < hold["id"] < recovery_event["id"] < runner["id"] <
                         destroyed["id"] < settlement["id"])):
             return blocked("Cleanup effects did not cross one process restart")
         event_details = json.loads(recovery_event["details"])
