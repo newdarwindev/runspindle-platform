@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from . import model as _model
-from .candidate import protected_images, verify_executor, verify_image
+from .backend import ROOT, digest, image_binding
+from .candidate import protected_images, verify_executor
 from .candidate import validate_plan as validate_observation_plan
 
 FAULT_SCENARIOS = (
@@ -34,6 +35,7 @@ QUALIFICATION_FIELDS = frozenset(
         "assignment_scope",
         "qualification_scenarios",
         "qualified_pair_sha256",
+        "image_manifest_sha256",
     }
 )
 PROTECTED_IMAGES = (
@@ -75,7 +77,36 @@ def validate_qualification_plan(
             char not in "0123456789abcdef" for char in value
         ):
             raise ValueError("Invalid qualified or rollback pair digest")
+    value = plan["image_manifest_sha256"]
+    if not isinstance(value, str) or len(value) != 64 or any(
+        char not in "0123456789abcdef" for char in value
+    ):
+        raise ValueError("Invalid exact candidate manifest digest")
     return plan
+
+
+def verify_qualified_candidate(plan: dict[str, Any], state_dir: str | Path) -> None:
+    """Read sealed image and its source-named manifest, never shared candidate.json."""
+    image = Path(plan["image_path"])
+    manifest = Path(state_dir) / ("candidate-" + plan["image_source_sha"] + ".json")
+    if image.is_symlink() or not image.is_file() or manifest.is_symlink() or not manifest.is_file():
+        raise ValueError("Candidate image or exact manifest unavailable")
+    image_stat = image.stat()
+    if image_stat.st_uid != 0 or image_stat.st_mode & 0o222:
+        raise ValueError("Candidate image must be root-owned and read-only")
+    if digest(manifest) != plan["image_manifest_sha256"]:
+        raise ValueError("Exact candidate manifest changed")
+    if digest(image) != plan["image_sha256"]:
+        raise ValueError("Exact candidate image changed")
+    bound = image_binding(image, manifest, plan["image_sha256"], candidate=True)
+    for key in (
+        "image_source_sha",
+        "controller_sha256",
+        "recipe_sha256",
+        "tool_closure_sha256",
+    ):
+        if bound[key] != plan[key]:
+            raise ValueError("Exact candidate binding changed")
 
 
 def inspect_qualification_plan(
@@ -83,7 +114,7 @@ def inspect_qualification_plan(
 ) -> dict[str, Any]:
     """Read exact bytes and bindings, but never report image acceptance."""
     validate_qualification_plan(plan, cfg)
-    verify_image(plan, state_dir)
+    verify_qualified_candidate(plan, state_dir)
     executor = verify_executor(plan)
     if protected_images() != plan["qualified_pair_sha256"]:
         raise ValueError("Qualified or rollback pair changed")

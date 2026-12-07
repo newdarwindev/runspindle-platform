@@ -10,6 +10,7 @@ from tools.runner_fleet.queue_qualification import (
     inspect_qualification_plan,
     required_scenarios,
     validate_qualification_plan,
+    verify_qualified_candidate,
 )
 
 
@@ -19,6 +20,7 @@ def qualification_plan():
         "assignment_scope": "repository-queue-not-exact-run",
         "qualification_scenarios": required_scenarios(config()),
         "qualified_pair_sha256": {name: "a" * 64 for name in PROTECTED_IMAGES},
+        "image_manifest_sha256": "b" * 64,
     }
 
 
@@ -38,6 +40,7 @@ class QualificationPlanTests(unittest.TestCase):
             {"qualified_pair_sha256": {"qualified.qcow2": "a" * 64}},
             {"qualified_pair_sha256": {name: "z" * 64 for name in PROTECTED_IMAGES}},
             {"image_sha256": "0"},
+            {"image_manifest_sha256": "z" * 64},
             {"unreviewed_override": True},
         ):
             with self.subTest(changed=changed), self.assertRaises(ValueError):
@@ -46,7 +49,7 @@ class QualificationPlanTests(unittest.TestCase):
     def test_inspection_checks_real_bindings_and_never_qualifies(self):
         p = qualification_plan()
         with (
-            patch("tools.runner_fleet.queue_qualification.verify_image") as image,
+            patch("tools.runner_fleet.queue_qualification.verify_qualified_candidate") as image,
             patch("tools.runner_fleet.queue_qualification.verify_executor", return_value={"source_sha": "1" * 40}) as executor,
             patch("tools.runner_fleet.queue_qualification.protected_images", return_value=p["qualified_pair_sha256"]) as protected,
         ):
@@ -60,12 +63,26 @@ class QualificationPlanTests(unittest.TestCase):
     def test_inspection_rejects_changed_rollback_pair(self):
         p = qualification_plan()
         with (
-            patch("tools.runner_fleet.queue_qualification.verify_image"),
+            patch("tools.runner_fleet.queue_qualification.verify_qualified_candidate"),
             patch("tools.runner_fleet.queue_qualification.verify_executor"),
             patch("tools.runner_fleet.queue_qualification.protected_images", return_value={}),
         ):
             with self.assertRaisesRegex(ValueError, "rollback pair changed"):
                 inspect_qualification_plan(p, config(), "/private/state")
+
+    def test_exact_manifest_is_source_named_and_checked_before_image(self):
+        p = qualification_plan()
+        with (
+            patch("tools.runner_fleet.queue_qualification.Path.is_symlink", return_value=False),
+            patch("tools.runner_fleet.queue_qualification.Path.is_file", return_value=True),
+            patch("tools.runner_fleet.queue_qualification.Path.stat", return_value=type("S", (), {"st_uid": 0, "st_mode": 0o444})()),
+            patch("tools.runner_fleet.queue_qualification.digest", side_effect=["0" * 64]) as sha,
+            patch("tools.runner_fleet.queue_qualification.image_binding") as binding,
+        ):
+            with self.assertRaisesRegex(ValueError, "manifest changed"):
+                verify_qualified_candidate(p, "/private/state")
+            self.assertEqual(sha.call_args.args[0].name, "candidate-" + p["image_source_sha"] + ".json")
+            binding.assert_not_called()
 
 
 if __name__ == "__main__":

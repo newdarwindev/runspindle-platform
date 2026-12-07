@@ -29,9 +29,10 @@ plan and its explicit execution acknowledgment remain prerequisites to live
 qualification effects.
 
 The new plan must bind the exact image path/digest, image source, controller,
-recipe and tool closure digests, execution source/controller digests, all eleven
-repositories in configuration order, bounded admission and cleanup, the complete
-acceptance matrix, and qualified/rollback pair digests. A changed input or scope
+recipe and tool closure digests, the source-named candidate manifest digest,
+execution source/controller digests, all eleven repositories in configuration
+order, bounded admission and cleanup, the complete acceptance matrix, and
+qualified/rollback pair digests. A changed input or scope
 invalidates approval. The plan must never claim exact-run isolation.
 
 ## Required procedure and gates
@@ -43,8 +44,10 @@ invalidates approval. The plan must never claim exact-run isolation.
    Keep the candidate observation command and receipt semantics unchanged. Refuse a
    reused observation plan, ambiguous claim, dirty executor, active manager,
    occupied or uncertain capacity, or undrained state. Hold the fleet lock.
-2. Before and after each campaign, verify sealed image bytes, manifest bindings,
-   installed tools and unchanged qualified/rollback pairs. Use the bounded
+2. Before and after each campaign, verify sealed image bytes and bindings from
+   the source-named immutable manifest. The shared `candidate.json` pointer may
+   advance to another image and cannot serve as this candidate's authority.
+   Verify installed tools and unchanged qualified/rollback pairs. Use the bounded
    two-slot lifecycle. Record actual GitHub run, attempt, job, workflow, source
    SHA, labels and runner ID after assignment. A different trusted job may run
    but cannot satisfy an unrelated acceptance cell. Stop admission after an
