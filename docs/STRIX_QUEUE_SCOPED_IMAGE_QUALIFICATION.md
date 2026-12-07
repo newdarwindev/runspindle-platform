@@ -1,0 +1,93 @@
+# Queue-scoped Strix candidate qualification
+
+Status: design for review with a read-only plan inspection gate; no live executor,
+image acceptance or activation is claimed.
+`runner_fleet.candidate` and its existing acknowledgment plan authorize only
+bounded repository queue observation. A passing observation receipt explicitly
+leaves `rollout_qualification: not_claimed`.
+
+The read-only inspection command is:
+
+```sh
+PYTHONPATH=tools python3 -m runner_fleet.queue_qualification --plan /absolute/private/qualification-plan.json
+```
+
+It exits 2 even when the plan and bytes match. Running it on the existing
+queue-observation plan exits blocked before digest reads.
+
+## Assignment and approval
+
+An ephemeral runner registered in one of the eleven configured repositories can
+claim any matching trusted `main` or `ci/*` push or manual job in that repository.
+This procedure accepts that repository-wide assignment scope. Post-assignment
+classification cannot prevent an untrusted job from starting. The operator must
+review a separate purpose-bound qualification plan before any guest registration.
+The observation plan and its acknowledgment cannot authorize qualification.
+Before execution, show the existing campaign's all-caps repository-assignment
+warning. The selected path authorizes this design work; a reviewed executable
+plan and its explicit execution acknowledgment remain prerequisites to live
+qualification effects.
+
+The new plan must bind the exact image path/digest, image source, controller,
+recipe and tool closure digests, execution source/controller digests, all eleven
+repositories in configuration order, bounded admission and cleanup, the complete
+acceptance matrix, and qualified/rollback pair digests. A changed input or scope
+invalidates approval. The plan must never claim exact-run isolation.
+
+## Required procedure and gates
+
+1. Complete the distinct qualification command. The initial schema validator
+   in `tools/runner_fleet/queue_qualification.py` rejects an observation plan,
+   requires ordered scenario and rollback pins, and checks actual candidate,
+   executor and protected-pair digests. It has no execution path.
+   Keep the candidate observation command and receipt semantics unchanged. Refuse a
+   reused observation plan, ambiguous claim, dirty executor, active manager,
+   occupied or uncertain capacity, or undrained state. Hold the fleet lock.
+2. Before and after each campaign, verify sealed image bytes, manifest bindings,
+   installed tools and unchanged qualified/rollback pairs. Use the bounded
+   two-slot lifecycle. Record actual GitHub run, attempt, job, workflow, source
+   SHA, labels and runner ID after assignment. A different trusted job may run
+   but cannot satisfy an unrelated acceptance cell. Stop admission after an
+   untrusted or unattributed claim and verify guest and runner cleanup.
+3. Use a private acceptance ledger keyed by exact image digest and scenario.
+   Each passing cell needs a distinct attributed live result, asserted test
+   execution, full job log, isolation/freshness evidence, peak use, guest stop,
+   runner deregistration and released reservation. Reject duplicate, stale,
+   missing or mismatched evidence. Timeouts and uncertain cleanup block.
+   Multiple bounded campaigns may contribute cells. The ledger must preserve
+   each campaign's cleanup and image identity independently; it cannot turn
+   one two-job observation into eleven-repository or fault-matrix coverage.
+4. Qualify a platform `ci/*` push at its exact SHA, then all eleven repositories
+   on the same image. Prove deliberate failure/fix, two-slot capacity and
+   fairness, freshness, registration cleanup, cancellation, guest loss, manager
+   restart during work and cleanup, drain/resume, and incompatible architecture
+   exclusion. Green CI never substitutes for a fault observation.
+5. Independently review the exact image, source, executor and full matrix. Only
+   then seal a private qualification verdict. Promotion to the qualified pair
+   is a separate atomic, rollback-preserving operation. Never rewrite a shared
+   hard-linked image. Re-run preflight against promoted bytes.
+
+`tools/fleet.py image-status` checks identity but exits blocked. `tools/fleet.py
+qualify` dispatches workload jobs using the installed qualified image and leaves
+the fault matrix pending. Neither qualifies the available candidate by itself.
+
+## Direct controller release
+
+After promotion and preflight, independently confirm the repository queue hold
+is released in its authoritative control source. An empty queue, candidate
+receipt or Conky display does not prove release. Bind the direct controller to
+reviewed clean source and qualified image, retain its build-volume mount check,
+restart it, and verify the queued GitHub run/attempt/job and source SHA are
+actually claimed by its ephemeral runner. Fix remaining Conky errors after the
+runner is healthy.
+
+The present design has not identified an authoritative release record for the
+queue hold. The implementation review must name and verify that record before
+service restart; the fleet `drained` flag alone does not establish any separate
+GitHub-side hold state.
+
+Review must include negative tests for wrong image/executor/workflow, extra
+repository, reused observation plan, duplicate or stale receipt, untrusted or
+unattributed claim, missing scenario result, timed-out cleanup and changed
+rollback bytes. Until implementation, live evidence and independent review pass,
+the qualification verdict remains `blocked` and the controller stays drained.

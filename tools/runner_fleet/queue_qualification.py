@@ -1,0 +1,137 @@
+"""Plan boundary for future queue-scoped image acceptance; execution is disabled.
+
+This module validates intent and exact scope. It does not turn a candidate queue
+observation into a qualification verdict or register a runner.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+from typing import Any
+
+from . import model as _model
+from .candidate import protected_images, verify_executor, verify_image
+from .candidate import validate_plan as validate_observation_plan
+
+FAULT_SCENARIOS = (
+    "deliberate-failure-fix",
+    "two-slot-capacity-fairness",
+    "guest-freshness-isolation",
+    "registration-cleanup",
+    "cancellation",
+    "guest-loss",
+    "manager-restart-during-work",
+    "manager-restart-during-cleanup",
+    "drain-resume",
+    "incompatible-architecture-exclusion",
+)
+
+QUALIFICATION_FIELDS = frozenset(
+    {
+        "purpose",
+        "assignment_scope",
+        "qualification_scenarios",
+        "qualified_pair_sha256",
+    }
+)
+PROTECTED_IMAGES = (
+    "qualified.qcow2",
+    "qualified.json",
+    "qualified.previous.qcow2",
+    "qualified.previous.json",
+)
+
+
+def required_scenarios(cfg: dict[str, Any]) -> list[str]:
+    owner = cfg["owner"]
+    return [
+        "platform-ci-push",
+        *(f"repository-validation:{owner}/{repo}" for repo in cfg["repositories"]),
+        *FAULT_SCENARIOS,
+    ]
+
+
+def validate_qualification_plan(
+    plan: dict[str, Any], cfg: dict[str, Any]
+) -> dict[str, Any]:
+    """Reject observation plans and incomplete acceptance scopes before effects."""
+    if not isinstance(plan, dict) or set(plan) != set(OBSERVATION_FIELDS) | QUALIFICATION_FIELDS:
+        raise ValueError("Distinct queue qualification plan required")
+    observation = {key: plan[key] for key in OBSERVATION_FIELDS}
+    validate_observation_plan(observation, cfg)
+    if plan["purpose"] != "strix-candidate-image-qualification-v1":
+        raise ValueError("Wrong qualification purpose")
+    if plan["assignment_scope"] != "repository-queue-not-exact-run":
+        raise ValueError("Repository-wide assignment acknowledgment required")
+    if plan["qualification_scenarios"] != required_scenarios(cfg):
+        raise ValueError("Complete ordered live acceptance matrix required")
+    pins = plan["qualified_pair_sha256"]
+    if not isinstance(pins, dict) or set(pins) != set(PROTECTED_IMAGES):
+        raise ValueError("Complete qualified and rollback pair pins required")
+    for value in pins.values():
+        if not isinstance(value, str) or len(value) != 64 or any(
+            char not in "0123456789abcdef" for char in value
+        ):
+            raise ValueError("Invalid qualified or rollback pair digest")
+    return plan
+
+
+def inspect_qualification_plan(
+    plan: dict[str, Any], cfg: dict[str, Any], state_dir: str | Path
+) -> dict[str, Any]:
+    """Read exact bytes and bindings, but never report image acceptance."""
+    validate_qualification_plan(plan, cfg)
+    verify_image(plan, state_dir)
+    executor = verify_executor(plan)
+    if protected_images() != plan["qualified_pair_sha256"]:
+        raise ValueError("Qualified or rollback pair changed")
+    return {
+        "status": "plan_inspected",
+        "qualification": "blocked_pending_live_acceptance",
+        "assignment_scope": plan["assignment_scope"],
+        "image_sha256": plan["image_sha256"],
+        "execution_controller": executor,
+        "required_scenarios": required_scenarios(cfg),
+    }
+
+
+# Mirror the field names but delegate all observation value checks to its
+# validator. If that schema changes, this one fails closed until reviewed.
+OBSERVATION_FIELDS = frozenset(
+    {
+        "repositories",
+        "acknowledge_repository_queue",
+        "admission_seconds",
+        "cleanup_seconds",
+        "image_path",
+        "image_sha256",
+        "image_source_sha",
+        "controller_sha256",
+        "recipe_sha256",
+        "tool_closure_sha256",
+        "execution_source_sha",
+        "execution_controller_sha256",
+    }
+)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--plan", type=Path, required=True)
+    parser.add_argument(
+        "--state-dir", type=Path, default=Path.home() / ".local/state/runspindle-fleet"
+    )
+    args = parser.parse_args()
+    try:
+        plan = json.loads(args.plan.read_text())
+        report = inspect_qualification_plan(plan, _model.config(), args.state_dir)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        report = {"status": "blocked", "reason": type(error).__name__}
+    print(json.dumps(report, sort_keys=True))
+    return 2  # Inspection never qualifies the image.
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
