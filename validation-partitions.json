@@ -33,7 +33,7 @@
         "recipe_sha256": "210d9a8f11b25e86bd15ccb4bf459e145bbe808011b68c84bda99b264dc6aae9",
         "tool_closure_sha256": "7c7d4ed4bf8a888fedb2e4e24954a760bef8343a9485c16b10927868bec0b4ee",
         "quality_closure_sha256": "3b919750776dc130a3ae18d1026583c206a7166bc7c3877674e4ff3b69016a89",
-        "rust_closure_sha256": "d2ddeab3255cd69d082502259083d0a3fa9cf72b53601af90046e4d40cd90eff",
+        "rust_closure_sha256": "c7dab05d815875689c703035b132785d397916c00189854aadb11e7c68a51eb5",
         "builder_archive_sha256": "9e872bae015df2787ef50be0a1fcd5d96b0f3f2a2f5b11414ef388f1dd61527c",
         "source_sha": "910aa7fd7bc1c62ce4334df46a1aae75481210c2"
       }
