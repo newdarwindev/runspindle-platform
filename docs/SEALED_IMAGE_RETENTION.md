@@ -1,0 +1,36 @@
+# Retain the exact Strix guest image pins
+
+A guest overlay, a Docker cache entry, and a sealed runner base image are
+different things. Never delete a sealed base while an installed route or a
+retained overlay still references it. The runner image store should be on the
+persistent fleet volume; keep verified compressed recovery copies separate from
+guest scratch and CI caches. Do not rely on an Actions artifact with an expiry
+as the only source for a pin.
+
+Before capacity cleanup, use the complete active manifest set read from the
+installed dispatcher's reviewed deployment, not a Git checkout's assumed
+defaults. Run under the existing fleet maintenance lock at a verified idle
+point. Independently reconcile the retained overlay backing chains; the checker
+does not prove that an unlisted image is unused.
+
+```sh
+python3 -B tools/check_sealed_image_retention.py --store "$IMAGE_STORE" \
+  --pin "$ORDINARY_ROUTE_MANIFEST" --pin "$VALIDATION_ROUTE_MANIFEST" \
+  --reclaim-target "$PROPOSED_TARGET"
+```
+
+Add a `--pin` for every additional active candidate in that store. An incomplete
+manifest set, unreadable image, hash mismatch or protected reclaim target blocks
+cleanup. The checker itself never deletes, fetches, installs or modifies files.
+It rejects symlinks and writable images even when their bytes match.
+
+For owner-approved recovery, verify the archive checksum, enough space on the
+fleet volume and in the backing pool, the decompressed SHA-256, and the QCOW2
+format and backing-chain requirements. Stage on the same filesystem in a
+private temporary file. Install atomically without overwriting a valid existing
+image; preserve the store's established read-only ownership/mode and recheck
+installed bytes. Keep the recovery archive. This is disk-state recovery only:
+it does not authorize activating a runner, changing an allowlist, bypassing a
+gate or starting a workload. If the exact bytes cannot be recovered, an
+image reconstructed from inputs gets a new reviewed manifest and qualification;
+never relabel it as the old digest.
