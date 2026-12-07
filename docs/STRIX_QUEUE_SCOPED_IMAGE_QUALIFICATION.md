@@ -133,9 +133,11 @@ invalidates approval. The plan must never claim exact-run isolation.
    with the retained private receipt and planned ref/SHA. Its result is eligible
    workload evidence, never an accepted matrix cell. The read-only
    `queue_acceptance.py` ledger aggregates these checks for the platform push
-   and eleven repository workloads, rejects duplicate resource/job identities,
-   and keeps the other nine fault cells blocked. Independent fault verifiers and a final
-   acceptance verdict remain to be implemented.
+   and eleven repository workloads, independently rechecks each workload's
+   released reservation, stopped guest and removed GitHub runner, rejects
+   duplicate resource/job identities, and keeps the other nine fault cells
+   blocked. Independent fault verifiers and a final acceptance verdict remain
+   to be implemented.
    Technical Explainer Video and Tether retain their existing run-specific direct
    workflows; their separate manual `candidate-fleet-qualification.yml` workflows
    are the planned queue-scoped workloads. Tether's workflow must reach a
