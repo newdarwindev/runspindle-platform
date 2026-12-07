@@ -24,6 +24,7 @@ from .queue_isolation_review import review_isolation
 from .queue_qualification import FAULT_SCENARIOS, validate_qualification_plan
 from .queue_registration_review import review_registration_cleanup
 from .queue_restart_work_review import review_restart_work
+from .queue_restart_cleanup_review import review_restart_cleanup
 from .queue_workload_review import live_jobs, live_log, live_run, review_workload
 
 
@@ -49,7 +50,7 @@ def review_selection(
     if (
         not isinstance(selection, dict)
         or set(selection) != {"schema_version", "plan_id", "image_sha256", "workloads", "faults"}
-        or selection["schema_version"] != 8
+        or selection["schema_version"] != 9
         or selection["plan_id"] != plan_id(plan)
         or selection["image_sha256"] != plan["image_sha256"]
         or not isinstance(selection["workloads"], list)
@@ -84,6 +85,7 @@ def review_selection(
         isolation = scenario == "guest-freshness-isolation"
         architecture = scenario == "incompatible-architecture-exclusion"
         restart_work = scenario == "manager-restart-during-work"
+        restart_cleanup = scenario == "manager-restart-during-cleanup"
         expected_keys = ({"scenario", "campaign_id", "resource_ids", "selection_event_id"}
                          if fairness else {"scenario", "campaign_id", "resource_ids"}
                          if isolation else {"scenario", "campaign_id", "resource_id",
@@ -91,7 +93,8 @@ def review_selection(
                                             "negative_run_id", "negative_attempt", "negative_job_id"}
                          if architecture else {"scenario", "campaign_id", "resource_id",
                                                "before_log", "after_log"}
-                         if restart_work else {"scenario", "campaign_id", "resource_id"})
+                         if restart_work or restart_cleanup else
+                         {"scenario", "campaign_id", "resource_id"})
         if set(item) != expected_keys:
             raise ValueError("Invalid fault selection")
         resource_ids = item["resource_ids"] if fairness or isolation else [item["resource_id"]]
@@ -166,7 +169,8 @@ def review_selection(
     for name in FAULT_SCENARIOS:
         item = selected_faults.get(name)
         if name not in ("registration-cleanup", "cancellation", "guest-loss", "two-slot-capacity-fairness", "guest-freshness-isolation",
-                        "incompatible-architecture-exclusion", "manager-restart-during-work"):
+                        "incompatible-architecture-exclusion", "manager-restart-during-work",
+                        "manager-restart-during-cleanup"):
             faults.append({"scenario": name, "status": "blocked", "reason": "Independent live fault verifier missing"})
             continue
         if item is None:
@@ -251,6 +255,17 @@ def review_selection(
                 )
                 if result["status"] == "eligible_restart_work_evidence":
                     result["status"] = "eligible_fault_evidence"
+            elif name == "manager-restart-during-cleanup":
+                matches = [r for r in campaign.get("receipts", []) if r.get("resource_id") == item["resource_id"]]
+                if len(matches) != 1:
+                    raise ValueError("Selected cleanup restart resource is ambiguous or absent")
+                result = review_restart_cleanup(
+                    plan, campaign, matches[0], item["before_log"], item["after_log"],
+                    cfg, state_dir, read_run=read_run, read_jobs=read_jobs,
+                    read_log=read_log,
+                )
+                if result["status"] == "eligible_restart_cleanup_evidence":
+                    result["status"] = "eligible_fault_evidence"
             else:
                 matches = [r for r in campaign.get("receipts", []) if r.get("resource_id") == item["resource_id"]]
                 if len(matches) != 1:
@@ -261,7 +276,7 @@ def review_selection(
                 )
             result["scenario"] = name
             if name in ("registration-cleanup", "cancellation", "guest-loss",
-                        "manager-restart-during-work") and result["status"] == "eligible_fault_evidence":
+                        "manager-restart-during-work", "manager-restart-during-cleanup") and result["status"] == "eligible_fault_evidence":
                 identity = (result["repository"], result["run_id"], result["run_attempt"], result["job_id"])
                 if identity in used_jobs:
                     raise ValueError("Live GitHub job reused for another acceptance cell")

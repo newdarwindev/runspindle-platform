@@ -13,7 +13,7 @@ from tools.runner_fleet.queue_acceptance import plan_id, review_selection
 
 class AcceptanceLedgerTests(unittest.TestCase):
     def selection(self, plan):
-        return {"schema_version": 8, "plan_id": plan_id(plan),
+        return {"schema_version": 9, "plan_id": plan_id(plan),
                 "image_sha256": plan["image_sha256"], "workloads": [], "faults": []}
 
     def test_empty_ledger_blocks_all_live_scenarios(self):
@@ -328,6 +328,34 @@ class AcceptanceLedgerTests(unittest.TestCase):
                 report = review_selection(plan, selection, config(), directory)
             review.assert_called_once()
             row = next(r for r in report["faults"] if r["scenario"] == "manager-restart-during-work")
+            self.assertEqual(row["status"], "eligible_fault_evidence")
+            self.assertEqual(report["fault_status"], "blocked")
+            selection["faults"][0].pop("after_log")
+            with self.assertRaisesRegex(ValueError, "Invalid fault selection"):
+                review_selection(plan, selection, config(), directory)
+
+    def test_restart_cleanup_requires_pinned_logs_and_distinct_job(self):
+        plan = qualification_plan()
+        selection = self.selection(plan)
+        campaign_id, resource_id = "a" * 32, "b" * 32
+        log = {"path": "/private/before.log", "sha256": "c" * 64, "size": 10}
+        selection["faults"] = [{
+            "scenario": "manager-restart-during-cleanup", "campaign_id": campaign_id,
+            "resource_id": resource_id, "before_log": log,
+            "after_log": log | {"path": "/private/after.log"},
+        }]
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / f"candidate-queue-{campaign_id}.json").write_text(json.dumps({
+                "campaign_id": campaign_id, "receipts": [{"resource_id": resource_id}],
+            }))
+            result = {"status": "eligible_restart_cleanup_evidence",
+                      "repository": "newdarwindev/runspindle-core", "run_id": 11,
+                      "run_attempt": 1, "job_id": 21}
+            with patch("tools.runner_fleet.queue_acceptance.review_restart_cleanup",
+                       return_value=result) as review:
+                report = review_selection(plan, selection, config(), directory)
+            review.assert_called_once()
+            row = next(r for r in report["faults"] if r["scenario"] == "manager-restart-during-cleanup")
             self.assertEqual(row["status"], "eligible_fault_evidence")
             self.assertEqual(report["fault_status"], "blocked")
             selection["faults"][0].pop("after_log")

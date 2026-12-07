@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 
 from tests.test_queue_qualification_plan import qualification_plan
-from tools.runner_fleet.candidate import receipts
+from tools.runner_fleet.candidate import receipts, record_cleanup_effect
 from tools.runner_fleet.model import config
 from tools.runner_fleet.queue_cancellation_review import review_cancellation
 from tools.runner_fleet.state import State
@@ -44,6 +44,17 @@ class CancellationReviewTests(unittest.TestCase):
         self.state.update(resource, "running", runner_id=103, claimed_job=self.claim)
         self.state.update(resource, "cleaning", cleanup_reason="job cancelled",
                           operational_status="failed")
+        record_cleanup_effect(self.state, self.state.active()[0], "candidate_guest_destroyed", {
+            "slot": resource["slot"], "runner_id": 103,
+            "runner_name": resource["runner_name"],
+            "observed_guest": {"slot": resource["slot"], "resource_id": None,
+                               "ActiveState": "inactive", "MainPID": "0"},
+            "slot_empty": True,
+        })
+        record_cleanup_effect(self.state, self.state.active()[0], "candidate_runner_removed", {
+            "repository": resource["repository"], "runner_id": 103,
+            "runner_name": resource["runner_name"], "registration_absent": True,
+        })
         self.state.update(resource, "destroyed", cleanup_verified=True)
         self.receipt = receipts(self.state, self.campaign_id)[0]
         self.campaign = {
