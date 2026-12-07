@@ -447,6 +447,16 @@ def receipts(state: Any, campaign_id: str) -> list[dict[str, Any]]:
                 "phase": row["phase"],
                 "candidate_sha256": details.get("candidate_sha256"),
                 "cleanup_verified": details.get("cleanup_verified", False),
+                "registered_runner_id": details.get("runner_id"),
+                "registered_runner_name": row["runner_name"],
+                "runner_binding_matches": (
+                    type(details.get("runner_id")) is int
+                    and details["runner_id"] > 0
+                    and claimed.get("runner_id") == details["runner_id"]
+                    and claimed.get("runner_name") == row["runner_name"]
+                ),
+                "isolation": details.get("isolation"),
+                "observed_guest": details.get("observed_guest"),
                 "actual_claim": {
                     k: claimed.get(k)
                     for k in (
@@ -459,8 +469,21 @@ def receipts(state: Any, campaign_id: str) -> list[dict[str, Any]]:
                         "head_branch",
                         "source_trusted",
                         "conclusion",
+                        "runner_id",
+                        "runner_name",
+                        "labels",
+                        "name",
+                        "status",
+                        "started_at",
+                        "completed_at",
+                        "html_url",
                     )
                 },
+                "job_steps": [
+                    {k: step.get(k) for k in ("name", "status", "conclusion")}
+                    for step in (claimed.get("steps") or [])
+                    if isinstance(step, dict)
+                ],
                 "operational_status": details.get("operational_status", "blocked"),
                 "remote_cancellation": details.get(
                     "remote_cancellation", "not_requested"
