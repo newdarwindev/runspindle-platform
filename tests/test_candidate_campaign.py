@@ -119,6 +119,28 @@ class PlanTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 verify_image(p, Path("/synthetic"))
 
+    def test_image_uses_source_named_manifest_not_moving_candidate_pointer(self) -> None:
+        p = plan()
+        bound = {
+            k: p[k]
+            for k in (
+                "image_source_sha",
+                "controller_sha256",
+                "recipe_sha256",
+                "tool_closure_sha256",
+            )
+        }
+        with (
+            patch("tools.runner_fleet.candidate.Path.is_symlink", return_value=False),
+            patch("tools.runner_fleet.candidate.Path.is_file", return_value=True),
+            patch("tools.runner_fleet.candidate.Path.stat", return_value=Mock(st_uid=0, st_mode=0o444)),
+            patch("tools.runner_fleet.candidate.digest", return_value=p["image_sha256"]),
+            patch("tools.runner_fleet.candidate.image_binding", return_value=bound) as binding,
+        ):
+            verify_image(p, Path("/synthetic"))
+            manifest = binding.call_args.args[1]
+            self.assertEqual(manifest.name, "candidate-" + p["image_source_sha"] + ".json")
+
     def test_execution_controller_is_distinct_from_image_preparation(self) -> None:
         p = plan()
         with (

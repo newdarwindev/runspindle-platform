@@ -66,8 +66,10 @@ Required plan fields:
   Dirty or changed execution source is rejected; no candidate manifest relabeling
   is performed. Receipts keep both identities explicitly separate.
 
-The existing candidate manifest in the shared state directory must match all
-bindings and the candidate bytes. The image must be root-owned, non-symlinked and
+The source-named `candidate-<image_source_sha>.json` manifest in the shared state
+directory must match all bindings and the candidate bytes. The mutable
+`candidate.json` pointer may name a later candidate and is not used for this
+check. The image must be root-owned, non-symlinked and
 read-only. The qualified and previous image/manifest pairs are hashed before and
 after; a mismatch blocks restoration readiness.
 

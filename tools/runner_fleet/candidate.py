@@ -91,8 +91,11 @@ def verify_image(p: dict[str, Any], directory: str | Path) -> None:
     sha = digest(image)
     if sha != p["image_sha256"]:
         raise ValueError("Wrong image digest")
+    manifest = Path(directory) / ("candidate-" + p["image_source_sha"] + ".json")
+    if manifest.is_symlink() or not manifest.is_file():
+        raise ValueError("Exact candidate manifest unavailable")
     bound = image_binding(
-        image, Path(directory) / "candidate.json", sha, candidate=True
+        image, manifest, sha, candidate=True
     )
     if any(
         bound[k] != p[k]
