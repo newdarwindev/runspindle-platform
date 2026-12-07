@@ -66,6 +66,13 @@ The command always exits 2 and never qualifies or promotes the image. Run the
 image/rollback inspector separately before treating its workload result as
 current evidence.
 
+For a retained resource, `runner_fleet.queue_cleanup_review --campaign PATH
+--resource-id ID` independently reopens fleet SQLite read-only and checks the
+destroyed reservation and teardown events, observes the host slot, and pages
+the live GitHub runner inventory for both runner ID and name. It reports only
+eligible cleanup evidence. This snapshot is not a fault injection, does not
+fill the registration-cleanup fault cell, and cannot qualify an image.
+
 ## Assignment and approval
 
 An ephemeral runner registered in one of the eleven configured repositories can
