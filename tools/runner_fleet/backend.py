@@ -208,10 +208,14 @@ class Backend:
         image: str | os.PathLike[str] | None = None,
         *,
         preparation_source_sha: str | None = None,
+        guest_disk_gib: int = GUEST_DISK_GIB,
     ) -> None:
+        if type(guest_disk_gib) is not int or guest_disk_gib not in (24, 48):
+            raise ValueError("Unsupported disposable guest disk size")
         self.state = state
         self.image = Path(image or ROOT / "images/qualified.qcow2")
         self.preparation_source_sha = preparation_source_sha
+        self.guest_disk_gib = guest_disk_gib
 
     def directory(self, resource: dict[str, Any]) -> Path:
         path = self.state.directory / "resources" / resource["id"]
@@ -379,7 +383,7 @@ class Backend:
                 "-b",
                 str(self.image),
                 str(slot / "disk.qcow2"),
-                f"{GUEST_DISK_GIB}G",
+                f"{self.guest_disk_gib}G",
             ]
         )
         proxy = f"http://10.231.{resource['slot']}.1:3128"
@@ -630,7 +634,7 @@ echo $! > /home/runner/runner.pid
                 directory,
                 expected_base,
                 lambda argv: execute(argv, timeout=600, check=False),
-                maximum_size=GUEST_DISK_GIB * 1024**3,
+                maximum_size=self.guest_disk_gib * 1024**3,
                 original_directory=ROOT / "retained" / resource["id"],
             )
         serial = self.slot(resource) / "serial.log"
