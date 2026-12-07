@@ -862,6 +862,7 @@ def run_campaign(
                 "manager_pid": os.getpid(),
                 "manager_start_ticks": process_start_ticks(os.getpid()),
                 "admission_deadline_unix": time.time() + plan["admission_seconds"],
+                "max_reservations": max_reservations,
             }
             state.set("candidate_campaign_checkpoint", checkpoint)
             state.set("candidate_drain_control", {
@@ -998,6 +999,7 @@ def run_campaign(
                 "qualified_and_rollback_unchanged": unchanged,
                 "service_unchanged": service_unchanged,
                 "drained": state.get("drained"),
+                "max_reservations": max_reservations,
                 "ready_for_operator_restore": clean,
                 "receipts": records,
                 "cross_guest_probe_attempts": manager.cross_guest_attempts,

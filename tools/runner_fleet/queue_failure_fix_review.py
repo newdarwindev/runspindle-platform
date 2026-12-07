@@ -50,6 +50,7 @@ def _campaign_identity(
         and campaign.get("qualified_and_rollback_unchanged") is True
         and campaign.get("service_unchanged") is True
         and campaign.get("drained") is True
+        and campaign.get("max_reservations") == 1
         and campaign.get("ready_for_operator_restore") is True
         and campaign.get("plan_sha256") == _observation_digest(plan)
         and campaign.get("execution_controller") == {
@@ -291,6 +292,7 @@ def review_failure_fix(
                 ) if json.loads(row[0]).get("campaign_id") == campaign_id]
                 if (len(settled) != 1
                         or settled[0].get("checkpoint", {}).get("phase") != "closed"
+                        or settled[0]["checkpoint"].get("max_reservations") != 1
                         or settled[0]["checkpoint"].get("receipt_sha256") != digest(receipt_path)
                         or settled[0]["checkpoint"].get("plan_sha256") != campaign["plan_sha256"]):
                     return blocked("Failure/fix campaign settlement unavailable")

@@ -68,6 +68,7 @@ class FailureFixReviewTests(unittest.TestCase):
                 "rollout_qualification": "not_claimed",
                 "qualified_and_rollback_unchanged": True,
                 "service_unchanged": True, "drained": True,
+                "max_reservations": 1,
                 "ready_for_operator_restore": True, "plan_sha256": self.plan_sha,
                 "execution_controller": {
                     "source_sha": self.plan["execution_source_sha"],
@@ -84,6 +85,7 @@ class FailureFixReviewTests(unittest.TestCase):
                 self.state._event(None, "candidate_checkpoint_settled", {
                     "campaign_id": campaign_id,
                     "checkpoint": {"phase": "closed", "plan_sha256": self.plan_sha,
+                                   "max_reservations": 1,
                                    "receipt_sha256": hashlib.sha256(path.read_bytes()).hexdigest()},
                 })
             self.campaigns.append(campaign)

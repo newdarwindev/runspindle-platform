@@ -1080,6 +1080,46 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(result["status"], "blocked")
             self.assertTrue(result["ready_for_operator_restore"])
 
+    def test_one_reservation_campaign_exits_after_first_cleanup(self) -> None:
+        calls = []
+
+        def tick(manager: QueueManager) -> None:
+            calls.append(True)
+            if len(calls) > 1:
+                raise AssertionError("Single-reservation campaign polled after cleanup")
+            resource = manager.reserve_job({"repository": "runspindle-platform", "id": 7})
+            manager.state.update(resource, "destroyed", cleanup_verified=True,
+                                 operational_status="blocked")
+
+        with tempfile.TemporaryDirectory() as directory:
+            state = State(directory)
+            state.set("drained", True)
+            state.db.close()
+            with (
+                patch("tools.runner_fleet.candidate.verify_executor",
+                      return_value={"source_sha": "1" * 40}),
+                patch("tools.runner_fleet.candidate.verify_image"),
+                patch("tools.runner_fleet.candidate.idle_host",
+                      return_value={"ActiveState": "inactive"}),
+                patch("tools.runner_fleet.candidate.protected_images",
+                      return_value={"pair": "unchanged"}),
+                patch("tools.runner_fleet.candidate.execute",
+                      return_value=Mock(stdout="ActiveState=inactive\n")),
+                patch.object(QueueManager, "tick", tick),
+            ):
+                result = run_campaign(
+                    plan(), directory, True, clock=lambda: 0,
+                    sleep=lambda _: None, budget=lambda _: nullcontext(),
+                    max_reservations=1,
+                )
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(result["reason"], "completed")
+            self.assertEqual(result["max_reservations"], 1)
+            reopened = State(directory)
+            self.assertEqual(reopened.get("candidate_campaign_checkpoint")["max_reservations"], 1)
+            self.assertEqual(reopened.get("candidate_drain_control")["reservations_made"], 1)
+            reopened.db.close()
+
     def test_preflight_refusal_does_not_create_guest_or_change_drain(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             state = State(d)
