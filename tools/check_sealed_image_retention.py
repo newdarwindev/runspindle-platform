@@ -8,9 +8,116 @@ import os
 from pathlib import Path
 import re
 import stat
+import subprocess
 
 IMAGE_NAME = re.compile(r"candidate-[a-f0-9]{12}\.qcow2\Z")
 DIGEST = re.compile(r"[a-f0-9]{64}\Z")
+
+
+def inspect_local_image(image: Path, driver: str) -> dict:
+    # Force a local file driver and disable automatic backing traversal. Every
+    # backing path is checked before opening it; remote protocols never run.
+    if driver == "qcow2":
+        # QEMU's qcow2 header contract: v3 incompatible flags at bytes72..79.
+        # Reject external data files before QEMU can open a header-named file.
+        # https://www.qemu.org/docs/master/interop/qcow2.html#header
+        fd = os.open(image, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as stream:
+            header = stream.read(104)
+        if len(header) < 72 or header[:4] != b"QFI\xfb":
+            raise ValueError("invalid qcow2 header")
+        version = int.from_bytes(header[4:8], "big")
+        if version not in (2, 3) or (version == 3 and (
+            len(header) < 104 or int.from_bytes(header[72:80], "big") & ~24
+        )):
+            raise ValueError("unsupported qcow2 features")
+    spec = "json:" + json.dumps({"driver": driver,
+                                "file": {"driver": "file", "filename": str(image)},
+                                **({"backing": None} if driver == "qcow2" else {})})
+    value = subprocess.run(["qemu-img", "info", "--output=json", spec],
+                           capture_output=True, text=True, timeout=20, check=True)
+    if len(value.stdout) > 1024 * 1024:
+        raise ValueError("oversized image metadata")
+    row = json.loads(value.stdout)
+    if not isinstance(row, dict) or row.get("format") != driver:
+        raise ValueError("unexpected image driver")
+    return row
+
+
+def sealed_digest(image: Path, expected: str) -> str:
+    try:
+        fd = os.open(image, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return "missing"
+    except OSError:
+        return "unreadable"
+    with os.fdopen(fd, "rb") as stream:
+        before = os.fstat(stream.fileno())
+        if not stat.S_ISREG(before.st_mode) or before.st_mode & 0o222:
+            return "not_sealed"
+        if file_digest(stream, "sha256").hexdigest() != expected:
+            return "digest_mismatch"
+        after = image.lstat()
+        fields = lambda x: (x.st_mode, x.st_size, x.st_mtime_ns, x.st_ctime_ns)
+        return "verified" if os.path.samestat(before, after) and fields(before) == fields(after) else "changed"
+
+
+def verify_chain(store, image, digest, backing_pins, protected):
+    if not isinstance(backing_pins, dict) or any(
+        not isinstance(k, str) or not isinstance(v, str) or not DIGEST.fullmatch(v)
+        for k, v in backing_pins.items()
+    ):
+        raise ValueError("invalid backing pin inventory")
+    seen = set()
+    snapshots = {}
+    driver = "qcow2"
+    expected = digest
+    used_pins = set()
+    while True:
+        protected.add(image)
+        if image in seen or len(seen) >= 32:
+            return "backing_cycle_or_depth"
+        seen.add(image)
+        # All backing bytes must belong to this explicitly selected store.
+        # Symlink parents and protocol strings are rejected before QEMU opens.
+        if not image.is_absolute() or image.parent != store or image.resolve() != image:
+            return "unsafe_backing_path"
+        try:
+            snapshots[image] = image.lstat()
+        except FileNotFoundError:
+            return "missing"
+        status = sealed_digest(image, expected)
+        if status != "verified":
+            return status
+        row = inspect_local_image(image, driver)
+        data = row.get("format-specific", {}).get("data", {})
+        if row.get("dirty-flag") or data.get("corrupt") or data.get("data-file"):
+            return "unsupported_image_layout"
+        backing = row.get("backing-filename")
+        if not backing:
+            break
+        if not isinstance(backing, str) or ":" in backing:
+            return "unsafe_backing_path"
+        image = Path(backing)
+        if not image.is_absolute():
+            image = store / image
+        protected.add(image)
+        expected = backing_pins.get(str(image))
+        if expected is None:
+            return "unpinned_backing_image"
+        used_pins.add(str(image))
+        driver = row.get("backing-filename-format")
+        if driver not in ("qcow2", "raw"):
+            return "unsupported_backing_format"
+    if used_pins != set(backing_pins):
+        return "unused_backing_pin"
+    for path, before in snapshots.items():
+        after = path.lstat()
+        if not os.path.samestat(before, after) or (
+            before.st_mode, before.st_size, before.st_mtime_ns, before.st_ctime_ns
+        ) != (after.st_mode, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
+            return "changed"
+    return "verified"
 
 
 def check(store: Path, manifests: list[Path], remove: list[Path]) -> dict:
@@ -29,26 +136,10 @@ def check(store: Path, manifests: list[Path], remove: list[Path]) -> dict:
         ):
             raise ValueError("invalid or duplicate active image pin")
         protected.add(image)
-        # A same-device/inode alias of an image is protected as well.
         try:
-            fd = os.open(image, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        except FileNotFoundError:
-            status = "missing"
-        except OSError:
-            status = "unreadable"
-        else:
-            with os.fdopen(fd, "rb") as stream:
-                info = os.fstat(stream.fileno())
-                if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o222:
-                    status = "not_sealed"
-                elif file_digest(stream, "sha256").hexdigest() != digest:
-                    status = "digest_mismatch"
-                else:
-                    current = image.lstat()
-                    stable = os.path.samestat(info, current) and (
-                        info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-                    ) == (current.st_mode, current.st_size, current.st_mtime_ns, current.st_ctime_ns)
-                    status = "verified" if stable else "changed"
+            status = verify_chain(store, image, digest, data.get("backing_images", {}), protected)
+        except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+            status = "chain_unverified"
         rows[image.name] = {"sha256": digest, "status": status}
     collisions = []
     for entry in remove:

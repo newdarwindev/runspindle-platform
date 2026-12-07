@@ -3,12 +3,16 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tools.check_sealed_image_retention import check
 
 
 class SealedImageRetention(unittest.TestCase):
     def setUp(self):
+        mock = patch("tools.check_sealed_image_retention.inspect_local_image", return_value={})
+        mock.start()
+        self.addCleanup(mock.stop)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.store = Path(temporary.name)
@@ -50,7 +54,7 @@ class SealedImageRetention(unittest.TestCase):
         alias.chmod(0o440)
         self.image.symlink_to(alias)
         self.assertEqual(check(self.store, [self.pin], [])["pins"][self.image.name]["status"],
-                         "unreadable")
+                         "unsafe_backing_path")
 
     def test_wrong_store_and_duplicate_manifest_rejected(self):
         with self.assertRaises(ValueError):
@@ -59,3 +63,85 @@ class SealedImageRetention(unittest.TestCase):
         path.mkdir()
         with self.assertRaises(ValueError):
             check(path, [self.pin], [])
+
+
+class RealBackingChains(unittest.TestCase):
+    def setUp(self):
+        import shutil
+        import subprocess
+        if not shutil.which('qemu-img'):
+            self.skipTest('qemu-img unavailable; real backing-chain tests not run')
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.store = Path(temporary.name)
+        self.base = self.store / 'base.qcow2'
+        self.top = self.store / 'candidate-1234567890ab.qcow2'
+        subprocess.run(['qemu-img', 'create', '-q', '-f', 'qcow2', str(self.base), '1M'], check=True)
+        subprocess.run(['qemu-img', 'create', '-q', '-f', 'qcow2', '-F', 'qcow2',
+                        '-b', str(self.base), str(self.top)], check=True)
+        self.base.chmod(0o440)
+        self.top.chmod(0o440)
+        self.pin = self.store / 'pin.json'
+        self.write_pin()
+
+    def write_pin(self, backing=True):
+        self.pin.write_text(json.dumps({'candidate_path':str(self.top),
+            'sha256':hashlib.sha256(self.top.read_bytes()).hexdigest(),
+            'backing_images':{str(self.base):hashlib.sha256(self.base.read_bytes()).hexdigest()}
+                             if backing else {}}))
+
+    def check(self, targets=()):
+        return check(self.store, [self.pin], list(targets))
+
+    def test_real_chain_verified_without_modification(self):
+        before = [p.stat() for p in (self.top, self.base)]
+        self.assertEqual(self.check()['status'], 'verified')
+        self.assertEqual(before, [p.stat() for p in (self.top, self.base)])
+
+    def test_base_parent_and_hardlink_are_protected(self):
+        alias = self.store / 'base-alias'
+        alias.hardlink_to(self.base)
+        result = self.check([self.base, alias, self.store])
+        self.assertEqual(result['status'], 'blocked')
+        self.assertEqual(len(result['protected_reclaim_targets']), 3)
+
+    def test_unpinned_base_blocks_even_without_reclaim_request(self):
+        self.write_pin(backing=False)
+        self.assertEqual(self.check()['pins'][self.top.name]['status'], 'unpinned_backing_image')
+
+    def test_bad_base_digest_and_writable_base_block(self):
+        self.base.chmod(0o640)
+        self.assertEqual(self.check()['pins'][self.top.name]['status'], 'not_sealed')
+        with self.base.open('ab') as f:
+            f.write(b'changed')
+        self.base.chmod(0o440)
+        self.assertEqual(self.check()['pins'][self.top.name]['status'], 'digest_mismatch')
+
+    def test_remote_backing_protocol_rejected_before_open(self):
+        with patch('tools.check_sealed_image_retention.inspect_local_image',
+                   return_value={'backing-filename':'https://example.invalid/base',
+                                 'backing-filename-format':'qcow2'}) as inspector:
+            self.assertEqual(self.check()['pins'][self.top.name]['status'], 'unsafe_backing_path')
+            self.assertEqual(inspector.call_count, 1)
+
+    def test_metadata_failure_and_cycle_block(self):
+        with patch('tools.check_sealed_image_retention.inspect_local_image', side_effect=ValueError):
+            self.assertEqual(self.check()['pins'][self.top.name]['status'], 'chain_unverified')
+        self.pin.write_text(json.dumps({'candidate_path':str(self.top),
+            'sha256':hashlib.sha256(self.top.read_bytes()).hexdigest(),
+            'backing_images':{str(self.top):hashlib.sha256(self.top.read_bytes()).hexdigest()}}))
+        with patch('tools.check_sealed_image_retention.inspect_local_image',
+                   return_value={'backing-filename':str(self.top), 'backing-filename-format':'qcow2'}):
+            self.assertEqual(self.check()['pins'][self.top.name]['status'], 'backing_cycle_or_depth')
+
+    def test_external_data_flag_rejected_before_qemu(self):
+        from tools.check_sealed_image_retention import inspect_local_image
+        self.top.chmod(0o640)
+        with self.top.open('r+b') as stream:
+            stream.seek(72)
+            stream.write((4).to_bytes(8, 'big'))
+        self.top.chmod(0o440)
+        with patch('tools.check_sealed_image_retention.subprocess.run') as run:
+            with self.assertRaisesRegex(ValueError, 'unsupported qcow2'):
+                inspect_local_image(self.top, 'qcow2')
+            run.assert_not_called()
