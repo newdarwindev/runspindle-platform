@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .model import config
+from .queue_cleanup_review import review_cleanup
 from .queue_qualification import FAULT_SCENARIOS, validate_qualification_plan
 from .queue_registration_review import review_registration_cleanup
 from .queue_workload_review import live_jobs, live_log, live_run, review_workload
@@ -112,6 +113,16 @@ def review_selection(
             )
             result["scenario"] = scenario
             if result["status"] == "eligible_workload_evidence":
+                cleanup = review_cleanup(campaign, matches[0], state_dir, cfg["owner"])
+                if cleanup["status"] != "eligible_cleanup_evidence":
+                    raise ValueError("Independent cleanup unavailable: " + cleanup.get("reason", "blocked"))
+                if (
+                    cleanup["repository"] != result["repository"]
+                    or cleanup["campaign_id"] != result["campaign_id"]
+                    or cleanup["resource_id"] != item["resource_id"]
+                    or cleanup["runner_id"] != result["runner_id"]
+                ):
+                    raise ValueError("Workload and teardown identities differ")
                 identity = (repository, result["run_id"], result["run_attempt"], result["job_id"])
                 if identity in used_jobs:
                     raise ValueError("Live GitHub job reused for another acceptance cell")
