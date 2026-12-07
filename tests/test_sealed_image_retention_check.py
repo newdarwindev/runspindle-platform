@@ -166,3 +166,31 @@ class RealBackingChains(unittest.TestCase):
         with patch('tools.check_sealed_image_retention.subprocess.run', side_effect=swap_before_qemu):
             self.assertEqual(self.check()['pins'][self.top.name]['status'], 'changed')
         self.assertTrue(swapped)
+
+    def test_mounted_image_requires_declared_bind_source(self):
+        with patch('tools.check_sealed_image_retention.file_mount_options', return_value={'ro'}):
+            self.assertEqual(self.check()['pins'][self.top.name]['status'], 'unlisted_bind_source')
+
+    def test_bind_source_identity_and_mount_mode_are_checked(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        source = Path(temporary.name) / self.top.name
+        source.write_bytes(b'unrelated image')
+        source.chmod(0o440)
+        data = json.loads(self.pin.read_text())
+        data['bind_source_path'] = str(source)
+        self.pin.write_text(json.dumps(data))
+        with patch('tools.check_sealed_image_retention.file_mount_options', return_value={'ro'}):
+            self.assertEqual(self.check()['pins'][self.top.name]['status'], 'bind_source_mismatch')
+        source.unlink()
+        source.hardlink_to(self.top)
+        with patch('tools.check_sealed_image_retention.file_mount_options', return_value={'rw'}):
+            self.assertEqual(self.check()['pins'][self.top.name]['status'],
+                             'bind_source_not_readonly_mounted')
+        with patch('tools.check_sealed_image_retention.file_mount_options', return_value=None):
+            self.assertEqual(self.check()['pins'][self.top.name]['status'],
+                             'bind_source_not_readonly_mounted')
+        with patch('tools.check_sealed_image_retention.file_mount_options', return_value={'ro'}):
+            result = self.check([source, source.parent])
+        self.assertEqual(result['pins'][self.top.name]['status'], 'verified')
+        self.assertEqual(result['protected_reclaim_targets'], [source.name, source.parent.name])

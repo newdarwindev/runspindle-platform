@@ -45,6 +45,15 @@ each backing path is checked before it is opened.
 The reclaim collision check includes every discovered backing file and its
 aliases/ancestors. A missing QEMU executable blocks verification.
 
+If an active image path is a file bind mount, its active manifest must also
+declare `bind_source_path` as the absolute source file path. The checker reads
+this process's mount inventory and requires a read-only mount, a sealed local
+source, and the same inode at the source and candidate paths. It blocks an
+undeclared mount or a declared source without a matching read-only mount.
+The source file and its ancestors are protected from reclaim. Updating an
+installed manifest or adding a bind mount requires separate approval; this
+source change does neither.
+
 This remains a read-only preflight, not a cleanup installation or authorization.
 Run it under the existing maintenance lock with the complete active image and
 retained-overlay inventory. Recovery archives must remain in durable storage

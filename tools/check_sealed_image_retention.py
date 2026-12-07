@@ -12,6 +12,40 @@ import subprocess
 
 IMAGE_NAME = re.compile(r"candidate-[a-f0-9]{12}\.qcow2\Z")
 DIGEST = re.compile(r"[a-f0-9]{64}\Z")
+MOUNT_ESCAPE = re.compile(r"\\([0-7]{3})")
+
+
+def file_mount_options(image: Path):
+    # The mount table is authoritative for this process's namespace. A bind
+    # source path cannot be recovered from its device name in mountinfo, so a
+    # file mount requires an explicit source in the active pin manifest.
+    for line in Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines():
+        fields = line.split(" - ", 1)[0].split()
+        if len(fields) < 6:
+            raise ValueError("invalid mount inventory")
+        mountpoint = MOUNT_ESCAPE.sub(lambda m: chr(int(m[1], 8)), fields[4])
+        if mountpoint == str(image):
+            return set(fields[5].split(","))
+    return None
+
+
+def verify_bind_source(image: Path, source_value, protected: set) -> str:
+    options = file_mount_options(image)
+    if source_value is None:
+        return "verified" if options is None else "unlisted_bind_source"
+    if not isinstance(source_value, str):
+        return "invalid_bind_source"
+    source = Path(source_value)
+    if not source.is_absolute() or source.resolve() != source or source == image:
+        return "invalid_bind_source"
+    protected.add(source)
+    if options is None or "ro" not in options:
+        return "bind_source_not_readonly_mounted"
+    source_stat = source.lstat()
+    if (not stat.S_ISREG(source_stat.st_mode) or source_stat.st_mode & 0o222
+            or not source.samefile(image)):
+        return "bind_source_mismatch"
+    return "verified"
 
 
 def inspect_local_image(image: Path, driver: str, expected_stat=None) -> dict:
@@ -151,7 +185,9 @@ def check(store: Path, manifests: list[Path], remove: list[Path]) -> dict:
             raise ValueError("invalid or duplicate active image pin")
         protected.add(image)
         try:
-            status = verify_chain(store, image, digest, data.get("backing_images", {}), protected)
+            status = verify_bind_source(image, data.get("bind_source_path"), protected)
+            if status == "verified":
+                status = verify_chain(store, image, digest, data.get("backing_images", {}), protected)
         except (OSError, ValueError, TypeError, subprocess.SubprocessError):
             status = "chain_unverified"
         rows[image.name] = {"sha256": digest, "status": status}
