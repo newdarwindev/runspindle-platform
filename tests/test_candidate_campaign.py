@@ -318,6 +318,10 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(saved["details"]["claimed_job"]["id"], 999)
             report = receipts(m.state, "campaign")[0]
             self.assertEqual(report["actual_claim"]["head_sha"], "f" * 40)
+            self.assertEqual(report["registered_runner_id"], 1)
+            self.assertEqual(report["actual_claim"]["runner_id"], 1)
+            self.assertTrue(report["runner_binding_matches"])
+            self.assertEqual(report["job_steps"], [])
 
     def test_assignment_with_wrong_runner_identity_fences_candidate(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -337,6 +341,7 @@ class QueueTests(unittest.TestCase):
             self.assertTrue(manager.stopping)
             self.assertEqual(saved["phase"], "uncertain")
             self.assertNotIn("claimed_job", saved["details"])
+            self.assertFalse(receipts(manager.state, "campaign")[0]["runner_binding_matches"])
 
     def test_inventory_preserves_trust_for_admission_but_observes_other_runs(
         self,
