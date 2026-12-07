@@ -58,3 +58,20 @@ class ExactSmokeTests(unittest.TestCase):
              patch.object(strix_pilot, 'mixed_slots_enabled', return_value=False):
             with self.assertRaisesRegex(RoutingError, 'single guest'):
                 strix_pilot.run(SimpleNamespace(smoke=self.pin))
+
+    def test_runtime_proof_requires_pinned_checkout_process_start(self):
+        from tools.runner_fleet.exact_smoke import node24_checkout_invocation
+        prefix = '[2026-12-07 12:00:00Z INFO ProcessInvoker] '
+        lines = ['Starting process:',
+                 "  File name: '/home/runner/runner/externals/node24/bin/node'",
+                 '  Arguments: \'"/home/runner/runner/_work/_actions/actions/checkout/93cb6efe18208431cddfb8368fd83d5badbf9bfd/dist/index.js"\'',
+                 'Process started with process id 123, waiting for process exit.']
+        proof = '\n'.join(prefix + line for line in lines)
+        self.assertTrue(node24_checkout_invocation(proof))
+        for bad in [proof.replace('node24', 'node20'),
+                    proof.replace('93cb6efe', 'deadbeef'),
+                    proof.replace('INFO ProcessInvoker', 'INFO ScriptHandler'),
+                    '\n'.join(prefix + line for line in lines[:-1]),
+                    proof.replace("Starting process:", 'echo Starting process:'),
+                    proof.replace('dist/index.js', 'dist/other.js')]:
+            self.assertFalse(node24_checkout_invocation(bad))

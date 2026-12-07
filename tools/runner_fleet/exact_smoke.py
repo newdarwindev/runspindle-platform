@@ -65,6 +65,8 @@ class Smoke:
 
     def readback_script(self):
         # Only fixed paths and previously validated hex SHA values enter shell.
+        import inspect
+        runtime_parser = inspect.getsource(node24_checkout_invocation)
         return f"""set -eu
 cd /home/runner/runner/_work/runspindle-platform/runspindle-platform
 test "$(git rev-parse HEAD)" = '{self.sha}'
@@ -75,11 +77,29 @@ git hash-object .github/workflows/validation.yml
 /home/runner/runner/externals/node24/bin/node --version
 python3 - <<'NODEPROOF'
 from pathlib import Path
-needle = '/home/runner/runner/externals/node24/bin/node'
-found = any(needle in p.read_text(errors='replace')
+{runtime_parser}
+found = any(node24_checkout_invocation(p.read_text(errors='replace'))
             for p in Path('/home/runner/runner/_diag').glob('Worker_*.log'))
 if not found:
-    raise SystemExit('No checkout Node 24 runner invocation evidence')
-print('runner_invocation=' + needle)
+    raise SystemExit('No checkout Node 24 runner process-start evidence')
+print('checkout_node24_process_start=verified')
 NODEPROOF
 """
+
+
+def node24_checkout_invocation(text):
+    """Require runner process telemetry, not a command echoed by a job step."""
+    import re
+    prefix = r"^\[[^\]\r\n]+ INFO ProcessInvoker\]\s+"
+    starts = list(re.finditer(prefix + r"Starting process:\s*$", text, re.MULTILINE))
+    for index, match in enumerate(starts):
+        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
+        block = text[match.end():min(end, match.end() + 8192)]
+        checks = (
+            r"File name: '/home/runner/runner/externals/node24/bin/node'",
+            'Arguments:\\ \'"/home/runner/runner/_work/_actions/actions/checkout/93cb6efe18208431cddfb8368fd83d5badbf9bfd/dist/index\\.js"\'',
+            r"Process started with process id [1-9][0-9]*, waiting for process exit\.",
+        )
+        if all(re.search(prefix + value + r"\s*$", block, re.MULTILINE) for value in checks):
+            return True
+    return False
