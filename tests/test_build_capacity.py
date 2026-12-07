@@ -19,12 +19,12 @@ Build: Any = build_image
 
 class BuildCapacityTests(unittest.TestCase):
     def test_budget_includes_three_disks_and_keeps_existing_floor(self) -> None:
-        budget = 110 * 1024**3
+        budget = 182 * 1024**3
         with patch.object(
             shutil, "disk_usage", return_value=SimpleNamespace(free=budget)
         ):
             observed = build_image.require_build_capacity(Path("/synthetic"), 30)
-        self.assertEqual(observed["required_gib"], 110)
+        self.assertEqual(observed["required_gib"], 182)
         with patch.object(
             shutil, "disk_usage", return_value=SimpleNamespace(free=budget - 1)
         ):
