@@ -107,6 +107,18 @@ host check passes. It holds the existing fleet and direct admission locks
 through the complete readback and blocks if either lock is unavailable. It
 never qualifies or promotes the image.
 
+For an interrupted candidate campaign, the read-only recovery preflight is:
+
+```sh
+PYTHONPATH=tools python3 -m runner_fleet.queue_recovery_preflight \
+  --plan /absolute/private/qualification-plan.json
+```
+
+It requires the exact active checkpoint, source and image pins, live job claim,
+guest ownership and runner inventory while holding both admission locks. It
+reports eligibility for recovery review only; no resumable execution path is
+installed yet.
+
 For a retained resource, `runner_fleet.queue_cleanup_review --campaign PATH
 --resource-id ID` independently reopens fleet SQLite read-only and checks the
 destroyed reservation and teardown events, observes the host slot, and pages
