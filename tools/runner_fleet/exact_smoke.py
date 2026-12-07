@@ -1,0 +1,115 @@
+"""One-use admission identity for the alternate-image checkout smoke.
+
+Loading this contract grants no authority. The operator must obtain separate
+review/installation/admission approval; no watched route or pin is changed.
+"""
+from dataclasses import dataclass
+import re
+from .github_jobs import Route, RoutingError
+
+IMAGE_PATH = "/var/lib/runspindle-fleet/images/candidate-a8e34d47c637.qcow2"
+IMAGE_SHA = "7aee2fa14bb8c5546dc42a80197858fa787f585c8920ec76404ca245b0be66a9"
+MANIFEST = "candidate-a8e34d47c6375cae4fad755b325fecab2c238583.json"
+MANIFEST_SHA256 = "8df624632148948c8050d36b6d48e21557c7540dd2ee31f4e3d2318c643983c1"
+
+@dataclass(frozen=True)
+class Smoke:
+    owner_id: int
+    repository: str
+    repository_id: int
+    ref: str
+    sha: str
+    workflow_id: int
+    workflow_blob: str
+    run_id: int
+    attempt: int
+    job_id: int
+    label: str
+
+    def __post_init__(self):
+        if (self.owner_id != 329000935
+                or self.repository != "newdarwindev/runspindle-platform"
+                or self.repository_id != 1456482803
+                or self.workflow_id != 417676339
+                or not isinstance(self.ref, str)
+                or re.fullmatch(r"refs/heads/ci/checkout-smoke-[a-z0-9-]+", self.ref) is None
+                or any(type(v) is not int or v <= 0 for v in
+                       (self.owner_id, self.repository_id, self.workflow_id,
+                        self.run_id, self.attempt, self.job_id))
+                or any(not isinstance(v, str) or re.fullmatch(r"[a-f0-9]{40}", v) is None
+                       for v in (self.sha, self.workflow_blob))
+                or self.label != f"runspindle-strix-direct-{self.run_id}-{self.attempt}-quality"):
+            raise RoutingError("invalid exact smoke admission")
+
+    @property
+    def route(self):
+        return Route(self.repository, self.repository_id, self.workflow_id, self.workflow_blob)
+
+    def verify_manifest(self, manifest, manifest_sha256):
+        if (manifest_sha256 != MANIFEST_SHA256
+                or manifest.get("candidate_path") != IMAGE_PATH
+                or manifest.get("sha256") != IMAGE_SHA):
+            raise RoutingError("exact smoke manifest differs from sealed alternate")
+
+    def verify(self, attempt, jobs):
+        if (attempt.route != self.route or attempt.run_id != self.run_id
+                or attempt.attempt != self.attempt or attempt.sha != self.sha
+                or attempt.workflow_blob != self.workflow_blob or len(jobs) != 1):
+            raise RoutingError("exact smoke run or job inventory changed")
+        job, = jobs
+        if (job.get("id") != self.job_id or job.get("head_sha") != self.sha
+                or job.get("run_id") != self.run_id or job.get("run_attempt") != self.attempt
+                or job.get("name") != "validation / quality"
+                or job.get("labels") != [self.label] or job.get("status") != "queued"
+                or job.get("runner_id") not in (None, 0) or job.get("runner_name")):
+            raise RoutingError("exact smoke job changed or already assigned")
+        return job
+
+    def verify_readback(self, result):
+        lines = result.stdout.splitlines() if isinstance(result.stdout, str) else []
+        if (result.returncode != 0 or len(lines) != 4
+                or lines[0] != self.sha or lines[1] != self.workflow_blob
+                or re.fullmatch(r"v24\.[0-9]+\.[0-9]+", lines[2]) is None
+                or lines[3] != "checkout_node24_process_start=verified"):
+            raise RoutingError("exact smoke independent source/runtime readback failed")
+
+    def readback_script(self):
+        # Only fixed paths and previously validated hex SHA values enter shell.
+        import inspect
+        runtime_parser = inspect.getsource(node24_checkout_invocation)
+        return f"""set -eu
+cd /home/runner/runner/_work/runspindle-platform/runspindle-platform
+test "$(git rev-parse HEAD)" = '{self.sha}'
+test "$(git hash-object .github/workflows/validation.yml)" = '{self.workflow_blob}'
+test -z "$(git status --porcelain)"
+git rev-parse HEAD
+git hash-object .github/workflows/validation.yml
+/home/runner/runner/externals/node24/bin/node --version
+python3 - <<'NODEPROOF'
+from pathlib import Path
+{runtime_parser}
+found = any(node24_checkout_invocation(p.read_text(errors='replace'))
+            for p in Path('/home/runner/runner/_diag').glob('Worker_*.log'))
+if not found:
+    raise SystemExit('No checkout Node 24 runner process-start evidence')
+print('checkout_node24_process_start=verified')
+NODEPROOF
+"""
+
+
+def node24_checkout_invocation(text):
+    """Require runner process telemetry, not a command echoed by a job step."""
+    import re
+    prefix = r"^\[[^\]\r\n]+ INFO ProcessInvoker\]\s+"
+    starts = list(re.finditer(prefix + r"Starting process:\s*$", text, re.MULTILINE))
+    for index, match in enumerate(starts):
+        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
+        block = text[match.end():min(end, match.end() + 8192)]
+        checks = (
+            r"File name: '/home/runner/runner/externals/node24/bin/node'",
+            'Arguments:\\ \'"/home/runner/runner/_work/_actions/actions/checkout/93cb6efe18208431cddfb8368fd83d5badbf9bfd/dist/index\\.js"\'',
+            r"Process started with process id [1-9][0-9]*, waiting for process exit\.",
+        )
+        if all(re.search(prefix + value + r"\s*$", block, re.MULTILINE) for value in checks):
+            return True
+    return False
