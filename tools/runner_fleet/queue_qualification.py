@@ -1,19 +1,20 @@
-"""Plan boundary for future queue-scoped image acceptance; execution is disabled.
+"""Queue-scoped candidate evidence collection; image acceptance remains blocked.
 
-This module validates intent and exact scope. It does not turn a candidate queue
-observation into a qualification verdict or register a runner.
+The opt-in campaign can register disposable runners through the existing bounded
+candidate backend. Its observations never self-certify image qualification.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 from typing import Any
 
 from . import model as _model
 from .backend import ROOT, digest, image_binding
-from .candidate import protected_images, verify_executor
+from .candidate import protected_images, run_campaign, verify_executor
 from .candidate import validate_plan as validate_observation_plan
 
 FAULT_SCENARIOS = (
@@ -128,6 +129,33 @@ def inspect_qualification_plan(
     }
 
 
+def execute_qualification_campaign(
+    plan: dict[str, Any],
+    cfg: dict[str, Any],
+    state_dir: str | Path,
+    *,
+    acknowledge_repository_queue: bool,
+    acknowledge_qualification_scope: bool,
+) -> dict[str, Any]:
+    """Collect bounded live observations; never self-certify acceptance."""
+    if acknowledge_repository_queue is not True or acknowledge_qualification_scope is not True:
+        raise ValueError("Both queue and qualification scope acknowledgments required")
+    inspect_qualification_plan(plan, cfg, state_dir)
+    observation_plan = {key: plan[key] for key in OBSERVATION_FIELDS}
+    raw = run_campaign(observation_plan, state_dir, True)
+    inspect_qualification_plan(plan, cfg, state_dir)
+    return {
+        "status": "blocked",
+        "qualification": "blocked_pending_live_acceptance",
+        "evidence_class": "bounded_candidate_queue_observation",
+        "observation_status": raw["status"],
+        "observation_campaign_id": raw["campaign_id"],
+        "assignment_scope": plan["assignment_scope"],
+        "image_sha256": plan["image_sha256"],
+        "required_scenarios": required_scenarios(cfg),
+    }
+
+
 # Mirror the field names but delegate all observation value checks to its
 # validator. If that schema changes, this one fails closed until reviewed.
 OBSERVATION_FIELDS = frozenset(
@@ -154,11 +182,35 @@ def main() -> int:
     parser.add_argument(
         "--state-dir", type=Path, default=Path.home() / ".local/state/runspindle-fleet"
     )
+    parser.add_argument("--execute", action="store_true")
+    parser.add_argument("--acknowledge-repository-queue", action="store_true")
+    parser.add_argument("--acknowledge-qualification-scope", action="store_true")
     args = parser.parse_args()
     try:
         plan = json.loads(args.plan.read_text())
-        report = inspect_qualification_plan(plan, _model.config(), args.state_dir)
-    except (OSError, ValueError, TypeError, KeyError) as error:
+        cfg = _model.config()
+        if args.execute:
+            validate_qualification_plan(plan, cfg)
+            if not args.acknowledge_repository_queue or not args.acknowledge_qualification_scope:
+                raise ValueError("Both scope acknowledgments required")
+            print(
+                "WARNING: THIS CAMPAIGN REGISTERS EPHEMERAL RUNNERS THAT CAN "
+                "CLAIM ANY MATCHING QUEUED JOB IN THE CONFIGURED REPOSITORIES. "
+                "THE JOB MAY DIFFER FROM A PLANNED ACCEPTANCE SCENARIO. "
+                "A PASSING QUEUE OBSERVATION DOES NOT QUALIFY THE IMAGE. "
+                "THE NORMAL FLEET REMAINS STOPPED AND DRAINED AFTER CLEANUP.",
+                file=sys.stderr,
+            )
+            report = execute_qualification_campaign(
+                plan,
+                cfg,
+                args.state_dir,
+                acknowledge_repository_queue=True,
+                acknowledge_qualification_scope=True,
+            )
+        else:
+            report = inspect_qualification_plan(plan, cfg, args.state_dir)
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
         report = {"status": "blocked", "reason": type(error).__name__}
     print(json.dumps(report, sort_keys=True))
     return 2  # Inspection never qualifies the image.

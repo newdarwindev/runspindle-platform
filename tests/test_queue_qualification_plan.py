@@ -7,6 +7,7 @@ from tests.test_candidate_campaign import plan as observation_plan
 from tools.runner_fleet.model import config
 from tools.runner_fleet.queue_qualification import (
     PROTECTED_IMAGES,
+    execute_qualification_campaign,
     inspect_qualification_plan,
     required_scenarios,
     validate_qualification_plan,
@@ -83,6 +84,39 @@ class QualificationPlanTests(unittest.TestCase):
                 verify_qualified_candidate(p, "/private/state")
             self.assertEqual(sha.call_args.args[0].name, "candidate-" + p["image_source_sha"] + ".json")
             binding.assert_not_called()
+
+    def test_live_campaign_requires_both_acknowledgments_before_reads(self):
+        p = qualification_plan()
+        with (
+            patch("tools.runner_fleet.queue_qualification.inspect_qualification_plan") as inspect,
+            patch("tools.runner_fleet.queue_qualification.run_campaign") as campaign,
+        ):
+            for queue, scope in ((False, True), (True, False), (False, False)):
+                with self.subTest(queue=queue, scope=scope), self.assertRaises(ValueError):
+                    execute_qualification_campaign(
+                        p, config(), "/private/state",
+                        acknowledge_repository_queue=queue,
+                        acknowledge_qualification_scope=scope,
+                    )
+            inspect.assert_not_called()
+            campaign.assert_not_called()
+
+    def test_passing_raw_campaign_still_blocks_qualification(self):
+        p = qualification_plan()
+        with (
+            patch("tools.runner_fleet.queue_qualification.inspect_qualification_plan") as inspect,
+            patch("tools.runner_fleet.queue_qualification.run_campaign", return_value={"status": "passed", "campaign_id": "synthetic"}) as campaign,
+        ):
+            report = execute_qualification_campaign(
+                p, config(), "/private/state",
+                acknowledge_repository_queue=True,
+                acknowledge_qualification_scope=True,
+            )
+            self.assertEqual(inspect.call_count, 2)
+            self.assertEqual(set(campaign.call_args.args[0]), set(observation_plan()))
+        self.assertEqual(report["status"], "blocked")
+        self.assertEqual(report["observation_status"], "passed")
+        self.assertEqual(report["qualification"], "blocked_pending_live_acceptance")
 
 
 if __name__ == "__main__":
