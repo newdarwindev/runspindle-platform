@@ -2,7 +2,7 @@
 
 Status: design input for the queue-scoped a8 candidate. No trial or image
 qualification is claimed. The private selection currently has no live receipts.
-The ledger and final review gate keep all four cells blocked.
+The ledger and final review gate keep all three cells blocked.
 
 ## Current execution boundary
 
@@ -85,16 +85,19 @@ cleanup. Missing or changed logs leave the cell blocked.
 
 ## Manager restart during cleanup
 
-Checkpoint cleanup phases around guest destruction and runner deregistration,
-including the exact guest slot, runner ID/name, and which effects were
-independently observed. On restart, reconcile only campaign-owned resources;
+Candidate cleanup now retains ordered `candidate_guest_destroyed` and
+`candidate_runner_removed` events. The first records the exact slot, runner
+identity, inactive guest observation, and empty slot after guest teardown; the
+second records runner absence after deregistration. Both are durable before
+the resource can become destroyed. On restart, reconcile only campaign-owned resources;
 retry an operation only after its prior effect is known. Preserve all logs and
 raw state. The live trial must interrupt cleanup between two durable effects,
 restart the same campaign, and prove one final destroyed reservation, stopped
 guest, absent runner registration, and no duplicate or foreign teardown.
 
-The current `cleanup_campaign` runs only in the original process's `finally`
-block. It does not provide this crash-resume evidence.
+The current `cleanup_campaign` still runs only in the original process's
+`finally` block. A guarded cleanup recovery command and independent live
+review are still required; these events alone do not fill the cell.
 
 ## Drain and resume
 

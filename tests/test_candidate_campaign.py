@@ -19,6 +19,7 @@ from tools.runner_fleet.candidate import (
     CandidateBackend,
     QueueManager,
     cleanup_campaign,
+    record_cleanup_effect,
     receipts,
     run_campaign,
     settle_campaign_checkpoint,
@@ -54,6 +55,60 @@ def plan() -> dict[str, Any]:
 
 
 class PlanTests(unittest.TestCase):
+    def test_guest_cleanup_boundary_is_durable_after_readback(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "slots" / "0").mkdir(parents=True)
+            state = State(directory)
+            self.addCleanup(state.db.close)
+            resource = state.reserve(
+                {"repository": "runspindle-core", "id": 12},
+                details={"candidate_campaign": "campaign", "runner_id": 13},
+            )
+            state.update(resource, "cleaning")
+            resource = state.active()[0]
+            backend = CandidateBackend(state, plan(), "campaign")
+            observed = {"slot": 0, "resource_id": None,
+                        "ActiveState": "inactive", "MainPID": "0"}
+            with patch("tools.runner_fleet.candidate.Backend.destroy") as destroy, \
+                 patch("tools.runner_fleet.candidate.ROOT", root), \
+                 patch("tools.runner_fleet.candidate.helper", return_value=observed):
+                backend.destroy(resource)
+            destroy.assert_called_once()
+            saved = state.active()[0]["details"]
+            self.assertEqual(saved["candidate_cleanup_stage"], "candidate_guest_destroyed")
+            event = state.db.execute(
+                "SELECT details FROM events WHERE kind='candidate_guest_destroyed'"
+            ).fetchone()
+            self.assertEqual(json.loads(event[0])["runner_id"], 13)
+            with self.assertRaisesRegex(RuntimeError, "phase changed"):
+                record_cleanup_effect(state, resource, "candidate_guest_destroyed", {
+                    "slot": 0, "runner_id": 13,
+                })
+
+    def test_runner_removal_requires_guest_effect_first(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            state = State(directory)
+            self.addCleanup(state.db.close)
+            resource = state.reserve(
+                {"repository": "runspindle-core", "id": 12},
+                details={"candidate_campaign": "campaign", "runner_id": 13},
+            )
+            state.update(resource, "cleaning")
+            resource = state.active()[0]
+            with self.assertRaisesRegex(RuntimeError, "phase changed"):
+                record_cleanup_effect(state, resource, "candidate_runner_removed", {
+                    "runner_id": 13,
+                })
+            record_cleanup_effect(state, resource, "candidate_guest_destroyed", {
+                "slot": 0, "runner_id": 13,
+            })
+            record_cleanup_effect(state, resource, "candidate_runner_removed", {
+                "runner_id": 13, "registration_absent": True,
+            })
+            self.assertEqual(state.active()[0]["details"]["candidate_cleanup_stage"],
+                             "candidate_runner_removed")
+
     def test_settlement_retains_per_campaign_checkpoint_event(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             state = State(directory)
@@ -223,6 +278,22 @@ class QueueTests(unittest.TestCase):
             candidate_sha256=plan()["image_sha256"],
         )
         return cast(dict[str, Any], m.state.active()[0])
+
+    def test_candidate_runner_removal_records_verified_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = self.manager(directory)
+            resource = self.resource(manager)
+            manager.state.update(resource, "cleaning")
+            resource = manager.state.active()[0]
+            record_cleanup_effect(manager.state, resource, "candidate_guest_destroyed", {
+                "slot": resource["slot"], "runner_id": 1,
+            })
+            with patch("tools.runner_fleet.candidate.Manager.remove_registration") as remove, \
+                 patch.object(manager, "registrations", return_value=[]):
+                manager.remove_registration(resource)
+            remove.assert_called_once()
+            self.assertEqual(manager.state.active()[0]["details"]["candidate_cleanup_stage"],
+                             "candidate_runner_removed")
 
     def test_candidate_video_workflow_admitted_without_expanding_normal_fleet(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
