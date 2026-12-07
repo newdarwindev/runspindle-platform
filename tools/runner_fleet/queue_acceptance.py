@@ -1,0 +1,130 @@
+"""Read-only candidate workload ledger; fault acceptance remains blocked.
+
+Selections identify retained raw queue receipts by campaign and resource ID.
+Every selected job is rechecked against its exact GitHub run attempt and log.
+No workload-only result can qualify or promote the image.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+from pathlib import Path
+from typing import Any, Callable
+
+from .model import config
+from .queue_qualification import FAULT_SCENARIOS, validate_qualification_plan
+from .queue_workload_review import live_jobs, live_log, live_run, review_workload
+
+
+def plan_id(plan: dict[str, Any]) -> str:
+    canonical = json.dumps(plan, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(canonical).hexdigest()
+
+
+def workload_scenarios(plan: dict[str, Any]) -> list[str]:
+    return ["platform-ci-push", *(f"repository-validation:{r}" for r in plan["repositories"])]
+
+
+def review_selection(
+    plan: dict[str, Any], selection: dict[str, Any], cfg: dict[str, Any],
+    state_dir: str | Path,
+    *,
+    read_run: Callable[[str, int, int], dict[str, Any]] = live_run,
+    read_jobs: Callable[[str, int, int], list[dict[str, Any]]] = live_jobs,
+    read_log: Callable[[str, int], bytes] = live_log,
+) -> dict[str, Any]:
+    """Report exact workload coverage while never certifying fault scenarios."""
+    validate_qualification_plan(plan, cfg)
+    if (
+        not isinstance(selection, dict)
+        or set(selection) != {"schema_version", "plan_id", "image_sha256", "workloads"}
+        or selection["schema_version"] != 1
+        or selection["plan_id"] != plan_id(plan)
+        or selection["image_sha256"] != plan["image_sha256"]
+        or not isinstance(selection["workloads"], list)
+    ):
+        raise ValueError("Selection is not bound to the exact qualification plan")
+    expected = workload_scenarios(plan)
+    selected: dict[str, dict[str, Any]] = {}
+    used_resources: set[tuple[str, str]] = set()
+    for item in selection["workloads"]:
+        if not isinstance(item, dict) or set(item) != {"scenario", "campaign_id", "resource_id"}:
+            raise ValueError("Invalid workload selection")
+        scenario, campaign_id, resource_id = (item[k] for k in ("scenario", "campaign_id", "resource_id"))
+        if (
+            scenario not in expected
+            or scenario in selected
+            or not isinstance(campaign_id, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", campaign_id)
+            or not isinstance(resource_id, str)
+            or not re.fullmatch(r"[0-9a-f]{32}", resource_id)
+            or (campaign_id, resource_id) in used_resources
+        ):
+            raise ValueError("Duplicate, foreign or malformed workload identity")
+        selected[scenario] = item
+        used_resources.add((campaign_id, resource_id))
+    rows: list[dict[str, Any]] = []
+    used_jobs: set[tuple[str, int, int, int]] = set()
+    for scenario in expected:
+        item = selected.get(scenario)
+        if item is None:
+            rows.append({"scenario": scenario, "status": "blocked", "reason": "No selected live receipt"})
+            continue
+        repository = (
+            cfg["owner"] + "/runspindle-platform"
+            if scenario == "platform-ci-push" else scenario.split(":", 1)[1]
+        )
+        path = Path(state_dir) / f"candidate-queue-{item['campaign_id']}.json"
+        try:
+            if path.is_symlink() or not path.is_file():
+                raise ValueError("Retained campaign receipt unavailable")
+            campaign = json.loads(path.read_text())
+            if campaign.get("campaign_id") != item["campaign_id"]:
+                raise ValueError("Retained campaign identity mismatch")
+            matches = [r for r in campaign.get("receipts", []) if r.get("resource_id") == item["resource_id"]]
+            if len(matches) != 1:
+                raise ValueError("Selected resource receipt is ambiguous or absent")
+            result = review_workload(
+                plan, campaign, matches[0], cfg, state_dir, repository,
+                scenario=scenario, read_run=read_run, read_jobs=read_jobs, read_log=read_log,
+            )
+            result["scenario"] = scenario
+            if result["status"] == "eligible_workload_evidence":
+                identity = (repository, result["run_id"], result["run_attempt"], result["job_id"])
+                if identity in used_jobs:
+                    raise ValueError("Live GitHub job reused for another acceptance cell")
+                used_jobs.add(identity)
+            rows.append(result)
+        except (AttributeError, OSError, ValueError, TypeError, KeyError) as error:
+            rows.append({"scenario": scenario, "status": "blocked", "reason": str(error) if isinstance(error, ValueError) else type(error).__name__})
+    faults = [{"scenario": name, "status": "blocked", "reason": "Independent live fault verifier missing"} for name in FAULT_SCENARIOS]
+    return {
+        "status": "blocked",
+        "qualification": "not_claimed",
+        "image_sha256": plan["image_sha256"],
+        "plan_id": plan_id(plan),
+        "workload_status": "eligible" if all(r["status"] == "eligible_workload_evidence" for r in rows) else "blocked",
+        "workloads": rows,
+        "faults": faults,
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--plan", type=Path, required=True)
+    parser.add_argument("--selection", type=Path, required=True)
+    parser.add_argument("--state-dir", type=Path, default=Path.home() / ".local/state/runspindle-fleet")
+    args = parser.parse_args()
+    try:
+        report = review_selection(json.loads(args.plan.read_text()), json.loads(args.selection.read_text()), config(), args.state_dir)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        report = {"status": "blocked", "qualification": "not_claimed", "reason": type(error).__name__}
+    print(json.dumps(report, sort_keys=True))
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

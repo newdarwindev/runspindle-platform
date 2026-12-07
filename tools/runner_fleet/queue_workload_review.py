@@ -29,6 +29,7 @@ def review_workload(
     cfg: dict[str, Any],
     state_dir: str | Path,
     expected_repository: str,
+    scenario: str | None = None,
     *,
     read_run: Callable[[str, int, int], dict[str, Any]],
     read_jobs: Callable[[str, int, int], list[dict[str, Any]]],
@@ -38,6 +39,18 @@ def review_workload(
     try:
         _require(expected_repository in plan["repositories"], "Repository outside plan")
         target = plan["workload_revisions"][expected_repository]
+        scenario = scenario or f"repository-validation:{expected_repository}"
+        platform_push = scenario == "platform-ci-push"
+        _require(
+            (platform_push and expected_repository.endswith("/runspindle-platform"))
+            or scenario == f"repository-validation:{expected_repository}",
+            "Workload scenario mismatch",
+        )
+        workflow_path = (
+            ".github/workflows/validation.yml" if platform_push else target["workflow_path"]
+        )
+        job_name = "validation / strix-linux-x64" if platform_push else "strix-linux-x64"
+        event = "push" if platform_push else "workflow_dispatch"
         expected_sha = target["sha"]
         _require(bool(re.fullmatch(r"[0-9a-f]{40}", expected_sha)), "Invalid source SHA")
         _require(campaign.get("evidence_class") == "bounded_candidate_queue_observation", "Wrong receipt class")
@@ -72,13 +85,13 @@ def review_workload(
         run_id, attempt, job_id = claim.get("run_id"), claim.get("run_attempt"), claim.get("id")
         _require(all(type(x) is int and x > 0 for x in (run_id, attempt, job_id)), "Claim identity incomplete")
         _require(claim.get("head_sha") == expected_sha and claim.get("source_trusted") is True, "Claim source mismatch")
-        _require(claim.get("workflow_path") == target["workflow_path"], "Wrong workflow")
-        _require(claim.get("event") in ("push", "workflow_dispatch"), "Wrong event")
+        _require(claim.get("workflow_path") == workflow_path, "Wrong workflow")
+        _require(claim.get("event") == event, "Wrong event")
         run = read_run(expected_repository, run_id, attempt)
         _require(run.get("id") == run_id and run.get("run_attempt") == attempt, "GitHub run attempt mismatch")
         _require(run.get("head_sha") == expected_sha and run.get("status") == "completed", "GitHub run state mismatch")
         _require(run.get("path") == claim["workflow_path"], "GitHub workflow mismatch")
-        _require(run.get("event") in ("push", "workflow_dispatch") and run.get("event") == claim["event"], "GitHub event mismatch")
+        _require(run.get("event") == event and run.get("event") == claim["event"], "GitHub event mismatch")
         branch = run.get("head_branch")
         _require(branch == "main" or (isinstance(branch, str) and branch.startswith("ci/")), "GitHub branch untrusted")
         _require(claim.get("head_branch") == branch, "Claimed branch mismatch")
@@ -88,7 +101,7 @@ def review_workload(
         matching = [job for job in jobs if job.get("id") == job_id]
         _require(len(matching) == 1, "Claimed job absent from exact attempt")
         job = matching[0]
-        _require(job.get("name") == "strix-linux-x64", "Wrong lane job")
+        _require(job.get("name") == job_name, "Wrong lane job")
         _require(job.get("runner_id") == receipt.get("registered_runner_id"), "GitHub runner ID mismatch")
         _require(job.get("runner_name") == receipt.get("registered_runner_name"), "GitHub runner name mismatch")
         _require(claim.get("runner_id") == job["runner_id"] and claim.get("runner_name") == job["runner_name"], "Claimed runner mismatch")
@@ -112,6 +125,7 @@ def review_workload(
         "status": "eligible_workload_evidence",
         "qualification": "not_claimed",
         "repository": expected_repository,
+        "scenario": scenario,
         "source_sha": expected_sha,
         "image_sha256": plan["image_sha256"],
         "run_id": run_id,

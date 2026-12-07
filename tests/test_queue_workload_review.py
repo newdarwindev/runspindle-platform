@@ -53,7 +53,7 @@ class WorkloadReviewTests(unittest.TestCase):
                 "run_id": 456, "run_attempt": 2, "id": 789,
                 "head_sha": source, "source_trusted": True,
                 "workflow_path": ".github/workflows/fleet-qualification.yml",
-                "event": "push",
+                "event": "workflow_dispatch",
                 "head_branch": "main",
                 "runner_id": 123, "runner_name": "runspindle-fleet-synthetic",
                 "name": "strix-linux-x64", "status": "completed", "conclusion": "success",
@@ -67,7 +67,7 @@ class WorkloadReviewTests(unittest.TestCase):
         run = {
             "id": 456, "run_attempt": 2, "head_sha": source,
             "status": "completed", "path": ".github/workflows/fleet-qualification.yml",
-            "event": "push", "head_branch": "main",
+            "event": "workflow_dispatch", "head_branch": "main",
             "head_repository": {"full_name": repository},
         }
         job = {
@@ -118,6 +118,27 @@ class WorkloadReviewTests(unittest.TestCase):
             plan = items[0]
             plan["workload_revisions"][items[3]]["sha"] = "b" * 40
             self.assertEqual(self.review(items, directory)["status"], "blocked")
+
+    def test_platform_ci_push_requires_validation_workflow_and_push_event(self):
+        with tempfile.TemporaryDirectory() as directory:
+            plan, campaign, receipt, _, source, run, job, log = self.evidence(directory)
+            repository = "newdarwindev/runspindle-platform"
+            receipt["repository"] = "runspindle-platform"
+            claim = receipt["actual_claim"]
+            claim.update(workflow_path=".github/workflows/validation.yml", event="push",
+                         head_branch="ci/strix-push-validation", name="validation / strix-linux-x64")
+            run.update(path=claim["workflow_path"], event="push",
+                       head_branch=claim["head_branch"], head_repository={"full_name": repository})
+            job["name"] = claim["name"]
+            result = review_workload(
+                plan, campaign, receipt, config(), directory, repository,
+                scenario="platform-ci-push",
+                read_run=lambda *_: run, read_jobs=lambda *_: [job],
+                read_log=lambda *_: log.read_bytes(),
+            )
+            self.assertEqual(result["status"], "eligible_workload_evidence")
+            self.assertEqual(result["scenario"], "platform-ci-push")
+            self.assertEqual(self.review((plan, campaign, receipt, repository, source, run, job, log), directory)["status"], "blocked")
 
 
 if __name__ == "__main__":
