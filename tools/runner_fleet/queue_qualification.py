@@ -80,7 +80,7 @@ def validate_qualification_plan(
         ref = "ci/strix-push-validation" if repository.endswith("/runspindle-platform") else "main"
         workflow = (
             ".github/workflows/candidate-fleet-qualification.yml"
-            if repository.endswith("/technical-explainer-video")
+            if repository.endswith(("/technical-explainer-video", "/runspindle-tether"))
             else ".github/workflows/fleet-qualification.yml"
         )
         if (
