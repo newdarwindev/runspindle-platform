@@ -13,7 +13,7 @@ from tools.runner_fleet.queue_acceptance import plan_id, review_selection
 
 class AcceptanceLedgerTests(unittest.TestCase):
     def selection(self, plan):
-        return {"schema_version": 4, "plan_id": plan_id(plan),
+        return {"schema_version": 5, "plan_id": plan_id(plan),
                 "image_sha256": plan["image_sha256"], "workloads": [], "faults": []}
 
     def test_empty_ledger_blocks_all_live_scenarios(self):
@@ -211,6 +211,43 @@ class AcceptanceLedgerTests(unittest.TestCase):
                 report = review_selection(plan, selection, config(), directory)
             isolation = next(row for row in report["faults"] if row["scenario"] == "guest-freshness-isolation")
             self.assertEqual(isolation["status"], "blocked")
+
+    def test_architecture_negative_control_has_exact_job_identity(self):
+        plan = qualification_plan()
+        selection = self.selection(plan)
+        campaign_id, resource_id = "a" * 32, "b" * 32
+        selection["faults"] = [{
+            "scenario": "incompatible-architecture-exclusion", "campaign_id": campaign_id,
+            "resource_id": resource_id, "selection_event_id": 7,
+            "negative_repository": "newdarwindev/runspindle-host",
+            "negative_run_id": 11, "negative_attempt": 1, "negative_job_id": 21,
+        }]
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / f"candidate-queue-{campaign_id}.json").write_text(json.dumps({
+                "campaign_id": campaign_id, "receipts": [{"resource_id": resource_id}],
+            }))
+            positive = {"repository": "newdarwindev/runspindle-core", "run_id": 10,
+                        "run_attempt": 1, "job_id": 20}
+            negative = {"repository": "newdarwindev/runspindle-host", "run_id": 11,
+                        "run_attempt": 1, "job_id": 21}
+            with patch("tools.runner_fleet.queue_acceptance.review_architecture_exclusion", return_value={
+                "status": "eligible_architecture_exclusion_evidence",
+                "positive_job": positive, "negative_job": negative,
+            }) as review:
+                report = review_selection(plan, selection, config(), directory)
+            review.assert_called_once()
+            architecture = next(row for row in report["faults"]
+                                if row["scenario"] == "incompatible-architecture-exclusion")
+            self.assertEqual(architecture["status"], "eligible_fault_evidence")
+            self.assertEqual(report["fault_status"], "blocked")
+            with patch("tools.runner_fleet.queue_acceptance.review_architecture_exclusion", return_value={
+                "status": "eligible_architecture_exclusion_evidence",
+                "positive_job": positive, "negative_job": positive,
+            }):
+                report = review_selection(plan, selection, config(), directory)
+            architecture = next(row for row in report["faults"]
+                                if row["scenario"] == "incompatible-architecture-exclusion")
+            self.assertEqual(architecture["status"], "blocked")
 
 
 if __name__ == "__main__":
