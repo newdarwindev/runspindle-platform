@@ -2,7 +2,7 @@
 
 Status: design input for the queue-scoped a8 candidate. No trial or image
 qualification is claimed. The private selection currently has no live receipts.
-The ledger and final review gate keep both cells blocked.
+The ledger and final review gate keep every cell without live evidence blocked.
 
 ## Current execution boundary
 
@@ -29,20 +29,37 @@ jobs must remain distinct from the 12 workload and other fault cells.
 
 ## Deliberate failure and fix
 
-Prepare an explicit failing source revision and a later fixed revision on a
-reviewed `ci/*` or protected `main` ref, with the exact workflow path, diff,
-expected failing step, and a unique nonsecret trial marker recorded before
-admission. The current qualification plan pins only one revision per
-repository, so it cannot identify both sides of this trial.
+Prepare an explicit failing source revision and one later fixed revision on a
+reviewed `ci/*` ref. Before either candidate admission, create a private
+manifest with the repository, ref, workflow path, failure and fix commit SHAs,
+unique `RUNSPINDLE_FAULT_...` marker, expected step name, sole changed file,
+and SHA-256 of GitHub's compare patch text. The fixed commit must be known at
+arming time, even if the trial ref still points to the failure commit. Review
+the exact diff and source before arming. The qualification plan still pins the
+normal repository workload revision; the separate arm event binds both fault
+revisions without changing that workload's acceptance target.
 
-Run a bounded candidate campaign at each revision. Retain separate raw
-receipts and complete GitHub run, attempt, job, and log evidence. A reviewer
-must prove the first job failed at the intended step with the marker and
-durable failed cleanup, the second job passed at the fixed SHA with independent
-cleanup, and the fix revision descends from the failure revision with the
-reviewed change. It must reject reruns, unrelated infrastructure failures,
-missing logs, source drift, or reuse of either job in another acceptance cell.
-No failing branch is pushed or job dispatched by this document.
+`runner_fleet.queue_failure_fix_arm --plan PLAN --manifest MANIFEST` inspects
+the candidate and source, checks the inactive controllers and fleet locks, and
+reports eligibility without writing. Its `--execute
+--acknowledge-failure-fix-trial` mode records the exact manifest and plan ID
+as `candidate_failure_fix_armed` before either reservation. This is an
+evidence-recording step only. A separate reviewed live trial admission must
+cover its exact branch pushes, job triggers and bounded candidate campaigns.
+Arming does not grant that admission itself.
+
+Run a bounded candidate campaign on the failure revision and retain its
+blocked-but-clean raw receipt and complete GitHub run, attempt, job and log.
+After independent teardown, fast-forward the same trial ref to the fixed
+revision and run a separate bounded campaign. Select the arm event and both
+campaign/resource IDs in ledger schema 11. The read-only
+`runner_fleet.queue_failure_fix_review` checks the pretrial arm event, exact
+GitHub ref and one-commit, one-file compare patch, both workflow sources and
+marker-bearing files, first-attempt runs, the named failing then passing step,
+both remote and retained logs, ordered reservations, settled campaign
+checkpoints and independent cleanup. Either job reused in another acceptance
+cell blocks the ledger. The command has synthetic tests only. No failing
+branch has been pushed or job dispatched for this trial.
 
 ## Manager restart during work
 

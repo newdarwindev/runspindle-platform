@@ -47,9 +47,8 @@ It requires the exact remote-source preflight to pass before runner registration
 then reuses `runner_fleet.candidate` for admission, guest execution and cleanup,
 then checks the exact image and protected pairs again. It retains the raw
 candidate-queue receipt and always exits 2 with qualification blocked, even if
-that raw observation passed. Deliberate failure/fix and drain/resume still
-need independent fault verifiers; this command is not an image promotion
-procedure.
+that raw observation passed. Its live fault trials remain separate from
+admission under this command; this command is not an image promotion procedure.
 
 The read-only workload ledger takes a private selection of exact campaign and
 resource IDs:
@@ -60,7 +59,7 @@ PYTHONPATH=tools python3 -m runner_fleet.queue_acceptance \
   --selection /absolute/private/workload-selection.json
 ```
 
-The selection binds `schema_version: 9`, the canonical `plan_id`, exact
+The selection binds `schema_version: 11`, the canonical `plan_id`, exact
 `image_sha256`, and distinct `workloads` and `faults` lists of
 `{scenario, campaign_id, resource_id}` records. The capacity/fairness fault
 uses `{scenario, campaign_id, resource_ids: [first, second, third],
@@ -96,8 +95,15 @@ GitHub job spanning that event, a durable per-campaign checkpoint settlement,
 and independent teardown.
 Preserve both logs. Cleanup restart uses the same pinned log shape and requires
 the completed job, guest destruction before process loss, runner removal after
-recovery, a unique settled checkpoint, and independent teardown. The other two fault cells
-remain blocked because they lack independent live verifiers. Their current
+recovery, a unique settled checkpoint, and independent teardown. Drain/resume
+uses a candidate-only pause row and a reservation guard in the same SQLite
+writer transaction. Its read-only verifier requires a durable pause while one
+job is active, a fresh queued observation with no active guest, no reservation
+before resume, and a second distinct job admitted after resume. Deliberate
+failure/fix requires two separately settled campaigns and a pretrial arm event
+that binds the reviewed failing and fixing source revisions. Its read-only
+verifier checks the named failing and passing steps, marker-bearing logs,
+one-file fix patch and complete cleanup. No live trial has been run. The current
 execution gaps and required trial evidence are in
 [STRIX_REMAINING_FAULT_TRIALS.md](STRIX_REMAINING_FAULT_TRIALS.md).
 The command always exits 2 and never qualifies or promotes the image. Run the
@@ -208,9 +214,9 @@ invalidates approval. The plan must never claim exact-run isolation.
    `queue_acceptance.py` ledger aggregates these checks for the platform push
    and eleven repository workloads, independently rechecks each workload's
    released reservation, stopped guest and removed GitHub runner, rejects
-   duplicate resource/job identities, and keeps the other six fault cells
-   blocked. Independent fault verifiers and a final acceptance verdict remain
-   to be implemented.
+   duplicate resource/job identities, and keeps every unselected fault cell
+   blocked. All ten fault cells have independent read-only verifiers; all live
+   trial evidence remains to be collected.
    `queue_capacity_review.py` can independently confirm that two distinct
    attributed jobs occupied both guest slots at the same time: it compares
    GitHub job intervals, durable running and cleanup events, and each guest's

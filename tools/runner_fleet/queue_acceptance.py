@@ -20,6 +20,8 @@ from .queue_cancellation_review import review_cancellation
 from .queue_drain_review import review_drain_resume
 from .queue_cleanup_review import review_cleanup
 from .queue_fairness_review import review_fairness
+from .queue_failure_fix_arm import validate_manifest
+from .queue_failure_fix_review import review_failure_fix
 from .queue_guest_loss_review import review_guest_loss
 from .queue_isolation_review import review_isolation
 from .queue_qualification import FAULT_SCENARIOS, validate_qualification_plan
@@ -51,7 +53,7 @@ def review_selection(
     if (
         not isinstance(selection, dict)
         or set(selection) != {"schema_version", "plan_id", "image_sha256", "workloads", "faults"}
-        or selection["schema_version"] != 10
+        or selection["schema_version"] != 11
         or selection["plan_id"] != plan_id(plan)
         or selection["image_sha256"] != plan["image_sha256"]
         or not isinstance(selection["workloads"], list)
@@ -88,6 +90,7 @@ def review_selection(
         restart_work = scenario == "manager-restart-during-work"
         restart_cleanup = scenario == "manager-restart-during-cleanup"
         drain = scenario == "drain-resume"
+        failure_fix = scenario == "deliberate-failure-fix"
         expected_keys = ({"scenario", "campaign_id", "resource_ids", "selection_event_id"}
                          if fairness else {"scenario", "campaign_id", "resource_ids"}
                          if isolation else {"scenario", "campaign_id", "resource_id",
@@ -99,6 +102,9 @@ def review_selection(
                          {"scenario", "campaign_id", "resource_ids", "pause_event_id",
                           "queue_event_id", "resume_event_id"}
                          if drain else
+                         {"scenario", "campaign_id", "resource_id", "failure_campaign_id",
+                          "failure_resource_id", "arm_event_id", "manifest"}
+                         if failure_fix else
                          {"scenario", "campaign_id", "resource_id"})
         if set(item) != expected_keys:
             raise ValueError("Invalid fault selection")
@@ -118,6 +124,15 @@ def review_selection(
                               or item["selection_event_id"] <= 0))
             or (drain and any(type(item[key]) is not int or item[key] <= 0 for key in
                               ("pause_event_id", "queue_event_id", "resume_event_id")))
+            or (failure_fix and (
+                not isinstance(item["failure_campaign_id"], str)
+                or not re.fullmatch(r"[0-9a-f]{32}", item["failure_campaign_id"])
+                or not isinstance(item["failure_resource_id"], str)
+                or not re.fullmatch(r"[0-9a-f]{32}", item["failure_resource_id"])
+                or item["failure_campaign_id"] == campaign_id
+                or (item["failure_campaign_id"], item["failure_resource_id"]) in used_resources
+                or type(item["arm_event_id"]) is not int or item["arm_event_id"] <= 0
+            ))
             or (architecture and (
                 type(item["selection_event_id"]) is not int or item["selection_event_id"] <= 0
                 or item["negative_repository"] not in plan["repositories"]
@@ -126,6 +141,9 @@ def review_selection(
             ))
         ):
             raise ValueError("Duplicate, foreign or malformed fault identity")
+        if failure_fix:
+            validate_manifest(item["manifest"], plan)
+            used_resources.add((item["failure_campaign_id"], item["failure_resource_id"]))
         selected_faults[scenario] = item
         used_resources.update((campaign_id, identity) for identity in resource_ids)
     rows: list[dict[str, Any]] = []
@@ -177,7 +195,7 @@ def review_selection(
         item = selected_faults.get(name)
         if name not in ("registration-cleanup", "cancellation", "guest-loss", "two-slot-capacity-fairness", "guest-freshness-isolation",
                         "incompatible-architecture-exclusion", "manager-restart-during-work",
-                        "manager-restart-during-cleanup", "drain-resume"):
+                        "manager-restart-during-cleanup", "drain-resume", "deliberate-failure-fix"):
             faults.append({"scenario": name, "status": "blocked", "reason": "Independent live fault verifier missing"})
             continue
         if item is None:
@@ -285,6 +303,30 @@ def review_selection(
                     read_run=read_run, read_jobs=read_jobs, read_log=read_log,
                 )
                 if result["status"] == "eligible_drain_resume_evidence":
+                    identities = [(row["repository"], row["run_id"], row["run_attempt"], row["job_id"])
+                                  for row in result["jobs"]]
+                    if len(identities) != 2 or len(set(identities)) != 2 or any(
+                        identity in used_jobs for identity in identities
+                    ):
+                        raise ValueError("Live GitHub job reused for another acceptance cell")
+                    used_jobs.update(identities)
+                    result["status"] = "eligible_fault_evidence"
+            elif name == "deliberate-failure-fix":
+                fixed = [r for r in campaign.get("receipts", []) if r.get("resource_id") == item["resource_id"]]
+                failure_path = Path(state_dir) / f"candidate-queue-{item['failure_campaign_id']}.json"
+                if (len(fixed) != 1 or failure_path.is_symlink() or not failure_path.is_file()):
+                    raise ValueError("Failure/fix campaign receipt unavailable")
+                failed_campaign = json.loads(failure_path.read_text())
+                failed = [r for r in failed_campaign.get("receipts", [])
+                          if r.get("resource_id") == item["failure_resource_id"]]
+                if len(failed) != 1:
+                    raise ValueError("Selected deliberate failure resource unavailable")
+                result = review_failure_fix(
+                    plan, item["manifest"], item["arm_event_id"],
+                    failed_campaign, failed[0], campaign, fixed[0], cfg, state_dir,
+                    read_run=read_run, read_jobs=read_jobs, read_log=read_log,
+                )
+                if result["status"] == "eligible_failure_fix_evidence":
                     identities = [(row["repository"], row["run_id"], row["run_attempt"], row["job_id"])
                                   for row in result["jobs"]]
                     if len(identities) != 2 or len(set(identities)) != 2 or any(
