@@ -167,6 +167,12 @@ class State:
                         or control.get("campaign_id") != candidate_campaign_id
                         or control.get("paused") is not False):
                     raise CandidateAdmissionPaused("Candidate admission paused or control changed")
+                made = control.get("reservations_made", 0)
+                limit = control.get("max_reservations")
+                if (type(made) is not int or made < 0
+                        or limit is not None and (type(limit) is not int or limit != 1)
+                        or limit is not None and made >= limit):
+                    raise CandidateAdmissionPaused("Candidate reservation limit reached or changed")
             occupied = self.active()
             if len(occupied) >= capacity:
                 raise RuntimeError("Capacity exhausted, including uncertain resources")
@@ -214,6 +220,11 @@ class State:
                 "reserved",
                 {"job": job, "slot": slot, "binding": binding or {}},
             )
+            if candidate_campaign_id is not None:
+                self.db.execute(
+                    "UPDATE control SET value=? WHERE key='candidate_drain_control'",
+                    (json.dumps(control | {"reservations_made": made + 1}),),
+                )
         return next(r for r in self.active() if r["id"] == identity)
 
     def _event(self, identity: Any, kind: Any, details: Any) -> None:

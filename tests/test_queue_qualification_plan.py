@@ -164,6 +164,39 @@ class QualificationPlanTests(unittest.TestCase):
             )
             self.assertEqual(campaign.call_args.kwargs["cleanup_hold_seconds"], 60)
 
+    def test_single_reservation_trial_requires_separate_ack(self):
+        p = qualification_plan()
+        with (
+            patch("tools.runner_fleet.queue_qualification.inspect_qualification_plan") as inspect,
+            patch("tools.runner_fleet.queue_qualification.run_campaign") as campaign,
+        ):
+            for trial, ack in ((True, False), (False, True)):
+                with self.subTest(trial=trial, ack=ack), self.assertRaisesRegex(ValueError, "single-reservation"):
+                    execute_qualification_campaign(
+                        p, config(), "/private/state",
+                        acknowledge_repository_queue=True,
+                        acknowledge_qualification_scope=True,
+                        single_reservation_trial=trial,
+                        acknowledge_single_reservation_trial=ack,
+                    )
+            inspect.assert_not_called()
+            campaign.assert_not_called()
+        with (
+            patch("tools.runner_fleet.queue_qualification.inspect_qualification_plan"),
+            patch("tools.runner_fleet.queue_workflow_preflight.inspect_remote_workflows",
+                  return_value={"status": "source_preflight_passed"}),
+            patch("tools.runner_fleet.queue_qualification.run_campaign",
+                  return_value={"status": "blocked", "campaign_id": "synthetic"}) as campaign,
+        ):
+            execute_qualification_campaign(
+                p, config(), "/private/state",
+                acknowledge_repository_queue=True,
+                acknowledge_qualification_scope=True,
+                single_reservation_trial=True,
+                acknowledge_single_reservation_trial=True,
+            )
+            self.assertEqual(campaign.call_args.kwargs["max_reservations"], 1)
+
     def test_blocked_remote_sources_never_register_candidate_runners(self):
         p = qualification_plan()
         with (

@@ -533,6 +533,22 @@ class QueueTests(unittest.TestCase):
             resource = manager.reserve_job({"repository": "runspindle-platform", "id": 44})
             self.assertEqual(resource["requested_job"], 44)
 
+    def test_single_reservation_cap_survives_destroyed_resource(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = self.manager(directory)
+            manager.state.set("candidate_drain_control", {
+                "campaign_id": "campaign", "paused": False,
+                "max_reservations": 1, "reservations_made": 0,
+            })
+            first = manager.reserve_job({"repository": "runspindle-platform", "id": 44})
+            self.assertEqual(manager.state.get("candidate_drain_control")["reservations_made"], 1)
+            manager.state.update(first, "destroyed")
+            self.assertFalse(manager.can_admit())
+            with self.assertRaises(_state.CandidateAdmissionPaused):
+                manager.reserve_job({"repository": "runspindle-core", "id": 45})
+            self.assertEqual(manager.state.get("candidate_drain_control")["reservations_made"], 1)
+            self.assertEqual(manager.state.active(), [])
+
     def test_paused_tick_records_fresh_queued_job_without_admission(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             manager = self.manager(directory)

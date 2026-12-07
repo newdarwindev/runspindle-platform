@@ -50,6 +50,12 @@ Arming does not grant that admission itself.
 
 Run a bounded candidate campaign on the failure revision and retain its
 blocked-but-clean raw receipt and complete GitHub run, attempt, job and log.
+Use `--single-reservation-trial --acknowledge-single-reservation-trial` for
+each campaign. This stores a one-reservation limit in the candidate control
+row and checks it in the same SQLite writer transaction as reservation, so a
+later queued job cannot use the other slot in that campaign. It still cannot
+choose which compatible repository job claims the single runner; inspect the
+exact queue and stop if a different job is assigned.
 After independent teardown, fast-forward the same trial ref to the fixed
 revision and run a separate bounded campaign. Select the arm event and both
 campaign/resource IDs in ledger schema 11. The read-only

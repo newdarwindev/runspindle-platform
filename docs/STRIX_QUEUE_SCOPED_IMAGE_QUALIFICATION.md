@@ -103,7 +103,9 @@ before resume, and a second distinct job admitted after resume. Deliberate
 failure/fix requires two separately settled campaigns and a pretrial arm event
 that binds the reviewed failing and fixing source revisions. Its read-only
 verifier checks the named failing and passing steps, marker-bearing logs,
-one-file fix patch and complete cleanup. No live trial has been run. The current
+one-file fix patch and complete cleanup. Its opt-in one-reservation candidate
+cap limits each fault campaign to one runner while retaining repository-wide
+assignment checks. No live trial has been run. The current
 execution gaps and required trial evidence are in
 [STRIX_REMAINING_FAULT_TRIALS.md](STRIX_REMAINING_FAULT_TRIALS.md).
 The command always exits 2 and never qualifies or promotes the image. Run the

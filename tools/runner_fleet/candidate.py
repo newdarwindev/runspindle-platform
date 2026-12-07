@@ -489,11 +489,15 @@ GUEST
         hold = getattr(self.backend, "cleanup_hold_seconds", 0)
         hold_enabled = type(hold) is int and hold > 0
         control = self.state.get("candidate_drain_control")
+        limit = control.get("max_reservations") if isinstance(control, dict) else None
+        made = control.get("reservations_made", 0) if isinstance(control, dict) else -1
         return (
             not self.stopping
             and isinstance(control, dict)
             and control.get("campaign_id") == self.backend.campaign_id
             and control.get("paused") is False
+            and type(made) is int and made >= 0
+            and (limit is None or (type(limit) is int and limit == 1 and made < limit))
             and self.clock() < self.admission_end
             and not self.state.get("error")
             and not (hold_enabled and (getattr(self.backend, "cleanup_hold_used", False) is True
@@ -795,7 +799,7 @@ def run_campaign(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     budget: Callable[[float], ContextManager[None]] = time_budget,
-    *, cleanup_hold_seconds: int = 0,
+    *, cleanup_hold_seconds: int = 0, max_reservations: int | None = None,
 ) -> dict[str, Any]:
     if acknowledge is not True:
         raise ValueError(
@@ -805,6 +809,10 @@ def run_campaign(
     validate_plan(plan, cfg)
     if type(cleanup_hold_seconds) is not int or not 0 <= cleanup_hold_seconds <= 90:
         raise ValueError("Invalid bounded cleanup fault hold")
+    if max_reservations is not None and (type(max_reservations) is not int or max_reservations != 1):
+        raise ValueError("Only one-reservation trial cap is supported")
+    if cleanup_hold_seconds and max_reservations is not None:
+        raise ValueError("Cleanup interruption and single-reservation trial are distinct")
     verify_image(plan, directory)
     execution_identity = verify_executor(plan)
     campaign_id = uuid.uuid4().hex
@@ -858,6 +866,8 @@ def run_campaign(
             state.set("candidate_campaign_checkpoint", checkpoint)
             state.set("candidate_drain_control", {
                 "campaign_id": campaign_id, "paused": False,
+                "max_reservations": max_reservations,
+                "reservations_made": 0,
                 "changed_unix": time.time(),
             })
             emit_campaign_marker("start", {
@@ -899,6 +909,10 @@ def run_campaign(
                             reason = "uncertain_lifecycle"
                             break
                         if clock() >= manager.admission_end and not state.active():
+                            break
+                        if (max_reservations is not None
+                                and state.get("candidate_drain_control", {}).get("reservations_made") == max_reservations
+                                and not state.active()):
                             break
                         if cleanup_hold_seconds and manager.backend.cleanup_hold_used and not state.active():
                             break
