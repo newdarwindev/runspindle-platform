@@ -163,6 +163,13 @@ def execute_qualification_campaign(
     if acknowledge_repository_queue is not True or acknowledge_qualification_scope is not True:
         raise ValueError("Both queue and qualification scope acknowledgments required")
     inspect_qualification_plan(plan, cfg, state_dir)
+    # Import locally to avoid a module cycle: source preflight uses this plan
+    # validator, while the opt-in execution path must enforce the source gate.
+    from .queue_workflow_preflight import inspect_remote_workflows
+
+    source = inspect_remote_workflows(plan, cfg)
+    if source["status"] != "source_preflight_passed":
+        raise ValueError("Exact remote qualification workflow preflight blocked")
     observation_plan = {key: plan[key] for key in OBSERVATION_FIELDS}
     raw = run_campaign(observation_plan, state_dir, True)
     inspect_qualification_plan(plan, cfg, state_dir)

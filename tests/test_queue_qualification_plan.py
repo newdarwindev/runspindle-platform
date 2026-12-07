@@ -117,6 +117,7 @@ class QualificationPlanTests(unittest.TestCase):
         with (
             patch("tools.runner_fleet.queue_qualification.inspect_qualification_plan") as inspect,
             patch("tools.runner_fleet.queue_qualification.run_campaign", return_value={"status": "passed", "campaign_id": "synthetic"}) as campaign,
+            patch("tools.runner_fleet.queue_workflow_preflight.inspect_remote_workflows", return_value={"status": "source_preflight_passed"}) as preflight,
         ):
             report = execute_qualification_campaign(
                 p, config(), "/private/state",
@@ -124,10 +125,26 @@ class QualificationPlanTests(unittest.TestCase):
                 acknowledge_qualification_scope=True,
             )
             self.assertEqual(inspect.call_count, 2)
+            preflight.assert_called_once()
             self.assertEqual(set(campaign.call_args.args[0]), set(observation_plan()))
         self.assertEqual(report["status"], "blocked")
         self.assertEqual(report["observation_status"], "passed")
         self.assertEqual(report["qualification"], "blocked_pending_live_acceptance")
+
+    def test_blocked_remote_sources_never_register_candidate_runners(self):
+        p = qualification_plan()
+        with (
+            patch("tools.runner_fleet.queue_qualification.inspect_qualification_plan"),
+            patch("tools.runner_fleet.queue_workflow_preflight.inspect_remote_workflows", return_value={"status": "blocked"}),
+            patch("tools.runner_fleet.queue_qualification.run_campaign") as campaign,
+        ):
+            with self.assertRaisesRegex(ValueError, "remote qualification workflow preflight blocked"):
+                execute_qualification_campaign(
+                    p, config(), "/private/state",
+                    acknowledge_repository_queue=True,
+                    acknowledge_qualification_scope=True,
+                )
+            campaign.assert_not_called()
 
 
 if __name__ == "__main__":
