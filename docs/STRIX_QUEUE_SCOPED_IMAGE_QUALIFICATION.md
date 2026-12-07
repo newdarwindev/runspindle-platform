@@ -1,7 +1,7 @@
 # Queue-scoped Strix candidate qualification
 
-Status: design for review with a read-only plan inspection gate; no live executor,
-image acceptance or activation is claimed.
+Status: design for review with read-only plan inspection and a bounded candidate
+observation wrapper. Image acceptance and activation are not claimed.
 `runner_fleet.candidate` and its existing acknowledgment plan authorize only
 bounded repository queue observation. A passing observation receipt explicitly
 leaves `rollout_qualification: not_claimed`.
@@ -14,6 +14,21 @@ PYTHONPATH=tools python3 -m runner_fleet.queue_qualification --plan /absolute/pr
 
 It exits 2 even when the plan and bytes match. Running it on the existing
 queue-observation plan exits blocked before digest reads.
+
+After reviewing the exact private plan and its repository-wide assignment
+warning, the bounded observation wrapper is invoked with both acknowledgments:
+
+```sh
+PYTHONPATH=tools python3 -m runner_fleet.queue_qualification \
+  --plan /absolute/private/qualification-plan.json --execute \
+  --acknowledge-repository-queue --acknowledge-qualification-scope
+```
+
+It reuses `runner_fleet.candidate` for admission, guest execution and cleanup,
+then checks the exact image and protected pairs again. It retains the raw
+candidate-queue receipt and always exits 2 with qualification blocked, even if
+that raw observation passed. The full acceptance ledger and scenario executor
+below remain unimplemented; this command is not an image promotion procedure.
 
 ## Assignment and approval
 
@@ -37,10 +52,11 @@ invalidates approval. The plan must never claim exact-run isolation.
 
 ## Required procedure and gates
 
-1. Complete the distinct qualification command. The initial schema validator
+1. Complete the distinct qualification acceptance command. The schema validator
    in `tools/runner_fleet/queue_qualification.py` rejects an observation plan,
    requires ordered scenario and rollback pins, and checks actual candidate,
-   executor and protected-pair digests. It has no execution path.
+   executor and protected-pair digests. Its opt-in execution path collects
+   bounded queue observations only.
    Keep the candidate observation command and receipt semantics unchanged. Refuse a
    reused observation plan, ambiguous claim, dirty executor, active manager,
    occupied or uncertain capacity, or undrained state. Hold the fleet lock.
