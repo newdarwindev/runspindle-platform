@@ -48,6 +48,7 @@ def review_isolation(
             artifact = receipt.get("isolation_log")
             if (not isinstance(artifact, dict) or artifact.get("path") != str(path)
                     or path.is_symlink() or not path.is_file()
+                    or path.stat().st_size > 4096
                     or digest(path) != artifact.get("sha256")):
                 return blocked("Retained raw isolation probe unavailable or changed")
             raw = json.loads(path.read_text())
@@ -79,6 +80,7 @@ def review_isolation(
                 if (row["phase"] != "destroyed" or row["slot"] not in (0, 1)
                         or detail.get("candidate_campaign") != campaign["campaign_id"]
                         or detail.get("candidate_sha256") != plan["image_sha256"]
+                        or detail.get("isolation") != receipt.get("isolation")
                         or len(probe_events) != 1 or not running or not cleaning):
                     return blocked("Durable simultaneous probe unavailable")
                 proof = json.loads(probe_events[0]["details"])["cross_guest_probe"]
