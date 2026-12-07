@@ -82,6 +82,17 @@ The command always exits 2 and never qualifies or promotes the image. Run the
 image/rollback inspector separately before treating its workload result as
 current evidence.
 
+The final read-only gate accepts the same plan and selection paths:
+
+```sh
+PYTHONPATH=tools python3 -m runner_fleet.queue_final_review \
+  --plan /absolute/private/qualification-plan.json \
+  --selection /absolute/private/workload-selection.json
+```
+
+It reports eligibility for owner review only after every live cell and idle
+host check passes; it never qualifies or promotes the image.
+
 For a retained resource, `runner_fleet.queue_cleanup_review --campaign PATH
 --resource-id ID` independently reopens fleet SQLite read-only and checks the
 destroyed reservation and teardown events, observes the host slot, and pages
@@ -184,6 +195,14 @@ invalidates approval. The plan must never claim exact-run isolation.
    reservation and cleanup, and rejects any candidate reservation or runner
    claim for the Mac job. The ledger can mark that cell eligible from a
    separately selected live trial; it does not qualify the image.
+   `queue_final_review.py` is the read-only gate after every cell has live
+   evidence. It repeats the exact image, rollback and remote-source inspections,
+   requires the complete eligible matrix, checks durable drain and reservation
+   state, both stopped guest slots, inactive controllers, and no fleet or direct
+   runner registrations in the configured repositories. Its possible success
+   result is eligibility for a separate owner image review, never image
+   qualification or promotion. With the remaining fault cells blocked, it
+   returns blocked.
    Technical Explainer Video and Tether retain their existing run-specific direct
    workflows; their separate manual `candidate-fleet-qualification.yml` workflows
    are the planned queue-scoped workloads. Tether's workflow must reach a
