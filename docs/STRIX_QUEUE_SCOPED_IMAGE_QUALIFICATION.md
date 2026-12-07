@@ -88,7 +88,8 @@ guests, raw boot probes and a simultaneous peer challenge. Architecture
 exclusion requires an incompatible ARM64 job observed beside a selected Strix
 job, with no candidate reservation or runner claim. The manager restart during
 work fault pins the original and recovery process logs by absolute path,
-SHA-256 and size under `candidate-process-logs/<campaign_id>/before.log` and
+SHA-256 and size under one pre-created private
+`candidate-process-logs/trial-<32-hex>/` directory as `before.log` and
 `after.log`. Its read-only verifier requires distinct process markers, one
 durable recovery event between an in-progress claim and cleanup, the same
 GitHub job spanning that event, a closed checkpoint, and independent teardown.
