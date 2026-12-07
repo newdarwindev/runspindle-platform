@@ -1,5 +1,6 @@
 """Synthetic queue-campaign checks; never touch real services, guests or accounts."""
 
+import json
 import sys
 import tempfile
 import time
@@ -256,6 +257,37 @@ class QueueTests(unittest.TestCase):
             self.assertEqual(queue, observed)
             self.assertEqual(queue[0]["head_repository"], "newdarwindev/technical-explainer-video")
             self.assertEqual(m.select_jobs(queue, [], 0, False)[0], queue)
+
+    def test_competing_repository_selection_retains_policy_snapshot(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            m = self.manager(directory)
+            queue = [
+                {"repository": repo, "id": index + 41, "run_id": index + 51,
+                 "run_attempt": 1, "head_sha": "a" * 40,
+                 "created_at": "2026-12-07T12:00:00Z",
+                 "labels": config()["lanes"]["strix-linux-x64"]["labels"]}
+                for index, repo in enumerate(("runspindle-core", "runspindle-host"))
+            ]
+            selected, cursor = m.select_jobs(queue, [], 0, False)
+            self.assertEqual(selected, queue)
+            self.assertEqual(m.select_jobs(queue, [], 0, False)[0], queue)
+            events = m.state.db.execute(
+                "SELECT kind,details FROM events WHERE kind='candidate_selection'"
+            ).fetchall()
+            self.assertEqual(len(events), 1)
+            snapshot = json.loads(events[0]["details"])
+            self.assertEqual(snapshot["campaign_id"], "campaign")
+            self.assertEqual([j["id"] for j in snapshot["queue"]], [41, 42])
+            self.assertEqual([j["id"] for j in snapshot["selected"]], [41, 42])
+            self.assertEqual(snapshot["cursor_before"], 0)
+            self.assertEqual(snapshot["cursor_after_policy"], cursor)
+            self.assertEqual(snapshot["reservation"], "not_claimed")
+            self.assertEqual(m.state.active(), [])
+            oversized = [queue[index % 2] | {"id": index + 100} for index in range(101)]
+            m.select_jobs(oversized, [], 0, False)
+            self.assertEqual(m.state.db.execute(
+                "SELECT count(*) FROM events WHERE kind='candidate_selection'"
+            ).fetchone()[0], 1)
 
     def test_admission_honors_deadline_error_uncertainty_without_clearing_drain(
         self,

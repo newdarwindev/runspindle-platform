@@ -144,7 +144,12 @@ invalidates approval. The plan must never claim exact-run isolation.
    GitHub job intervals, durable running and cleanup events, and each guest's
    independent teardown. Its result is capacity overlap evidence only. The
    `two-slot-capacity-fairness` fault cell stays blocked until live queue order
-   and scheduler choice prove fairness as well.
+   and scheduler choice prove fairness as well. Candidate scheduling now retains
+   a compact `candidate_selection` event when at least two repositories compete;
+   it records the observed queue, cursor and policy proposal before memory and
+   reservation checks. It retains at most 100 queued identities and skips
+   unchanged snapshots. A proposal is not evidence of admission or fairness
+   by itself; the later reviewer must match it to actual reservations and jobs.
    Technical Explainer Video and Tether retain their existing run-specific direct
    workflows; their separate manual `candidate-fleet-qualification.yml` workflows
    are the planned queue-scoped workloads. Tether's workflow must reach a

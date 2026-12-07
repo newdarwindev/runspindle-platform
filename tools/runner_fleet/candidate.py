@@ -235,6 +235,7 @@ class QueueManager(Manager):
         self.assignment_watch: dict[str, set[tuple[int, int]]] = {
             repo: set() for repo in cfg["repositories"]
         }
+        self._last_selection_snapshot: str | None = None
         self.arm_deadline = lambda: None
 
     def reserve_job(
@@ -267,10 +268,34 @@ class QueueManager(Manager):
 
     def select_jobs(self, queue, active, cursor, drained):
         """Admit the candidate-specific public workflow on trusted main only."""
-        return _model.choose_jobs(
+        selected, next_cursor = _model.choose_jobs(
             self.cfg, "strix", queue, active, cursor, drained,
             candidate_video_workflow=True,
         )
+        if selected and len(queue) <= 100 and len({job["repository"] for job in queue}) >= 2:
+            # A policy proposal is not a reservation: the later memory gate may
+            # decline it. Keep the competing queue/cursor for a live fairness
+            # reviewer to compare with actual durable reservation events.
+            def identity(job: dict[str, Any]) -> dict[str, Any]:
+                return {key: job.get(key) for key in
+                        ("repository", "id", "run_id", "run_attempt", "head_sha", "created_at")}
+
+            snapshot = {
+                "campaign_id": self.backend.campaign_id,
+                "image_sha256": self.backend.plan["image_sha256"],
+                "queue": [identity(job) for job in queue],
+                "active": [resource["id"] for resource in active],
+                "cursor_before": cursor,
+                "selected": [identity(job) for job in selected],
+                "cursor_after_policy": next_cursor,
+                "reservation": "not_claimed",
+            }
+            encoded = json.dumps(snapshot, sort_keys=True, separators=(",", ":"))
+            if encoded != self._last_selection_snapshot:
+                with self.state.transaction():
+                    self.state._event(None, "candidate_selection", snapshot)
+                self._last_selection_snapshot = encoded
+        return selected, next_cursor
 
     def inventory(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         # Inventory all eligible-server observations, including untrusted runs,
