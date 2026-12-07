@@ -96,8 +96,14 @@ restart the same campaign, and prove one final destroyed reservation, stopped
 guest, absent runner registration, and no duplicate or foreign teardown.
 
 The current `cleanup_campaign` still runs only in the original process's
-`finally` block. A guarded cleanup recovery command and independent live
-review are still required; these events alone do not fill the cell.
+`finally` block. The read-only `runner_fleet.queue_cleanup_recovery_preflight`
+requires one exact cleaning reservation, the ordered effects, an inactive
+empty guest slot, the expected runner inventory, and the completed trusted
+job. The separately acknowledged `runner_fleet.queue_cleanup_resume` command
+can finish only that existing runner removal and reservation; it never replays
+guest destruction or admits work. Both have synthetic tests. An independent
+live reviewer and an approved interruption trial are still required; these
+paths alone do not fill the cell.
 
 ## Drain and resume
 
