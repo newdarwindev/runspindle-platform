@@ -37,7 +37,8 @@ PYTHONPATH=tools python3 -m runner_fleet.queue_qualification \
   --acknowledge-repository-queue --acknowledge-qualification-scope
 ```
 
-It reuses `runner_fleet.candidate` for admission, guest execution and cleanup,
+It requires the exact remote-source preflight to pass before runner registration,
+then reuses `runner_fleet.candidate` for admission, guest execution and cleanup,
 then checks the exact image and protected pairs again. It retains the raw
 candidate-queue receipt and always exits 2 with qualification blocked, even if
 that raw observation passed. The full acceptance ledger and scenario executor
