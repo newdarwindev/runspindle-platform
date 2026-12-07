@@ -59,6 +59,7 @@ class DrainControlTests(unittest.TestCase):
                 "SELECT id,details FROM events WHERE kind='candidate_admission_paused'"
             ).fetchone()
             self.assertEqual(json.loads(first[1])["active_resources"], 0)
+            self.assertEqual(state.get("candidate_drain_control")["transition_event_id"], first[0])
             other = state.reserve({"repository": "runspindle-platform", "id": 13})
             with self.assertRaisesRegex(RuntimeError, "active candidate resources"):
                 change_drain(p, directory, pause=False, execute=True,
@@ -72,6 +73,7 @@ class DrainControlTests(unittest.TestCase):
             ).fetchone()[0]
             self.assertLess(first[0], second)
             self.assertFalse(state.get("candidate_drain_control")["paused"])
+            self.assertEqual(state.get("candidate_drain_control")["transition_event_id"], second)
             state.reserve({"repository": "runspindle-platform", "id": 14},
                           candidate_campaign_id=campaign_id)
 
