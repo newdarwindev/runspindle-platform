@@ -323,6 +323,20 @@ class QueueTests(unittest.TestCase):
             self.assertTrue(report["runner_binding_matches"])
             self.assertEqual(report["job_steps"], [])
 
+    def test_receipt_binds_retained_github_log_without_rewriting_it(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            m = self.manager(d)
+            r = self.resource(m)
+            path = Path(d) / "resources" / r["id"] / "github-job.log"
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"synthetic GitHub job log\n")
+            first = receipts(m.state, "campaign")[0]
+            self.assertEqual(first["github_job_log"]["path"], str(path))
+            self.assertEqual(first["github_job_log"]["size"], path.stat().st_size)
+            self.assertEqual(path.read_bytes(), b"synthetic GitHub job log\n")
+            path.unlink()
+            self.assertIsNone(receipts(m.state, "campaign")[0]["github_job_log"])
+
     def test_assignment_with_wrong_runner_identity_fences_candidate(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             manager = self.manager(d)
