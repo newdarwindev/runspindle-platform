@@ -1,5 +1,6 @@
 """Synthetic queue-campaign checks; never touch real services, guests or accounts."""
 
+import hashlib
 import json
 import sys
 import tempfile
@@ -812,6 +813,10 @@ class LifecycleTests(unittest.TestCase):
             self.assertEqual(result["reason"], "cleanup_uncertain")
             self.assertFalse(result["ready_for_operator_restore"])
             self.assertEqual(result["receipts"][0]["phase"], "uncertain")
+            reopened = State(d)
+            self.assertEqual(reopened.get("candidate_campaign_checkpoint")["phase"],
+                             "needs_recovery")
+            reopened.db.close()
 
     def test_successful_claim_with_blocked_lifecycle_cannot_pass(self) -> None:
         clock_values = iter([0, 0, 0, 1201])
@@ -883,7 +888,44 @@ class LifecycleTests(unittest.TestCase):
                 backend.return_value.create.assert_not_called()
             state = State(d)
             self.assertTrue(state.get("drained"))
+            self.assertIsNone(state.get("candidate_campaign_checkpoint"))
             state.db.close()
+
+    def test_unresolved_checkpoint_blocks_new_campaign_before_idle_readback(self) -> None:
+        for phase in ("active", "needs_recovery"):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory() as directory:
+                state = State(directory)
+                state.set("drained", True)
+                state.set("candidate_campaign_checkpoint", {
+                    "schema_version": 1, "campaign_id": "a" * 32, "phase": phase,
+                })
+                state.db.close()
+                with (
+                    patch("tools.runner_fleet.candidate.verify_executor", return_value={"source_sha": "1" * 40}),
+                    patch("tools.runner_fleet.candidate.verify_image"),
+                    patch("tools.runner_fleet.candidate.idle_host") as idle,
+                ):
+                    with self.assertRaisesRegex(RuntimeError, "requires recovery"):
+                        run_campaign(plan(), directory, True, budget=lambda _: nullcontext())
+                    idle.assert_not_called()
+
+    def test_closed_checkpoint_requires_retained_receipt(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            state = State(directory)
+            state.set("drained", True)
+            state.set("candidate_campaign_checkpoint", {
+                "schema_version": 1, "campaign_id": "a" * 32, "phase": "closed",
+                "receipt_sha256": "b" * 64,
+            })
+            state.db.close()
+            with (
+                patch("tools.runner_fleet.candidate.verify_executor", return_value={"source_sha": "1" * 40}),
+                patch("tools.runner_fleet.candidate.verify_image"),
+                patch("tools.runner_fleet.candidate.idle_host") as idle,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "receipt missing or changed"):
+                    run_campaign(plan(), directory, True, budget=lambda _: nullcontext())
+                idle.assert_not_called()
 
     def test_shared_lock_refuses_second_owner(self) -> None:
         with tempfile.TemporaryDirectory() as d:
@@ -905,6 +947,16 @@ class LifecycleTests(unittest.TestCase):
             state.set("drained", True)
             state.db.close()
             times = iter([0, 0, 0, 1201])
+            observed_checkpoint = []
+            observed_cleanup = []
+
+            def tick(manager: QueueManager) -> None:
+                observed_checkpoint.append(manager.state.get("candidate_campaign_checkpoint"))
+
+            def cleanup_probe(manager: QueueManager, campaign_id: str) -> None:
+                observed_cleanup.append(manager.state.get("candidate_campaign_checkpoint"))
+                cleanup_campaign(manager, campaign_id)
+
             with (
                 patch(
                     "tools.runner_fleet.candidate.verify_executor",
@@ -923,7 +975,8 @@ class LifecycleTests(unittest.TestCase):
                     "tools.runner_fleet.candidate.execute",
                     return_value=Mock(stdout="ActiveState=inactive\n"),
                 ),
-                patch.object(QueueManager, "tick"),
+                patch.object(QueueManager, "tick", tick),
+                patch("tools.runner_fleet.candidate.cleanup_campaign", side_effect=cleanup_probe),
             ):
                 result = run_campaign(
                     plan(),
@@ -937,6 +990,23 @@ class LifecycleTests(unittest.TestCase):
             self.assertTrue(result["ready_for_operator_restore"])
             self.assertTrue(result["drained"])
             self.assertEqual(result["rollout_qualification"], "not_claimed")
+            self.assertEqual(len(observed_checkpoint), 1)
+            self.assertEqual(observed_checkpoint[0]["phase"], "active")
+            self.assertEqual(observed_checkpoint[0]["campaign_id"], result["campaign_id"])
+            self.assertEqual(observed_checkpoint[0]["plan_sha256"], result["plan_sha256"])
+            self.assertEqual(observed_checkpoint[0]["started_unix"],
+                             result["checkpoint_started_unix"])
+            self.assertEqual(len(observed_cleanup), 1)
+            self.assertEqual(observed_cleanup[0]["phase"], "cleaning")
+            reopened = State(d)
+            checkpoint = reopened.get("candidate_campaign_checkpoint")
+            self.assertEqual(checkpoint["phase"], "closed")
+            self.assertEqual(checkpoint["campaign_id"], result["campaign_id"])
+            self.assertEqual(checkpoint["image_sha256"], plan()["image_sha256"])
+            receipt = Path(d) / f"candidate-queue-{result['campaign_id']}.json"
+            self.assertTrue(receipt.is_file())
+            self.assertEqual(checkpoint["receipt_sha256"], hashlib.sha256(receipt.read_bytes()).hexdigest())
+            reopened.db.close()
 
 
 if __name__ == "__main__":
