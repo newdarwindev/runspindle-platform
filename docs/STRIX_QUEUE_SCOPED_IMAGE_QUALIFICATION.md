@@ -60,7 +60,7 @@ PYTHONPATH=tools python3 -m runner_fleet.queue_acceptance \
   --selection /absolute/private/workload-selection.json
 ```
 
-The selection binds `schema_version: 7`, the canonical `plan_id`, exact
+The selection binds `schema_version: 8`, the canonical `plan_id`, exact
 `image_sha256`, and distinct `workloads` and `faults` lists of
 `{scenario, campaign_id, resource_id}` records. The capacity/fairness fault
 uses `{scenario, campaign_id, resource_ids: [first, second, third],
@@ -86,7 +86,13 @@ two-slot overlap, and durable policy and reservation readback. The
 freshness/isolation cell also requires two live
 guests, raw boot probes and a simultaneous peer challenge. Architecture
 exclusion requires an incompatible ARM64 job observed beside a selected Strix
-job, with no candidate reservation or runner claim. The other four fault cells
+job, with no candidate reservation or runner claim. The manager restart during
+work fault pins the original and recovery process logs by absolute path,
+SHA-256 and size under `candidate-process-logs/<campaign_id>/before.log` and
+`after.log`. Its read-only verifier requires distinct process markers, one
+durable recovery event between an in-progress claim and cleanup, the same
+GitHub job spanning that event, a closed checkpoint, and independent teardown.
+Preserve both logs. The other three fault cells
 remain blocked because they lack independent live verifiers. Their current
 execution gaps and required trial evidence are in
 [STRIX_REMAINING_FAULT_TRIALS.md](STRIX_REMAINING_FAULT_TRIALS.md).
