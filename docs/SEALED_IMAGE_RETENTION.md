@@ -50,7 +50,9 @@ declare `bind_source_path` as the absolute source file path. The checker reads
 this process's mount inventory and requires a read-only mount, a sealed local
 source, and the same inode at the source and candidate paths. It blocks an
 undeclared mount or a declared source without a matching read-only mount.
-The source file and its ancestors are protected from reclaim. Updating an
+It checks the source path's inode and metadata again after chain inspection
+so a source replacement cannot pass. The source file and its ancestors are
+protected from reclaim. Updating an
 installed manifest or adding a bind mount requires separate approval; this
 source change does neither.
 

@@ -194,3 +194,23 @@ class RealBackingChains(unittest.TestCase):
             result = self.check([source, source.parent])
         self.assertEqual(result['pins'][self.top.name]['status'], 'verified')
         self.assertEqual(result['protected_reclaim_targets'], [source.name, source.parent.name])
+
+    def test_bind_source_swap_during_chain_check_blocks_verification(self):
+        from tools.check_sealed_image_retention import verify_chain
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        source = Path(temporary.name) / self.top.name
+        source.hardlink_to(self.top)
+        data = json.loads(self.pin.read_text())
+        data['bind_source_path'] = str(source)
+        self.pin.write_text(json.dumps(data))
+
+        def swap_source(*args):
+            source.unlink()
+            source.write_bytes(self.top.read_bytes())
+            source.chmod(0o440)
+            return verify_chain(*args)
+
+        with patch('tools.check_sealed_image_retention.file_mount_options', return_value={'ro'}), \
+             patch('tools.check_sealed_image_retention.verify_chain', side_effect=swap_source):
+            self.assertEqual(self.check()['pins'][self.top.name]['status'], 'bind_source_changed')

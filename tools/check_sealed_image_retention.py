@@ -29,23 +29,31 @@ def file_mount_options(image: Path):
     return None
 
 
-def verify_bind_source(image: Path, source_value, protected: set) -> str:
+def verify_bind_source(image: Path, source_value, protected: set):
     options = file_mount_options(image)
     if source_value is None:
-        return "verified" if options is None else "unlisted_bind_source"
+        return ("verified" if options is None else "unlisted_bind_source"), None
     if not isinstance(source_value, str):
-        return "invalid_bind_source"
+        return "invalid_bind_source", None
     source = Path(source_value)
     if not source.is_absolute() or source.resolve() != source or source == image:
-        return "invalid_bind_source"
+        return "invalid_bind_source", None
     protected.add(source)
     if options is None or "ro" not in options:
-        return "bind_source_not_readonly_mounted"
+        return "bind_source_not_readonly_mounted", None
     source_stat = source.lstat()
     if (not stat.S_ISREG(source_stat.st_mode) or source_stat.st_mode & 0o222
             or not source.samefile(image)):
-        return "bind_source_mismatch"
-    return "verified"
+        return "bind_source_mismatch", None
+    return "verified", (source, source_stat)
+
+
+def bind_source_unchanged(snapshot) -> bool:
+    source, before = snapshot
+    after = source.lstat()
+    return os.path.samestat(before, after) and (
+        before.st_mode, before.st_size, before.st_mtime_ns, before.st_ctime_ns
+    ) == (after.st_mode, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
 
 
 def inspect_local_image(image: Path, driver: str, expected_stat=None) -> dict:
@@ -185,9 +193,12 @@ def check(store: Path, manifests: list[Path], remove: list[Path]) -> dict:
             raise ValueError("invalid or duplicate active image pin")
         protected.add(image)
         try:
-            status = verify_bind_source(image, data.get("bind_source_path"), protected)
+            status, source_snapshot = verify_bind_source(
+                image, data.get("bind_source_path"), protected)
             if status == "verified":
                 status = verify_chain(store, image, digest, data.get("backing_images", {}), protected)
+            if status == "verified" and source_snapshot is not None:
+                status = "verified" if bind_source_unchanged(source_snapshot) else "bind_source_changed"
         except (OSError, ValueError, TypeError, subprocess.SubprocessError):
             status = "chain_unverified"
         rows[image.name] = {"sha256": digest, "status": status}
