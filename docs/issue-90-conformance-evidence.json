@@ -1,0 +1,28 @@
+{
+  "schema": "runspindle.issue-90-conformance.v1",
+  "status": "passed",
+  "evidence_class": "synthetic_with_disposable_local_sqlite_and_signal_probe",
+  "source_commit": "da937c5b08ac8c310d226b432c5c46f673699739",
+  "python": "3.14.8",
+  "python_executable_sha256": "098f865cad2de188bdbad3baac99dd91ebb74bab361d2359f0baaf1929b1dd82",
+  "tests_run": 23,
+  "tests_skipped": 0,
+  "mutations_detected": [
+    "manifest_checksum_bypass",
+    "accepted_is_persisted",
+    "uncorrelated_readback",
+    "duplicate_usage",
+    "ignore_envelope_canary",
+    "cancel_skips_rollback",
+    "allow_unregistered_endpoint"
+  ],
+  "source_stable": true,
+  "not_run": [
+    "upstream_service_execution",
+    "native_network_namespace_isolation",
+    "native_target_installation",
+    "installed_service_persistence",
+    "independent_review",
+    "live_acceptance"
+  ]
+}
