@@ -25,7 +25,7 @@ class FinalReviewTests(unittest.TestCase):
             (self.directory / name).touch()
         self.plan = qualification_plan()
         self.cfg = config()
-        self.selection = {"schema_version": 9, "plan_id": plan_id(self.plan),
+        self.selection = {"schema_version": 10, "plan_id": plan_id(self.plan),
                           "image_sha256": self.plan["image_sha256"],
                           "workloads": [], "faults": []}
         self.image = {"status": "plan_inspected",

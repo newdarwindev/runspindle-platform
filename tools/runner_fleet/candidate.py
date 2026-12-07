@@ -347,6 +347,7 @@ class QueueManager(Manager):
             repo: set() for repo in cfg["repositories"]
         }
         self._last_selection_snapshot: str | None = None
+        self._last_paused_snapshot: str | None = None
         self.cross_guest_attempts = 0
         self.cross_guest_verified = False
         self.cross_guest_error: str | None = None
@@ -426,12 +427,42 @@ GUEST
         )
 
     def tick(self, poll: bool = True) -> None:
+        control_before = self.state.get("candidate_drain_control")
         try:
             super().tick(poll=poll)
         except _state.CandidateAdmissionPaused:
             # A concurrent pause won the SQLite writer transaction. Existing
             # resources were advanced; the next tick observes the pause.
             self.state.set("heartbeat", time.time())
+        control_after = self.state.get("candidate_drain_control")
+        if (not poll or control_before != control_after or not isinstance(control_after, dict)
+                or control_after.get("campaign_id") != self.backend.campaign_id
+                or control_after.get("paused") is not True
+                or type(control_after.get("transition_event_id")) is not int
+                or self.state.active()):
+            return
+        queue = self.state.get("queue", [])
+        if not isinstance(queue, list) or not 1 <= len(queue) <= 100:
+            return
+        fields = ("repository", "id", "run_id", "run_attempt", "head_sha",
+                  "head_repository", "head_branch", "event", "workflow_path",
+                  "name", "labels", "created_at", "status", "runner_id",
+                  "runner_name")
+        snapshot = {
+            "campaign_id": self.backend.campaign_id,
+            "image_sha256": self.backend.plan["image_sha256"],
+            "pause_event_id": control_after["transition_event_id"],
+            "queue": [{key: job.get(key) for key in fields} for job in queue],
+            "active_resource_ids": [],
+        }
+        encoded = json.dumps(snapshot, sort_keys=True, separators=(",", ":"))
+        if encoded == self._last_paused_snapshot:
+            return
+        with self.state.transaction():
+            current = self.state.get("candidate_drain_control")
+            if current == control_after and not self.state.active():
+                self.state._event(None, "candidate_paused_queue_observed", snapshot)
+                self._last_paused_snapshot = encoded
 
     def remove_registration(self, resource: dict[str, Any]) -> None:
         """Pin verified runner removal after the guest-destroyed boundary."""

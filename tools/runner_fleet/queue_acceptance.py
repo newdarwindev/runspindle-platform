@@ -17,6 +17,7 @@ from typing import Any, Callable
 from .model import config
 from .queue_architecture_review import review_architecture_exclusion
 from .queue_cancellation_review import review_cancellation
+from .queue_drain_review import review_drain_resume
 from .queue_cleanup_review import review_cleanup
 from .queue_fairness_review import review_fairness
 from .queue_guest_loss_review import review_guest_loss
@@ -50,7 +51,7 @@ def review_selection(
     if (
         not isinstance(selection, dict)
         or set(selection) != {"schema_version", "plan_id", "image_sha256", "workloads", "faults"}
-        or selection["schema_version"] != 9
+        or selection["schema_version"] != 10
         or selection["plan_id"] != plan_id(plan)
         or selection["image_sha256"] != plan["image_sha256"]
         or not isinstance(selection["workloads"], list)
@@ -86,6 +87,7 @@ def review_selection(
         architecture = scenario == "incompatible-architecture-exclusion"
         restart_work = scenario == "manager-restart-during-work"
         restart_cleanup = scenario == "manager-restart-during-cleanup"
+        drain = scenario == "drain-resume"
         expected_keys = ({"scenario", "campaign_id", "resource_ids", "selection_event_id"}
                          if fairness else {"scenario", "campaign_id", "resource_ids"}
                          if isolation else {"scenario", "campaign_id", "resource_id",
@@ -94,23 +96,28 @@ def review_selection(
                          if architecture else {"scenario", "campaign_id", "resource_id",
                                                "before_log", "after_log"}
                          if restart_work or restart_cleanup else
+                         {"scenario", "campaign_id", "resource_ids", "pause_event_id",
+                          "queue_event_id", "resume_event_id"}
+                         if drain else
                          {"scenario", "campaign_id", "resource_id"})
         if set(item) != expected_keys:
             raise ValueError("Invalid fault selection")
-        resource_ids = item["resource_ids"] if fairness or isolation else [item["resource_id"]]
+        resource_ids = item["resource_ids"] if fairness or isolation or drain else [item["resource_id"]]
         if (
             scenario not in FAULT_SCENARIOS
             or scenario in selected_faults
             or not isinstance(campaign_id, str)
             or not re.fullmatch(r"[0-9a-f]{32}", campaign_id)
             or not isinstance(resource_ids, list)
-            or len(resource_ids) != (3 if fairness else 2 if isolation else 1)
+            or len(resource_ids) != (3 if fairness else 2 if isolation or drain else 1)
             or any(not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{32}", identity)
                    for identity in resource_ids)
             or len(set(resource_ids)) != len(resource_ids)
             or any((campaign_id, identity) in used_resources for identity in resource_ids)
             or (fairness and (type(item["selection_event_id"]) is not int
                               or item["selection_event_id"] <= 0))
+            or (drain and any(type(item[key]) is not int or item[key] <= 0 for key in
+                              ("pause_event_id", "queue_event_id", "resume_event_id")))
             or (architecture and (
                 type(item["selection_event_id"]) is not int or item["selection_event_id"] <= 0
                 or item["negative_repository"] not in plan["repositories"]
@@ -170,7 +177,7 @@ def review_selection(
         item = selected_faults.get(name)
         if name not in ("registration-cleanup", "cancellation", "guest-loss", "two-slot-capacity-fairness", "guest-freshness-isolation",
                         "incompatible-architecture-exclusion", "manager-restart-during-work",
-                        "manager-restart-during-cleanup"):
+                        "manager-restart-during-cleanup", "drain-resume"):
             faults.append({"scenario": name, "status": "blocked", "reason": "Independent live fault verifier missing"})
             continue
         if item is None:
@@ -265,6 +272,26 @@ def review_selection(
                     read_log=read_log,
                 )
                 if result["status"] == "eligible_restart_cleanup_evidence":
+                    result["status"] = "eligible_fault_evidence"
+            elif name == "drain-resume":
+                found = [[r for r in campaign.get("receipts", []) if r.get("resource_id") == identity]
+                         for identity in item["resource_ids"]]
+                if any(len(matches) != 1 for matches in found):
+                    raise ValueError("Selected drain resource is ambiguous or absent")
+                result = review_drain_resume(
+                    plan, campaign, found[0][0], found[1][0],
+                    item["pause_event_id"], item["queue_event_id"],
+                    item["resume_event_id"], cfg, state_dir,
+                    read_run=read_run, read_jobs=read_jobs, read_log=read_log,
+                )
+                if result["status"] == "eligible_drain_resume_evidence":
+                    identities = [(row["repository"], row["run_id"], row["run_attempt"], row["job_id"])
+                                  for row in result["jobs"]]
+                    if len(identities) != 2 or len(set(identities)) != 2 or any(
+                        identity in used_jobs for identity in identities
+                    ):
+                        raise ValueError("Live GitHub job reused for another acceptance cell")
+                    used_jobs.update(identities)
                     result["status"] = "eligible_fault_evidence"
             else:
                 matches = [r for r in campaign.get("receipts", []) if r.get("resource_id") == item["resource_id"]]

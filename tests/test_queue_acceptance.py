@@ -13,7 +13,7 @@ from tools.runner_fleet.queue_acceptance import plan_id, review_selection
 
 class AcceptanceLedgerTests(unittest.TestCase):
     def selection(self, plan):
-        return {"schema_version": 9, "plan_id": plan_id(plan),
+        return {"schema_version": 10, "plan_id": plan_id(plan),
                 "image_sha256": plan["image_sha256"], "workloads": [], "faults": []}
 
     def test_empty_ledger_blocks_all_live_scenarios(self):
@@ -68,6 +68,35 @@ class AcceptanceLedgerTests(unittest.TestCase):
                 report = review_selection(plan, selection, config(), directory)
             review.assert_called_once()
         self.assertEqual(report["workloads"][0]["status"], "eligible_workload_evidence")
+
+    def test_drain_selection_requires_two_distinct_resources_and_event_ids(self):
+        plan = qualification_plan()
+        selection = self.selection(plan)
+        item = {
+            "scenario": "drain-resume", "campaign_id": "a" * 32,
+            "resource_ids": ["b" * 32, "c" * 32],
+            "pause_event_id": 2, "queue_event_id": 4, "resume_event_id": 6,
+        }
+        selection["faults"] = [item]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / ("candidate-queue-" + "a" * 32 + ".json")
+            path.write_text(json.dumps({
+                "campaign_id": "a" * 32,
+                "receipts": [{"resource_id": "b" * 32}, {"resource_id": "c" * 32}],
+            }))
+            jobs = [{"repository": "newdarwindev/runspindle-core", "run_id": 1,
+                     "run_attempt": 1, "job_id": 10},
+                    {"repository": "newdarwindev/runspindle-host", "run_id": 2,
+                     "run_attempt": 1, "job_id": 20}]
+            with patch("tools.runner_fleet.queue_acceptance.review_drain_resume",
+                       return_value={"status": "eligible_drain_resume_evidence", "jobs": jobs}) as review:
+                report = review_selection(plan, selection, config(), directory)
+            review.assert_called_once()
+            self.assertEqual(next(row for row in report["faults"] if row["scenario"] == "drain-resume")["status"],
+                             "eligible_fault_evidence")
+            selection["faults"][0]["resource_ids"] = ["b" * 32, "b" * 32]
+            with self.assertRaisesRegex(ValueError, "Duplicate, foreign"):
+                review_selection(plan, selection, config(), directory)
         self.assertEqual(report["workload_status"], "blocked")
         self.assertEqual(report["status"], "blocked")
 

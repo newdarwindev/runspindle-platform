@@ -154,15 +154,20 @@ def change_drain(
                 if not pause and state.active():
                     raise RuntimeError("Candidate resource appeared before resume")
                 changed = control | {"paused": pause, "changed_unix": now()}
-                state.db.execute("UPDATE control SET value=? WHERE key='candidate_drain_control'",
-                                 (json.dumps(changed),))
                 kind = "candidate_admission_paused" if pause else "candidate_admission_resumed"
+                active_ids = sorted(resource["id"] for resource in state.active())
                 state._event(None, kind, {
                     "campaign_id": checkpoint["campaign_id"],
                     "plan_sha256": checkpoint["plan_sha256"],
                     "image_sha256": checkpoint["image_sha256"],
-                    "active_resources": len(state.active()),
+                    "active_resources": len(active_ids),
+                    "active_resource_ids": active_ids,
                 })
+                changed["transition_event_id"] = state.db.execute(
+                    "SELECT last_insert_rowid()"
+                ).fetchone()[0]
+                state.db.execute("UPDATE control SET value=? WHERE key='candidate_drain_control'",
+                                 (json.dumps(changed),))
         finally:
             state.db.close()
         return result | {"status": "candidate_paused" if pause else "candidate_resumed",

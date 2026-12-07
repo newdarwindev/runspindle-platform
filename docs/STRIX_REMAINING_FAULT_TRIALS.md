@@ -137,12 +137,18 @@ It writes `candidate_admission_resumed` only while the original process is
 still alive and the bounded admission window remains open. Neither command
 starts a runner or changes the normal fleet's durable drained flag.
 
-The independent live verifier is still missing. It must compare queue and
-reservation events before pause, during pause, and after resume, including a
-queued job that was not claimed while paused and a distinct later job that
-was admitted after resume. The commands have synthetic tests only; they have
-not been used on the host. Restoring the standing fleet is a distinct later
-operation and cannot substitute for this candidate cell.
+The candidate manager records `candidate_paused_queue_observed` only when a
+fresh poll begins and ends under the same pause transition and no resource is
+active. The read-only `runner_fleet.queue_drain_review` verifier selects two
+distinct resource receipts and the pause, queue and resume event IDs. It
+rechecks both live GitHub jobs and independent cleanup, requires the first job
+to span the pause and finish before the queue snapshot, proves the later job
+was queued without a runner during pause, rejects any reservation or control
+transition between pause and resume, and requires the later reservation after
+resume. The selection ledger prevents either job from filling another cell.
+The control command and reviewer have synthetic tests only; no live trial or
+image qualification is claimed. Restoring the standing fleet is a distinct
+later operation and cannot substitute for this candidate cell.
 
 ## Admission order
 

@@ -533,6 +533,39 @@ class QueueTests(unittest.TestCase):
             resource = manager.reserve_job({"repository": "runspindle-platform", "id": 44})
             self.assertEqual(resource["requested_job"], 44)
 
+    def test_paused_tick_records_fresh_queued_job_without_admission(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = self.manager(directory)
+            manager.state.set("candidate_drain_control", {
+                "campaign_id": "campaign", "paused": True,
+                "transition_event_id": 7,
+            })
+            queue = [{
+                "repository": "runspindle-platform", "id": 41,
+                "run_id": 40, "run_attempt": 1, "head_sha": "a" * 40,
+                "head_repository": "newdarwindev/runspindle-platform",
+                "head_branch": "ci/strix-push-validation", "event": "workflow_dispatch",
+                "workflow_path": ".github/workflows/fleet-qualification.yml",
+                "name": "strix-linux-x64", "labels": config()["lanes"]["strix-linux-x64"]["labels"],
+                "created_at": "2026-12-07T00:00:00Z", "status": "queued",
+                "runner_id": None, "runner_name": None,
+            }]
+            with patch.object(manager, "inventory", return_value=(queue, [])):
+                manager.tick()
+            rows = manager.state.db.execute(
+                "SELECT details FROM events WHERE kind='candidate_paused_queue_observed'"
+            ).fetchall()
+            self.assertEqual(len(rows), 1)
+            snapshot = json.loads(rows[0][0])
+            self.assertEqual(snapshot["pause_event_id"], 7)
+            self.assertEqual(snapshot["queue"][0]["id"], 41)
+            self.assertEqual(manager.state.active(), [])
+            with patch.object(manager, "inventory", return_value=(queue, [])):
+                manager.tick()
+            self.assertEqual(manager.state.db.execute(
+                "SELECT count(*) FROM events WHERE kind='candidate_paused_queue_observed'"
+            ).fetchone()[0], 1)
+
     def test_reservation_ownership_is_atomic_before_any_guest_creation(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             m = self.manager(d)
