@@ -69,6 +69,18 @@ ordinary `finally` cleanup does not fill this cell. A hard loss that leaves
 uncertain ownership also does not fill it until independent reconciliation
 proves every effect.
 
+Before any separately approved live trial, create a mode-0700
+`candidate-process-logs/trial-<32-hex>/` directory in the private state
+directory. Open `before.log` with mode 0600 before launching the bounded
+qualification command, and retain its complete stdout and stderr. Once a
+single attributed job is in progress, retain the exact job identity and stop
+only that campaign process. Run the read-only recovery preflight before the
+existing-work resume command; capture that separate process in `after.log`
+under the same trial directory. Preserve both originals and record each
+absolute path, SHA-256, and size in the selection. The acceptance ledger then
+checks the markers, the durable recovery event, the exact job interval, and
+cleanup. Missing or changed logs leave the cell blocked.
+
 ## Manager restart during cleanup
 
 Checkpoint cleanup phases around guest destruction and runner deregistration,
