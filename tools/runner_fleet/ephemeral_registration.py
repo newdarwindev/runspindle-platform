@@ -5,10 +5,11 @@ import re
 import shlex
 import time
 
-from .github_jobs import DIRECT_REPOSITORIES, NEXT, RoutingError, inventory, positive
+from .github_jobs import DIRECT_REPOSITORIES, MONITOR, NEXT, RoutingError, inventory, positive
 
 PRIVATE_REPOSITORIES = {
     NEXT,
+    MONITOR,
     "newdarwindev/runspindle-strix-ci-canary",
     "newdarwindev/runspindle-strix-exec",
 }

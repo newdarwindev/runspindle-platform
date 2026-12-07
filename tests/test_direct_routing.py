@@ -17,6 +17,22 @@ from tools.runner_fleet.github_jobs import CONSOLE, CONSOLE_LANES, LAB, NEXT, At
 
 
 class PinnedJobImageTest(unittest.TestCase):
+    def test_monitor_readonly_route_uses_alternate_image_only(self):
+        route = Route(
+            github_jobs.MONITOR, github_jobs.MONITOR_REPOSITORY_ID,
+            999, github_jobs.MONITOR_WORKFLOW_BLOB,
+        )
+        self.assertEqual(strix_pilot.pinned_job_image(route), (
+            strix_pilot.STATUSLINE_IMAGE,
+            strix_pilot.STATUSLINE_IMAGE_SHA,
+            strix_pilot.STATUSLINE_MANIFEST,
+        ))
+        self.assertEqual(strix_pilot.stopped_image_shas(
+            github_jobs.MONITOR, 999, workflow_blob=github_jobs.MONITOR_WORKFLOW_BLOB,
+        ), (strix_pilot.STATUSLINE_IMAGE_SHA,))
+        self.assertNotIn(strix_pilot.STATUSLINE_IMAGE_SHA,
+                         strix_pilot.stopped_image_shas(github_jobs.MONITOR, 999))
+
     def test_statusline_uses_its_verified_candidate_only_for_its_pinned_workflow(self):
         route = Route(
             github_jobs.STATUSLINE,
@@ -84,7 +100,7 @@ class PinnedJobImageTest(unittest.TestCase):
         state.db.execute.return_value.fetchall.return_value = [(event,)]
         guest = {"resource_id": "abc", "ActiveState": "inactive", "MainPID": 0}
 
-        def resource(repository, workflow_id, image_sha):
+        def resource(repository, workflow_id, image_sha, workflow_blob=None):
             return {
                 "id": "abc", "slot": 0, "repository": repository,
                 "phase": "cleaning", "runner_name": "runspindle-fleet-abc",
@@ -93,6 +109,7 @@ class PinnedJobImageTest(unittest.TestCase):
                     "isolated_direct_pilot": True, "workflow_id": workflow_id,
                     "image_sha256": image_sha, "guest_payload_disposal": {},
                     "run_id": 123,
+                    **({"workflow_blob": workflow_blob} if workflow_blob else {}),
                 },
             }
 
@@ -103,9 +120,13 @@ class PinnedJobImageTest(unittest.TestCase):
                 ("runspindle-platform", platform_id, strix_pilot.VALIDATION_IMAGE_SHA),
                 ("runspindle-platform", platform_id, strix_pilot.PLATFORM_VALIDATION_IMAGE_SHA),
                 ("custom-estimated-thread-cost", statusline_id, strix_pilot.STATUSLINE_IMAGE_SHA),
+                ("langfuse-monitor", 999, strix_pilot.STATUSLINE_IMAGE_SHA),
             ):
                 with self.subTest(repository=repository, image_sha=image_sha):
-                    row = resource(repository, workflow_id, image_sha)
+                    row = resource(
+                        repository, workflow_id, image_sha,
+                        github_jobs.MONITOR_WORKFLOW_BLOB if repository == "langfuse-monitor" else None,
+                    )
                     self.assertEqual(strix_pilot.verified_stopped_resource(
                         state, Mock(), Mock(return_value=guest), row,
                     )[0], f"newdarwindev/{repository}")
@@ -114,6 +135,7 @@ class PinnedJobImageTest(unittest.TestCase):
                 ("custom-estimated-thread-cost", statusline_id,
                  strix_pilot.PLATFORM_VALIDATION_IMAGE_SHA),
                 ("runspindle-platform", 1, strix_pilot.PLATFORM_VALIDATION_IMAGE_SHA),
+                ("langfuse-monitor", 999, strix_pilot.IMAGE_SHA),
             ):
                 with self.subTest(repository=repository, workflow_id=workflow_id):
                     with self.assertRaisesRegex(RuntimeError, "occupied or unresolved"):
@@ -121,6 +143,11 @@ class PinnedJobImageTest(unittest.TestCase):
                             state, Mock(), Mock(return_value=guest),
                             resource(repository, workflow_id, image_sha),
                         )
+            with self.assertRaisesRegex(RuntimeError, "occupied or unresolved"):
+                strix_pilot.verified_stopped_resource(
+                    state, Mock(), Mock(return_value=guest),
+                    resource("langfuse-monitor", 999, strix_pilot.STATUSLINE_IMAGE_SHA),
+                )
 
     def test_exact_platform_disk_plan_and_peer_reservation(self):
         platform = Route(strix_pilot.PLATFORM_REPOSITORY, 1456482803,
@@ -443,6 +470,56 @@ class DirectRoutingTest(unittest.TestCase):
             direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
         with self.assertRaisesRegex(RoutingError, "unreviewed video qualification"):
             Route(github_jobs.VIDEO, github_jobs.VIDEO_REPOSITORY_ID, github_jobs.VIDEO_WORKFLOW_ID, "a" * 40)
+
+    def test_monitor_readonly_route_rejects_generic_workflow_and_labels(self):
+        repo = github_jobs.MONITOR
+        repo_id = github_jobs.MONITOR_REPOSITORY_ID
+        workflow_id = 999  # Assigned by GitHub only after the approved ref exists.
+        blob = github_jobs.MONITOR_WORKFLOW_BLOB
+        self.route = Route(repo, repo_id, workflow_id, blob)
+        self.attempt = Attempt(
+            self.route, 300, 1, github_jobs.MONITOR_QUALIFICATION_SHA, blob,
+        )
+        self.assertTrue(self.route.private)
+        source = {"id": repo_id, "full_name": repo, "private": True}
+        self.run.update(
+            workflow_id=workflow_id, path=self.route.workflow_path,
+            head_branch=github_jobs.MONITOR_BRANCH,
+            head_sha=self.attempt.sha,
+            repository=source, head_repository=source,
+        )
+        self.job.update(
+            name="synthetic-dashboard",
+            head_sha=self.attempt.sha,
+            labels=["runspindle-strix-direct-300-1-synthetic-dashboard"],
+        )
+        self.assertEqual(direct_routing.queued_jobs(
+            self.read, self.route, 300, actor_ids={42},
+        )[1], [self.job])
+        for changes in (
+            {"event": "workflow_dispatch"},
+            {"head_branch": "main"},
+            {"head_branch": "ci/monitor-generic"},
+            {"path": ".github/workflows/record-demo.yml"},
+            {"workflow_id": 441904577},
+            {"head_sha": "a" * 40},
+            {"repository": {**source, "private": False}},
+        ):
+            with self.subTest(changes=changes), patch.dict(self.run, changes), self.assertRaises(RoutingError):
+                direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+        for changes in (
+            {"name": "record"},
+            {"labels": ["runspindle-strix-direct-300-1-record"]},
+            {"labels": ["self-hosted", "linux", "x64"]},
+        ):
+            with self.subTest(changes=changes), patch.dict(self.job, changes), self.assertRaises(RoutingError):
+                direct_routing.queued_jobs(self.read, self.route, 300, actor_ids={42})
+        for rejected in (
+            (repo_id + 1, workflow_id, blob),
+            (repo_id, workflow_id, "a" * 40),
+        ):
+            with self.assertRaisesRegex(RoutingError, "unreviewed Monitor"):
+                Route(repo, *rejected)
 
     def test_browser_gateway_requires_exact_main_push_and_label(self):
         repo = "newdarwindev/runspindle-browser"
