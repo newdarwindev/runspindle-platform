@@ -72,7 +72,7 @@ def review_workload(
         run_id, attempt, job_id = claim.get("run_id"), claim.get("run_attempt"), claim.get("id")
         _require(all(type(x) is int and x > 0 for x in (run_id, attempt, job_id)), "Claim identity incomplete")
         _require(claim.get("head_sha") == expected_sha and claim.get("source_trusted") is True, "Claim source mismatch")
-        _require(claim.get("workflow_path") == ".github/workflows/fleet-qualification.yml", "Wrong workflow")
+        _require(claim.get("workflow_path") == target["workflow_path"], "Wrong workflow")
         _require(claim.get("event") in ("push", "workflow_dispatch"), "Wrong event")
         run = read_run(expected_repository, run_id, attempt)
         _require(run.get("id") == run_id and run.get("run_attempt") == attempt, "GitHub run attempt mismatch")
