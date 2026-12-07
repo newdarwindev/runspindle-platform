@@ -65,7 +65,7 @@ class RestartWorkReviewTests(unittest.TestCase):
         }
         path = self.directory / f"candidate-queue-{self.campaign_id}.json"
         path.write_text(json.dumps(self.campaign))
-        self.state.set("candidate_campaign_checkpoint", {
+        settled = {
             "phase": "closed", "campaign_id": self.campaign_id,
             "plan_sha256": self.plan_sha, "image_sha256": self.plan["image_sha256"],
             "protected_images": self.plan["qualified_pair_sha256"],
@@ -75,7 +75,12 @@ class RestartWorkReviewTests(unittest.TestCase):
             },
             "started_unix": self.started, "recovery_started_unix": self.recovery_at,
             "receipt_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-        })
+        }
+        self.state.set("candidate_campaign_checkpoint", settled)
+        with self.state.transaction():
+            self.state._event(None, "candidate_checkpoint_settled", {
+                "campaign_id": self.campaign_id, "checkpoint": settled,
+            })
         log_dir = self.directory / "candidate-process-logs" / ("trial-" + "b" * 32)
         log_dir.mkdir(parents=True)
         self.before = self.write_log(log_dir / "before.log", {
@@ -122,6 +127,12 @@ class RestartWorkReviewTests(unittest.TestCase):
         self.assertEqual(report["status"], "eligible_restart_work_evidence")
         self.assertEqual(report["qualification"], "not_claimed")
         self.assertEqual(report["job_id"], 19)
+
+    def test_later_campaign_does_not_erase_prior_settlement(self):
+        self.state.set("candidate_campaign_checkpoint", {
+            "phase": "closed", "campaign_id": "c" * 32,
+        })
+        self.assertEqual(self.review()["status"], "eligible_restart_work_evidence")
 
     def test_job_must_span_recovery(self):
         self.job["completed_at"] = datetime.fromtimestamp(

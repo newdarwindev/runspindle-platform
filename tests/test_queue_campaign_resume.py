@@ -108,6 +108,11 @@ class ResumeCampaignTests(unittest.TestCase):
         ).fetchall()
         self.assertEqual(len(events), 1)
         self.assertEqual(json.loads(events[0][0])["resource_ids"], [self.resource["id"]])
+        settled = self.state.db.execute(
+            "SELECT details FROM events WHERE kind='candidate_checkpoint_settled'"
+        ).fetchall()
+        self.assertEqual(len(settled), 1)
+        self.assertEqual(json.loads(settled[0][0])["checkpoint"], checkpoint)
 
     def test_active_direct_service_prevents_recovery_closure(self):
         def tick(manager):

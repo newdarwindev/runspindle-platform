@@ -120,8 +120,18 @@ def review_restart_work(
             checkpoint_row = db.execute(
                 "SELECT value FROM control WHERE key='candidate_campaign_checkpoint'"
             ).fetchone()
-            checkpoint = json.loads(checkpoint_row[0]) if checkpoint_row else None
-            if (not isinstance(checkpoint, dict)
+            current = json.loads(checkpoint_row[0]) if checkpoint_row else None
+            events = [dict(row) for row in db.execute(
+                "SELECT id,at,resource,kind,details FROM events WHERE resource=? OR kind IN ('candidate_recovery_started','candidate_checkpoint_settled') ORDER BY id",
+                (resource_id,),
+            )]
+        settlements = [event for event in events
+                       if event["kind"] == "candidate_checkpoint_settled"
+                       and json.loads(event["details"]).get("campaign_id") == campaign_id]
+        if len(settlements) != 1 or settlements[0]["resource"] is not None:
+            return blocked("Unique campaign settlement event unavailable")
+        checkpoint = json.loads(settlements[0]["details"]).get("checkpoint")
+        if (not isinstance(checkpoint, dict)
                     or checkpoint.get("phase") != "closed"
                     or checkpoint.get("campaign_id") != campaign_id
                     or checkpoint.get("plan_sha256") != expected_plan
@@ -134,11 +144,9 @@ def review_restart_work(
                     or checkpoint.get("started_unix") != campaign["checkpoint_started_unix"]
                     or checkpoint.get("recovery_started_unix") != recovery_at
                     or checkpoint.get("receipt_sha256") != digest(receipt_path)):
-                return blocked("Closed checkpoint differs from retained campaign")
-            events = [dict(row) for row in db.execute(
-                "SELECT id,at,resource,kind,details FROM events WHERE resource=? OR kind='candidate_recovery_started' ORDER BY id",
-                (resource_id,),
-            )]
+            return blocked("Closed checkpoint differs from retained campaign")
+        if isinstance(current, dict) and current.get("campaign_id") == campaign_id and current != checkpoint:
+            return blocked("Current checkpoint differs from settlement event")
         recovery_events = [event for event in events
                            if event["kind"] == "candidate_recovery_started"
                            and json.loads(event["details"]).get("campaign_id") == campaign_id]
@@ -159,6 +167,7 @@ def review_restart_work(
         destroyed = [e for e in resource_events if e["kind"] == "destroyed" and e["id"] > event["id"]]
         if (not running or not cleaning or len(destroyed) != 1
                 or not (running[-1]["at"] < event["at"] < cleaning[0]["at"] <= destroyed[0]["at"])
+                or settlements[0]["id"] <= destroyed[0]["id"]
                 or any(e["kind"] in ("cleaning", "destroyed") and e["id"] < event["id"]
                        for e in resource_events)):
             return blocked("Running job did not cross durable recovery before cleanup")

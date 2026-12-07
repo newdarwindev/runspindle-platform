@@ -92,7 +92,8 @@ SHA-256 and size under one pre-created private
 `candidate-process-logs/trial-<32-hex>/` directory as `before.log` and
 `after.log`. Its read-only verifier requires distinct process markers, one
 durable recovery event between an in-progress claim and cleanup, the same
-GitHub job spanning that event, a closed checkpoint, and independent teardown.
+GitHub job spanning that event, a durable per-campaign checkpoint settlement,
+and independent teardown.
 Preserve both logs. The other three fault cells
 remain blocked because they lack independent live verifiers. Their current
 execution gaps and required trial evidence are in

@@ -14,10 +14,10 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Callable, ContextManager
 
-from .backend import digest
 from .candidate import (
     CandidateBackend, QueueManager, State, cleanup_campaign, idle_host,
-    emit_campaign_marker, protected_images, receipts, time_budget,
+    emit_campaign_marker, protected_images, receipts, settle_campaign_checkpoint,
+    time_budget,
     verify_executor, verify_image,
 )
 from .model import config
@@ -199,10 +199,10 @@ def resume_existing_work(
                 os.fsync(directory_descriptor)
             finally:
                 os.close(directory_descriptor)
-            state.set("candidate_campaign_checkpoint", checkpoint | {
-                "phase": "closed" if clean else "needs_recovery",
-                "recovery_started_unix": started, "receipt_sha256": digest(output),
-            })
+            settle_campaign_checkpoint(
+                state, checkpoint, "closed" if clean else "needs_recovery", output,
+                recovery_started_unix=started,
+            )
             return report
         finally:
             for sig, previous in old_handlers.items():
