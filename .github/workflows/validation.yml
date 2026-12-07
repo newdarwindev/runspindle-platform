@@ -17,7 +17,7 @@ jobs:
     outputs:
       receipt: ${{ steps.partition.outputs.receipt }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
       - id: partition
@@ -30,7 +30,7 @@ jobs:
     outputs:
       receipt: ${{ steps.partition.outputs.receipt }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
       - id: partition
@@ -43,7 +43,7 @@ jobs:
     outputs:
       receipt: ${{ steps.partition.outputs.receipt }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
       - id: partition
@@ -56,7 +56,7 @@ jobs:
     outputs:
       receipt: ${{ steps.partition.outputs.receipt }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
       - id: partition
@@ -69,7 +69,7 @@ jobs:
     outputs:
       receipt: ${{ steps.partition.outputs.receipt }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
       - id: partition
@@ -93,7 +93,7 @@ jobs:
       RECEIPT_MUTATION_4: ${{ needs.mutation_4.outputs.receipt }}
       RESULT_MUTATION_4: ${{ needs.mutation_4.result }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
       - name: Verify exact partition coverage and image binding
