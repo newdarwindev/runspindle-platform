@@ -30,33 +30,42 @@ class ExactSmokeTests(unittest.TestCase):
             self.pin.repository, self.pin.workflow_id))
         self.assertIn(IMAGE_SHA, strix_pilot.stopped_image_shas(
             self.pin.repository, self.pin.workflow_id, exact_smoke=True))
+
+    def test_uncertain_cleanup_keeps_smoke_image_and_job_separate(self):
+        from tools import strix_pilot
+        from tools.runner_fleet.exact_smoke import IMAGE_SHA
         state = Mock()
-        state.db.execute.return_value.fetchall.return_value = [(
-            json.dumps({"job": {"labels": [self.pin.label], "id": self.pin.job_id,
-                                "run_id": self.pin.run_id}}),
-        )]
-        guest = {"resource_id": "abc", "ActiveState": "inactive", "MainPID": 0}
         resource = {
             "id": "abc", "slot": 0, "repository": "runspindle-platform",
             "phase": "cleaning", "runner_name": "runspindle-fleet-abc",
             "requested_job": self.pin.job_id,
             "details": {"isolated_direct_pilot": True,
                         "workflow_id": self.pin.workflow_id,
-                        "image_sha256": IMAGE_SHA,
-                        "run_id": self.pin.run_id,
-                        "guest_payload_disposal": {},
-                        "exact_smoke": vars(self.pin)},
+                        "image_sha256": IMAGE_SHA, "run_id": self.pin.run_id,
+                        "guest_payload_disposal": {}, "exact_smoke": vars(self.pin)},
         }
-        with patch.object(Path, "exists", return_value=False):
-            self.assertEqual(strix_pilot.verified_stopped_resource(
-                state, Mock(), Mock(return_value=guest), resource,
-            )[0], self.pin.repository)
-            for altered in (None, {**vars(self.pin), "run_id": 999}):
-                with self.subTest(altered=altered), self.assertRaises(RuntimeError):
-                    strix_pilot.verified_stopped_resource(
-                        state, Mock(), Mock(return_value=guest),
-                        resource | {"details": resource["details"] | {"exact_smoke": altered}},
-                    )
+        guest = {"resource_id": "abc", "ActiveState": "inactive", "MainPID": 0}
+
+        def check(row=resource, job=self.job):
+            state.db.execute.return_value.fetchall.return_value = [(
+                json.dumps({"job": job}),
+            )]
+            with patch.object(Path, "exists", return_value=False):
+                return strix_pilot.verified_stopped_resource(
+                    state, Mock(), Mock(return_value=guest), row)
+
+        self.assertEqual(check()[0], self.pin.repository)
+        for altered in (None, {**vars(self.pin), "run_id": 999}):
+            with self.subTest(altered=altered), self.assertRaises(RuntimeError):
+                check(resource | {"details": resource["details"] | {"exact_smoke": altered}})
+        with self.assertRaises(RuntimeError):
+            check(resource | {"details": resource["details"] | {
+                "image_sha256": strix_pilot.VALIDATION_IMAGE_SHA}})
+        for field, value in (("labels", ["runspindle-strix-direct-123-1-other"]),
+                             ("head_sha", "c" * 40), ("run_attempt", 2),
+                             ("name", "validation / component")):
+            with self.subTest(field=field), self.assertRaises(RuntimeError):
+                check(job=self.job | {field: value})
 
     def test_checkout_smoke_ref_is_not_an_ordinary_platform_job(self):
         from tools import strix_pilot

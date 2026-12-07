@@ -715,27 +715,27 @@ def verified_stopped_resource(state, backend, helper, resource):
     details = resource["details"]
     identity, slot = resource["id"], resource["slot"]
     repo = f"newdarwindev/{resource['repository']}"
-    smoke_data = details.get("exact_smoke")
-    smoke_cleanup = False
-    if type(smoke_data) is dict:
+    smoke_claim = None
+    if "exact_smoke" in details:
         try:
-            smoke_claim = Smoke(**smoke_data)
-            smoke_cleanup = (
-                smoke_claim.repository == repo
-                and smoke_claim.workflow_id == details.get("workflow_id")
-                and smoke_claim.run_id == details.get("run_id")
-                and smoke_claim.job_id == resource.get("requested_job")
-            )
+            smoke_claim = Smoke(**details["exact_smoke"])
         except (RoutingError, TypeError):
-            pass
+            raise RuntimeError("exact smoke cleanup identity is unresolved") from None
+        if (smoke_claim.repository != repo
+                or smoke_claim.workflow_id != details.get("workflow_id")
+                or smoke_claim.run_id != details.get("run_id")
+                or smoke_claim.job_id != resource.get("requested_job")):
+            raise RuntimeError("exact smoke cleanup identity is unresolved")
     guest = helper("observe", slot)
     disposition_started = details.get("guest_payload_disposal") is not None
     previously_retained = details.get("original_retention_complete") is True
     if (
         resource["phase"] not in ({"uncertain", "cleaning"} if disposition_started else {"uncertain"})
         or details.get("isolated_direct_pilot") is not True
-        or details.get("image_sha256") not in stopped_image_shas(
-            repo, details.get("workflow_id"), exact_smoke=smoke_cleanup,
+        or details.get("image_sha256") not in (
+            (SMOKE_IMAGE_SHA,) if smoke_claim else stopped_image_shas(
+                repo, details.get("workflow_id"),
+            )
         )
         or not (disposition_started or previously_retained)
         or resource["runner_name"] != f"runspindle-fleet-{identity}"
@@ -754,6 +754,11 @@ def verified_stopped_resource(state, backend, helper, resource):
     if (
         not LABEL.fullmatch(label) or reserved["id"] != resource["requested_job"]
         or reserved["run_id"] != details["run_id"]
+        or (smoke_claim is not None and (
+            label != smoke_claim.label or reserved.get("head_sha") != smoke_claim.sha
+            or reserved.get("run_attempt") != smoke_claim.attempt
+            or reserved.get("name") != "validation / quality"
+        ))
     ):
         raise RuntimeError("durable job identity changed during cleanup")
     return repo, reserved, label
