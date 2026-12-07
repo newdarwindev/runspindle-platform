@@ -138,6 +138,7 @@ def verify_chain(store, image, digest, backing_pins, protected):
     driver = "qcow2"
     expected = digest
     used_pins = set()
+    top_image = image
     while True:
         protected.add(image)
         if image in seen or len(seen) >= 32:
@@ -147,6 +148,10 @@ def verify_chain(store, image, digest, backing_pins, protected):
         # Symlink parents and protocol strings are rejected before QEMU opens.
         if not image.is_absolute() or image.parent != store or image.resolve() != image:
             return "unsafe_backing_path"
+        # Only the top image has a manifest field for a file bind source.
+        # A mounted backing path could hide another source from reclaim checks.
+        if image != top_image and file_mount_options(image) is not None:
+            return "unlisted_backing_bind_source"
         try:
             snapshots[image] = image.lstat()
         except FileNotFoundError:
@@ -182,6 +187,8 @@ def verify_chain(store, image, digest, backing_pins, protected):
     if used_pins != set(backing_pins):
         return "unused_backing_pin"
     for path, before in snapshots.items():
+        if path != top_image and file_mount_options(path) is not None:
+            return "backing_mount_changed"
         after = path.lstat()
         if not os.path.samestat(before, after) or (
             before.st_mode, before.st_size, before.st_mtime_ns, before.st_ctime_ns

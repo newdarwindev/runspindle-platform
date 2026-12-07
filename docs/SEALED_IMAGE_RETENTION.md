@@ -42,6 +42,9 @@ unsafe paths, unsupported formats, external data files, metadata failures and
 changes during inspection. QEMU is called with an explicit local file driver,
 the already-checked read-only file descriptor, and backing traversal disabled;
 each backing path is checked before it is opened.
+File mounts at backing paths are rejected because the manifest cannot name
+their hidden source files. The backing paths are checked again after chain
+inspection so a newly mounted source cannot pass.
 The reclaim collision check includes every discovered backing file and its
 aliases/ancestors. A missing QEMU executable blocks verification.
 
