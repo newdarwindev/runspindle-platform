@@ -38,7 +38,8 @@ def emit_campaign_marker(kind: str, payload: dict[str, Any]) -> None:
     """Best-effort nonsecret identity marker for an operator-retained process log."""
     try:
         print("RUNSPINDLE_CANDIDATE_EVENT " + json.dumps(
-            {"kind": kind, **payload}, sort_keys=True, separators=(",", ":")
+            {"kind": kind, "pid": os.getpid(), **payload},
+            sort_keys=True, separators=(",", ":")
         ), file=sys.stderr, flush=True)
     except OSError:
         # A broken log stream must never strand admitted work before cleanup.

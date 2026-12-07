@@ -57,7 +57,10 @@ The existing-work resume command acquires the same manager lock, rejects a
 changed source/image/rollback pair, reconstructs watched run attempts and
 reservations, and continues or fails closed without registering a replacement
 runner. A live trial still needs retained pre-restart and post-restart process
-logs and independent review of its durable recovery event and exact job.
+logs and independent review of its durable recovery event and exact job. The
+read-only `runner_fleet.queue_restart_work_review` verifier checks those
+bindings for one selected resource, including a closed checkpoint and distinct
+process markers. It does not supply the live trial or recover a guest.
 
 The live trial must restart the campaign process while an attributed job is
 running, observe the exact existing runner/job after recovery, then prove the
