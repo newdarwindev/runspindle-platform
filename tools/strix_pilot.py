@@ -26,6 +26,7 @@ from threading import Event, Lock
 import time
 from uuid import uuid4
 
+from tools.runner_fleet import backend as fleet_backend
 from tools.runner_fleet.direct_routing import enroll_job, queued_jobs
 from tools.runner_fleet.ephemeral_registration import LABEL, configure, start_listener
 from tools.runner_fleet.preparation_hold import PreparationDeferral, PreparationHold
@@ -248,14 +249,57 @@ MANIFEST = "candidate-f18238907480ae37564ec6d0be7d62aba590c055.json"
 VALIDATION_IMAGE = Path("/var/lib/runspindle-fleet/images/candidate-45811b5b28f5.qcow2")
 VALIDATION_IMAGE_SHA = "a5db32338fd6721c53e5b5078d82220c4186181a25da28b6aee726787f632cd0"
 VALIDATION_MANIFEST = "candidate-45811b5b28f5-direct-validation.json"
+STATUSLINE_IMAGE = Path("/var/lib/runspindle-fleet/images/candidate-a8e34d47c637.qcow2")
+STATUSLINE_IMAGE_SHA = "7aee2fa14bb8c5546dc42a80197858fa787f585c8920ec76404ca245b0be66a9"
+STATUSLINE_MANIFEST = "candidate-a8e34d47c637.json"
+PLATFORM_VALIDATION_IMAGE = Path("/var/lib/runspindle-fleet/images/candidate-910aa7fd7bc1.qcow2")
+PLATFORM_VALIDATION_IMAGE_SHA = "233435fbd09b1ea3eb47a7caa373a623af984e7b12fa76504f5db6de5ccbfd67"
+PLATFORM_VALIDATION_MANIFEST = "candidate-910aa7fd7bc1c62ce4334df46a1aae75481210c2.json"
 PLATFORM_REPOSITORY = "newdarwindev/runspindle-platform"
 PLATFORM_VALIDATION_WORKFLOW = 417676339
+STATUSLINE_REPOSITORY = "newdarwindev/custom-estimated-thread-cost"
 VALIDATION_WORKFLOWS = {
     PLATFORM_REPOSITORY: PLATFORM_VALIDATION_WORKFLOW,
     "newdarwindev/runspindle-browser": 417698606,
     "newdarwindev/runspindle-refinery": 417698596,
     "newdarwindev/runspindle-tether": 417698599,
+    STATUSLINE_REPOSITORY: 441484722,
 }
+
+
+def pinned_job_image(route):
+    if route is not None and route.workflow_id == VALIDATION_WORKFLOWS.get(route.repository):
+        if route.repository == STATUSLINE_REPOSITORY:
+            return STATUSLINE_IMAGE, STATUSLINE_IMAGE_SHA, STATUSLINE_MANIFEST
+        if route.repository == PLATFORM_REPOSITORY:
+            return (
+                PLATFORM_VALIDATION_IMAGE,
+                PLATFORM_VALIDATION_IMAGE_SHA,
+                PLATFORM_VALIDATION_MANIFEST,
+            )
+        return VALIDATION_IMAGE, VALIDATION_IMAGE_SHA, VALIDATION_MANIFEST
+    return IMAGE, IMAGE_SHA, MANIFEST
+
+
+def guest_disk_plan(route):
+    """The 48 GiB sealed Platform image needs a 48 GiB disposable overlay."""
+    if route is not None and (route.repository, route.workflow_id) == (
+        PLATFORM_REPOSITORY, PLATFORM_VALIDATION_WORKFLOW,
+    ):
+        return 48, 24 * GIB
+    return fleet_backend.GUEST_DISK_GIB, 0
+
+
+def occupied_disk_extra(active):
+    extra = 0
+    for peer in active:
+        size = peer["details"].get("guest_disk_gib", fleet_backend.GUEST_DISK_GIB)
+        if type(size) is not int or size not in (fleet_backend.GUEST_DISK_GIB, 26, 48):
+            raise CapacityUnavailable("peer guest disk reservation is unverified")
+        extra += max(0, size - fleet_backend.GUEST_DISK_GIB) * GIB
+    return extra
+
+
 DEMO_LAYER_FLAG = Path("/etc/runspindle-fleet/enable-demo-layer")
 DEMO_LAYER = IMAGE.with_name("demo-prepared-e7782d0f0083.qcow2")
 DEMO_LAYER_SHA = "e7782d0f00834394fd7ce16b003657c7b5193a66049bb2a6b2d9fc104fe28b1a"
@@ -649,6 +693,19 @@ def reconcile_stopped_direct(state, backend, helper, *, allow_pending=False):
     return pending
 
 
+def stopped_image_shas(repo, workflow_id):
+    """Retain historical image identities needed for owned uncertain cleanup."""
+    if repo == DEMO:
+        return (IMAGE_SHA, DEMO_LAYER_SHA)
+    if workflow_id != VALIDATION_WORKFLOWS.get(repo):
+        return (IMAGE_SHA,)
+    if repo == PLATFORM_REPOSITORY:
+        return (IMAGE_SHA, VALIDATION_IMAGE_SHA, PLATFORM_VALIDATION_IMAGE_SHA)
+    if repo == STATUSLINE_REPOSITORY:
+        return (IMAGE_SHA, STATUSLINE_IMAGE_SHA)
+    return (IMAGE_SHA, VALIDATION_IMAGE_SHA)
+
+
 def verified_stopped_resource(state, backend, helper, resource):
     details = resource["details"]
     identity, slot = resource["id"], resource["slot"]
@@ -659,12 +716,7 @@ def verified_stopped_resource(state, backend, helper, resource):
     if (
         resource["phase"] not in ({"uncertain", "cleaning"} if disposition_started else {"uncertain"})
         or details.get("isolated_direct_pilot") is not True
-        or details.get("image_sha256") not in (
-            (IMAGE_SHA, DEMO_LAYER_SHA) if repo == DEMO else
-            (IMAGE_SHA, VALIDATION_IMAGE_SHA)
-            if details.get("workflow_id") == VALIDATION_WORKFLOWS.get(repo) else
-            (IMAGE_SHA,)
-        )
+        or details.get("image_sha256") not in stopped_image_shas(repo, details.get("workflow_id"))
         or not (disposition_started or previously_retained)
         or resource["runner_name"] != f"runspindle-fleet-{identity}"
         or repo not in DIRECT_REPOSITORIES | {CANARY}
@@ -1465,7 +1517,13 @@ def run(args):
             routes_path = getattr(args, "routes_path", None)
             if routes_path is not None and route not in load_routes(routes_path):
                 raise RoutingError("repository route changed before guest admission")
-            if IMAGE.lstat().st_nlink != 1:
+            pinned_base = pinned_job_image(route)[0]
+            guest_disk_gib, current_disk_extra = guest_disk_plan(route)
+            try:
+                backing_links = pinned_base.lstat().st_nlink
+            except OSError as error:
+                raise RoutingError(f"pinned guest image unavailable: {pinned_base}") from error
+            if backing_links != 1:
                 raise RoutingError("guest backing image must have one link for original retention")
             job, workflow_blob = lookup()
             light_job = light_enabled and batch and light_profile_job(route, job, workflow_blob)
@@ -1479,9 +1537,7 @@ def run(args):
                 slot = mixed_slot(occupied, mixed_limit)
             if slot is None:
                 raise CapacityUnavailable("no eligible guest slot is available")
-            extra_disk = CORE_SEED_DISK_EXTRA * sum(
-                peer["details"].get("guest_disk_gib") == CORE_SEED_DISK_GIB for peer in active
-            )
+            extra_disk = occupied_disk_extra(active)
             compact = (
                 compact_enabled and batch and slot in (0, 1)
                 and (light_job or compact_profile_job(repo, job, workflow_blob))
@@ -1496,11 +1552,11 @@ def run(args):
                 else PARALLEL_HOST_MEMORY_RESERVE
             )
             budget, disk_reserve = admission_budget(
-                STATE_DIRECTORY, used_slots, extra_disk, storage_identity,
+                STATE_DIRECTORY, used_slots, extra_disk + current_disk_extra, storage_identity,
                 minimum_memory=memory_limit + host_memory_reserve,
             )
             disk_free = min(budget["pool_free"], budget["filesystem_free"])
-            seed_threshold = disk_reserve + extra_disk + CORE_SEED_DISK_EXTRA
+            seed_threshold = disk_reserve + extra_disk + current_disk_extra + CORE_SEED_DISK_EXTRA
             core_seed = (
                 compact_enabled and batch
                 and repo == "newdarwindev/runspindle-core"
@@ -1544,9 +1600,7 @@ def run(args):
             if not mixed:
                 verify_owned_runners(active, repo, runners_path)
             prepared = prepared_demo_job(prepared_layer, repo, job, workflow_blob)
-            image, image_sha, manifest = IMAGE, IMAGE_SHA, MANIFEST
-            if route is not None and route.workflow_id == VALIDATION_WORKFLOWS.get(repo):
-                image, image_sha, manifest = VALIDATION_IMAGE, VALIDATION_IMAGE_SHA, VALIDATION_MANIFEST
+            image, image_sha, manifest = pinned_job_image(route)
             if prepared:
                 if backend.digest(IMAGE) != IMAGE_SHA or DEMO_LAYER.lstat().st_nlink != 1:
                     raise RoutingError("prepared Demo backing identity differs")
@@ -1559,6 +1613,7 @@ def run(args):
                 "isolated_direct_pilot": True, "image_sha256": image_sha, "run_id": args.run_id,
                 "direct_batch": batch, "memory_limit_bytes": memory_limit,
                 "workflow_id": route.workflow_id if route else None,
+                **({"guest_disk_gib": guest_disk_gib} if current_disk_extra else {}),
                 **({"guest_disk_gib": CORE_SEED_DISK_GIB} if core_seed else {}),
             }, **reservation)
             slot, identity, name = resource["slot"], resource["id"], resource["runner_name"]
@@ -1589,8 +1644,8 @@ def run(args):
                     "pool_free_bytes": budget["pool_free"],
                     "pool_metadata_percent": budget["pool_metadata_percent"],
                     "available_memory_bytes": budget["available_memory"],
-                    "disk_reserve_bytes": seed_threshold if core_seed else disk_reserve + extra_disk,
-                    "guest_disk_gib": CORE_SEED_DISK_GIB if core_seed else 24,
+                    "disk_reserve_bytes": seed_threshold if core_seed else disk_reserve + extra_disk + current_disk_extra,
+                    "guest_disk_gib": CORE_SEED_DISK_GIB if core_seed else guest_disk_gib,
                     "slots_in_use": sorted(used_slots),
                     "slot_assigned": slot,
                 },

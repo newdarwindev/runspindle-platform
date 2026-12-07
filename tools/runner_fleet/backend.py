@@ -29,6 +29,13 @@ HELPER = "/opt/runspindle-fleet/tools/runner_fleet/host_helper.py"
 GUEST_DISK_GIB = 24
 
 
+def resource_guest_disk_gib(resource):
+    size = resource.get("details", {}).get("guest_disk_gib", GUEST_DISK_GIB)
+    if type(size) is not int or size not in (24, 26, 48):
+        raise ValueError("Unsupported disposable guest disk size")
+    return size
+
+
 def execute(
     argv: list[str],
     *,
@@ -379,7 +386,7 @@ class Backend:
                 "-b",
                 str(self.image),
                 str(slot / "disk.qcow2"),
-                f"{GUEST_DISK_GIB}G",
+                f"{resource_guest_disk_gib(resource)}G",
             ]
         )
         proxy = f"http://10.231.{resource['slot']}.1:3128"
@@ -630,7 +637,7 @@ echo $! > /home/runner/runner.pid
                 directory,
                 expected_base,
                 lambda argv: execute(argv, timeout=600, check=False),
-                maximum_size=GUEST_DISK_GIB * 1024**3,
+                maximum_size=resource_guest_disk_gib(resource) * 1024**3,
                 original_directory=ROOT / "retained" / resource["id"],
             )
         serial = self.slot(resource) / "serial.log"

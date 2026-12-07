@@ -17,7 +17,8 @@ Backend: Any = backend.Backend
 
 class InstanceEmissionTests(unittest.TestCase):
     def exercise(
-        self, *, missing: str | None = None, wrong_digest: bool = False
+        self, *, missing: str | None = None, wrong_digest: bool = False,
+        guest_disk_gib: int = 24,
     ) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -38,7 +39,8 @@ class InstanceEmissionTests(unittest.TestCase):
             (image.parent / "qualified.json").write_text(json.dumps(manifest))
             (root / "slots/0").mkdir(parents=True)
             state = Mock(directory=root / "state")
-            resource = {"id": "synthetic-resource", "slot": 0}
+            resource = {"id": "synthetic-resource", "slot": 0,
+                        "details": {"guest_disk_gib": guest_disk_gib}}
             machine = Backend(state, image)
             (machine.directory(resource) / "key.pub").write_text("synthetic-key")
             original_stat = Path.stat
@@ -66,6 +68,10 @@ class InstanceEmissionTests(unittest.TestCase):
                     state.update.assert_not_called()
                     return
                 machine.create(resource)
+                overlays = [call.args[0] for call in execute.call_args_list
+                            if call.args and call.args[0][:2] == ["qemu-img", "create"]]
+                self.assertEqual(len(overlays), 1)
+                self.assertEqual(overlays[0][-1], f"{guest_disk_gib}G")
                 cloud = json.loads(
                     (machine.directory(resource) / "user-data")
                     .read_text()
@@ -97,6 +103,14 @@ class InstanceEmissionTests(unittest.TestCase):
 
     def test_serialized_guest_has_complete_manifest_binding(self) -> None:
         self.exercise()
+
+    def test_exact_48_gib_disposable_overlay_uses_requested_size(self) -> None:
+        self.exercise(guest_disk_gib=48)
+
+    def test_unreviewed_disk_size_is_refused(self) -> None:
+        for bad in (True, 23, 25, 49, "48"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                backend.resource_guest_disk_gib({"details": {"guest_disk_gib": bad}})
 
     def test_missing_provenance_fails_before_effects(self) -> None:
         for field in (
