@@ -87,7 +87,9 @@ freshness/isolation cell also requires two live
 guests, raw boot probes and a simultaneous peer challenge. Architecture
 exclusion requires an incompatible ARM64 job observed beside a selected Strix
 job, with no candidate reservation or runner claim. The other four fault cells
-remain blocked because they lack independent live verifiers.
+remain blocked because they lack independent live verifiers. Their current
+execution gaps and required trial evidence are in
+[STRIX_REMAINING_FAULT_TRIALS.md](STRIX_REMAINING_FAULT_TRIALS.md).
 The command always exits 2 and never qualifies or promotes the image. Run the
 image/rollback inspector separately before treating its workload result as
 current evidence.
