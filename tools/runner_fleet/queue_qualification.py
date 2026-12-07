@@ -160,6 +160,8 @@ def execute_qualification_campaign(
     acknowledge_qualification_scope: bool,
     cleanup_hold_seconds: int = 0,
     acknowledge_cleanup_fault_interruption: bool = False,
+    single_reservation_trial: bool = False,
+    acknowledge_single_reservation_trial: bool = False,
 ) -> dict[str, Any]:
     """Collect bounded live observations; never self-certify acceptance."""
     if acknowledge_repository_queue is not True or acknowledge_qualification_scope is not True:
@@ -168,6 +170,11 @@ def execute_qualification_campaign(
             or (cleanup_hold_seconds > 0 and acknowledge_cleanup_fault_interruption is not True)
             or (cleanup_hold_seconds == 0 and acknowledge_cleanup_fault_interruption is True)):
         raise ValueError("Separate bounded cleanup fault acknowledgment required")
+    if (type(single_reservation_trial) is not bool
+            or type(acknowledge_single_reservation_trial) is not bool
+            or single_reservation_trial is not acknowledge_single_reservation_trial
+            or (single_reservation_trial and cleanup_hold_seconds)):
+        raise ValueError("Separate single-reservation trial acknowledgment required")
     inspect_qualification_plan(plan, cfg, state_dir)
     # Import locally to avoid a module cycle: source preflight uses this plan
     # validator, while the opt-in execution path must enforce the source gate.
@@ -180,6 +187,7 @@ def execute_qualification_campaign(
     raw = run_campaign(
         observation_plan, state_dir, True,
         cleanup_hold_seconds=cleanup_hold_seconds,
+        max_reservations=1 if single_reservation_trial else None,
     )
     inspect_qualification_plan(plan, cfg, state_dir)
     return {
@@ -225,12 +233,16 @@ def main() -> int:
     parser.add_argument("--acknowledge-qualification-scope", action="store_true")
     parser.add_argument("--hold-after-guest-destroy-seconds", type=int, default=0)
     parser.add_argument("--acknowledge-cleanup-fault-interruption", action="store_true")
+    parser.add_argument("--single-reservation-trial", action="store_true")
+    parser.add_argument("--acknowledge-single-reservation-trial", action="store_true")
     args = parser.parse_args()
     try:
         plan = json.loads(args.plan.read_text())
         cfg = _model.config()
         if (args.hold_after_guest_destroy_seconds or args.acknowledge_cleanup_fault_interruption) and not args.execute:
             raise ValueError("Cleanup fault hold requires separate live execution")
+        if (args.single_reservation_trial or args.acknowledge_single_reservation_trial) and not args.execute:
+            raise ValueError("Single-reservation trial requires separate live execution")
         if args.execute:
             validate_qualification_plan(plan, cfg)
             if not args.acknowledge_repository_queue or not args.acknowledge_qualification_scope:
@@ -251,6 +263,8 @@ def main() -> int:
                 acknowledge_qualification_scope=True,
                 cleanup_hold_seconds=args.hold_after_guest_destroy_seconds,
                 acknowledge_cleanup_fault_interruption=args.acknowledge_cleanup_fault_interruption,
+                single_reservation_trial=args.single_reservation_trial,
+                acknowledge_single_reservation_trial=args.acknowledge_single_reservation_trial,
             )
         else:
             report = inspect_qualification_plan(plan, cfg, args.state_dir)
