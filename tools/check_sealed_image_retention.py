@@ -14,28 +14,42 @@ IMAGE_NAME = re.compile(r"candidate-[a-f0-9]{12}\.qcow2\Z")
 DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 
 
-def inspect_local_image(image: Path, driver: str) -> dict:
+def inspect_local_image(image: Path, driver: str, expected_stat=None) -> dict:
     # Force a local file driver and disable automatic backing traversal. Every
     # backing path is checked before opening it; remote protocols never run.
-    if driver == "qcow2":
-        # QEMU's qcow2 header contract: v3 incompatible flags at bytes72..79.
-        # Reject external data files before QEMU can open a header-named file.
-        # https://www.qemu.org/docs/master/interop/qcow2.html#header
-        fd = os.open(image, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(fd, "rb") as stream:
+    fd = os.open(image, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        current = os.fstat(stream.fileno())
+        fields = lambda x: (x.st_mode, x.st_size, x.st_mtime_ns, x.st_ctime_ns)
+        if not stat.S_ISREG(current.st_mode) or current.st_mode & 0o222:
+            raise ValueError("unsealed image during inspection")
+        if expected_stat is not None and (
+            not os.path.samestat(expected_stat, current)
+            or fields(expected_stat) != fields(current)
+        ):
+            raise ValueError("image changed before inspection")
+        if driver == "qcow2":
+            # QEMU's qcow2 header contract: v3 incompatible flags at bytes72..79.
+            # Reject external data files before QEMU can open a header-named file.
+            # https://www.qemu.org/docs/master/interop/qcow2.html#header
             header = stream.read(104)
-        if len(header) < 72 or header[:4] != b"QFI\xfb":
-            raise ValueError("invalid qcow2 header")
-        version = int.from_bytes(header[4:8], "big")
-        if version not in (2, 3) or (version == 3 and (
-            len(header) < 104 or int.from_bytes(header[72:80], "big") & ~24
-        )):
-            raise ValueError("unsupported qcow2 features")
-    spec = "json:" + json.dumps({"driver": driver,
-                                "file": {"driver": "file", "filename": str(image)},
-                                **({"backing": None} if driver == "qcow2" else {})})
-    value = subprocess.run(["qemu-img", "info", "--output=json", spec],
-                           capture_output=True, text=True, timeout=20, check=True)
+            if len(header) < 72 or header[:4] != b"QFI\xfb":
+                raise ValueError("invalid qcow2 header")
+            version = int.from_bytes(header[4:8], "big")
+            if version not in (2, 3) or (version == 3 and (
+                len(header) < 104 or int.from_bytes(header[72:80], "big") & ~24
+            )):
+                raise ValueError("unsupported qcow2 features")
+        # QEMU opens this already-checked inode, even if the pathname is
+        # replaced while the subprocess starts. The final snapshot catches
+        # the replacement before the preflight can report success.
+        spec = "json:" + json.dumps({"driver": driver,
+                                    "file": {"driver": "file", "filename":
+                                             f"/proc/self/fd/{stream.fileno()}"},
+                                    **({"backing": None} if driver == "qcow2" else {})})
+        value = subprocess.run(["qemu-img", "info", "--output=json", spec],
+                               capture_output=True, text=True, timeout=20,
+                               check=True, pass_fds=(stream.fileno(),))
     if len(value.stdout) > 1024 * 1024:
         raise ValueError("oversized image metadata")
     row = json.loads(value.stdout)
@@ -89,7 +103,7 @@ def verify_chain(store, image, digest, backing_pins, protected):
         status = sealed_digest(image, expected)
         if status != "verified":
             return status
-        row = inspect_local_image(image, driver)
+        row = inspect_local_image(image, driver, snapshots[image])
         data = row.get("format-specific", {}).get("data", {})
         if row.get("dirty-flag") or data.get("corrupt") or data.get("data-file"):
             return "unsupported_image_layout"

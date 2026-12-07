@@ -39,8 +39,9 @@ manifest mapping every backing file's absolute path to its SHA-256. Every file
 must be sealed, local, and directly inside the selected image store. The checker
 walks at most 32 qcow2/raw layers, rejects cycles, unused/missing backing pins,
 unsafe paths, unsupported formats, external data files, metadata failures and
-changes during inspection. QEMU is called with an explicit local file driver and
-backing traversal disabled; each backing path is checked before it is opened.
+changes during inspection. QEMU is called with an explicit local file driver,
+the already-checked read-only file descriptor, and backing traversal disabled;
+each backing path is checked before it is opened.
 The reclaim collision check includes every discovered backing file and its
 aliases/ancestors. A missing QEMU executable blocks verification.
 

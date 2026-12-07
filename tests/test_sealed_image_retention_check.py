@@ -145,3 +145,24 @@ class RealBackingChains(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'unsupported qcow2'):
                 inspect_local_image(self.top, 'qcow2')
             run.assert_not_called()
+
+    def test_path_swap_during_qemu_inspection_blocks_verification(self):
+        import shutil
+        import subprocess
+        original_run = subprocess.run
+        moved = self.store / 'moved.qcow2'
+        swapped = False
+
+        def swap_before_qemu(args, **kwargs):
+            nonlocal swapped
+            if args[:2] == ['qemu-img', 'info'] and not swapped:
+                swapped = True
+                self.top.rename(moved)
+                shutil.copyfile(moved, self.top)
+                self.top.chmod(0o440)
+                self.assertIn(f'/proc/self/fd/{kwargs["pass_fds"][0]}', args[-1])
+            return original_run(args, **kwargs)
+
+        with patch('tools.check_sealed_image_retention.subprocess.run', side_effect=swap_before_qemu):
+            self.assertEqual(self.check()['pins'][self.top.name]['status'], 'changed')
+        self.assertTrue(swapped)
