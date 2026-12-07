@@ -1832,6 +1832,13 @@ def run(args):
                 if core_seed:
                     stage_core_seed(machine, resource)
                 elapsed("input_preparation")
+                smoke_worker_baseline = None
+                if smoke:
+                    baseline_result = machine.ssh(
+                        resource, smoke.worker_baseline_script(), timeout=30, check=False,
+                    )
+                    smoke_worker_baseline = smoke.parse_worker_baseline(baseline_result)
+                    report["exact_smoke_worker_baseline"] = list(smoke_worker_baseline)
 
                 def verify_guest():
                     if batch and args.batch_stopping.is_set():
@@ -1897,7 +1904,10 @@ def run(args):
                 if smoke:
                     # Independent guest readback and actual runner invocation evidence
                     # must be collected before disposable diagnostics are removed.
-                    result = machine.ssh(resource, smoke.readback_script(), timeout=30, check=False)
+                    result = machine.ssh(
+                        resource, smoke.readback_script(smoke_worker_baseline),
+                        timeout=30, check=False,
+                    )
                     smoke.verify_readback(result)
                     report["exact_smoke_readback"] = result.stdout
                 elapsed("job_observation")
