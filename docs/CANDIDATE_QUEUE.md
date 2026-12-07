@@ -117,8 +117,9 @@ directory. Empty campaigns, missing attribution and incomplete cleanup cannot
 pass. A successful bounded observation still does not qualify all repositories,
 all fault scenarios, or rollout.
 New receipts include the registered runner identity, actual claimed runner
-identity and a comparison flag, job timing/labels/steps, isolation result and
-observed guest status. These fields support later independent review but do not
+identity and a comparison flag, job timing/labels/steps, isolation result,
+observed guest status, and the retained GitHub job log path/digest when available.
+These fields support later independent review but do not
 change an observation into an image acceptance verdict. Older receipts without
 these fields cannot fill acceptance cells that require them.
 

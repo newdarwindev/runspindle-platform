@@ -439,6 +439,12 @@ def receipts(state: Any, campaign_id: str) -> list[dict[str, Any]]:
         if details.get("candidate_campaign") != campaign_id:
             continue
         claimed = details.get("claimed_job", {})
+        job_log = state.directory / "resources" / row["id"] / "github-job.log"
+        log_evidence = (
+            {"path": str(job_log), "sha256": digest(job_log), "size": job_log.stat().st_size}
+            if not job_log.is_symlink() and job_log.is_file()
+            else None
+        )
         rows.append(
             {
                 "resource_id": row["id"],
@@ -484,6 +490,8 @@ def receipts(state: Any, campaign_id: str) -> list[dict[str, Any]]:
                     for step in (claimed.get("steps") or [])
                     if isinstance(step, dict)
                 ],
+                "github_job_log": log_evidence,
+                "github_job_log_error": details.get("log_error"),
                 "operational_status": details.get("operational_status", "blocked"),
                 "remote_cancellation": details.get(
                     "remote_cancellation", "not_requested"
