@@ -149,7 +149,12 @@ def verify_chain(store, image, digest, backing_pins, protected):
         if status != "verified":
             return status
         row = inspect_local_image(image, driver, snapshots[image])
-        data = row.get("format-specific", {}).get("data", {})
+        format_specific = row.get("format-specific", {})
+        if not isinstance(format_specific, dict):
+            return "unsupported_image_layout"
+        data = format_specific.get("data", {})
+        if not isinstance(data, dict):
+            return "unsupported_image_layout"
         if row.get("dirty-flag") or data.get("corrupt") or data.get("data-file"):
             return "unsupported_image_layout"
         backing = row.get("backing-filename")

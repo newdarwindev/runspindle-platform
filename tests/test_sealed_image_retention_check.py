@@ -134,6 +134,17 @@ class RealBackingChains(unittest.TestCase):
                    return_value={'backing-filename':str(self.top), 'backing-filename-format':'qcow2'}):
             self.assertEqual(self.check()['pins'][self.top.name]['status'], 'backing_cycle_or_depth')
 
+    def test_malformed_format_metadata_blocks_with_receipt(self):
+        for metadata in ({'format-specific': None},
+                         {'format-specific': {'data': []}}):
+            with self.subTest(metadata=metadata), patch(
+                    'tools.check_sealed_image_retention.inspect_local_image',
+                    return_value=metadata):
+                result = self.check()
+                self.assertEqual(result['status'], 'blocked')
+                self.assertEqual(result['pins'][self.top.name]['status'],
+                                 'unsupported_image_layout')
+
     def test_external_data_flag_rejected_before_qemu(self):
         from tools.check_sealed_image_retention import inspect_local_image
         self.top.chmod(0o640)
