@@ -65,7 +65,8 @@ class PlanTests(unittest.TestCase):
                 {"repository": "runspindle-core", "id": 12},
                 details={"candidate_campaign": "campaign", "runner_id": 13},
             )
-            state.update(resource, "cleaning")
+            state.update(resource, "cleaning", cleanup_reason="job success",
+                         operational_status="passed")
             resource = state.active()[0]
             backend = CandidateBackend(state, plan(), "campaign")
             observed = {"slot": 0, "resource_id": None,
@@ -97,7 +98,8 @@ class PlanTests(unittest.TestCase):
                 details={"candidate_campaign": "campaign", "runner_id": 13,
                          "claimed_job": {"status": "completed", "conclusion": "success"}},
             )
-            state.update(resource, "cleaning")
+            state.update(resource, "cleaning", cleanup_reason="job success",
+                         operational_status="passed")
             resource = state.active()[0]
             backend = CandidateBackend(state, plan(), "campaign", cleanup_hold_seconds=60)
             observed = {"slot": 0, "resource_id": None,

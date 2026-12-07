@@ -276,11 +276,15 @@ class CandidateBackend(Backend):
             "runner_name": resource["runner_name"], "observed_guest": observed,
             "slot_empty": True,
         })
-        claim = resource["details"].get("claimed_job", {})
+        current = [row for row in self.state.active() if row["id"] == resource["id"]]
+        details = current[0]["details"] if len(current) == 1 else {}
+        claim = details.get("claimed_job", {})
         if (self.cleanup_hold_seconds and not self.cleanup_hold_used
+                and details.get("cleanup_reason") == "job success"
+                and details.get("operational_status") == "passed"
                 and claim.get("status") == "completed"
                 and claim.get("conclusion") == "success"
-                and type(resource["details"].get("runner_id")) is int):
+                and type(details.get("runner_id")) is int):
             self.cleanup_hold_used = True
             with self.state.transaction():
                 self.state._event(resource["id"], "candidate_cleanup_hold_started", {
