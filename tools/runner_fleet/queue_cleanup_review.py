@@ -27,6 +27,7 @@ def review_cleanup(
     campaign: dict[str, Any], receipt: dict[str, Any], state_dir: str | Path,
     owner: str,
     *,
+    expected_campaign_status: str = "passed",
     observe_slot: Callable[[int], dict[str, Any]] = live_slot,
     registrations: Callable[[str], list[dict[str, Any]]] = live_registrations,
 ) -> dict[str, Any]:
@@ -36,7 +37,8 @@ def review_cleanup(
         identity = receipt["resource_id"]
         if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{32}", identity):
             return blocked("Invalid resource identity")
-        if (campaign.get("status") != "passed"
+        if (expected_campaign_status not in ("passed", "blocked")
+                or campaign.get("status") != expected_campaign_status
                 or campaign.get("evidence_class") != "bounded_candidate_queue_observation"
                 or not isinstance(campaign.get("campaign_id"), str)
                 or not re.fullmatch(r"[0-9a-f]{32}", campaign["campaign_id"])):
