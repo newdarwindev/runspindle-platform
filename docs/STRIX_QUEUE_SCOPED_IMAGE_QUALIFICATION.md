@@ -139,6 +139,12 @@ invalidates approval. The plan must never claim exact-run isolation.
    duplicate resource/job identities, and keeps the other nine fault cells
    blocked. Independent fault verifiers and a final acceptance verdict remain
    to be implemented.
+   `queue_capacity_review.py` can independently confirm that two distinct
+   attributed jobs occupied both guest slots at the same time: it compares
+   GitHub job intervals, durable running and cleanup events, and each guest's
+   independent teardown. Its result is capacity overlap evidence only. The
+   `two-slot-capacity-fairness` fault cell stays blocked until live queue order
+   and scheduler choice prove fairness as well.
    Technical Explainer Video and Tether retain their existing run-specific direct
    workflows; their separate manual `candidate-fleet-qualification.yml` workflows
    are the planned queue-scoped workloads. Tether's workflow must reach a
