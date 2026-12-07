@@ -60,7 +60,7 @@ PYTHONPATH=tools python3 -m runner_fleet.queue_acceptance \
   --selection /absolute/private/workload-selection.json
 ```
 
-The selection binds `schema_version: 6`, the canonical `plan_id`, exact
+The selection binds `schema_version: 7`, the canonical `plan_id`, exact
 `image_sha256`, and distinct `workloads` and `faults` lists of
 `{scenario, campaign_id, resource_id}` records. The capacity/fairness fault
 uses `{scenario, campaign_id, resource_ids: [first, second, third],
@@ -76,13 +76,17 @@ independent SQLite, host slot and GitHub runner-removal readback. The
 otherwise clean, blocked candidate campaign. Its read-only verifier checks
 the exact planned source and run attempt, durable `job cancelled` failure,
 and runner and guest teardown. A passing cancellation cell does not turn the
-campaign or candidate image green. The capacity/fairness cell additionally
-requires three distinct live jobs,
-two-slot overlap and durable policy and
-reservation readback. The freshness/isolation cell also requires two live
+campaign or candidate image green. The `guest-loss` cell requires a distinct
+job claimed by the candidate before the guest stopped unexpectedly. Its
+read-only verifier checks the pre-cleanup
+inactive guest observation, exact run identity check, failed remote job outcome,
+and independent teardown. It never requests remote run cancellation. The
+capacity/fairness cell additionally requires three distinct live jobs,
+two-slot overlap, and durable policy and reservation readback. The
+freshness/isolation cell also requires two live
 guests, raw boot probes and a simultaneous peer challenge. Architecture
 exclusion requires an incompatible ARM64 job observed beside a selected Strix
-job, with no candidate reservation or runner claim. The other six fault cells
+job, with no candidate reservation or runner claim. The other four fault cells
 remain blocked because they lack independent live verifiers.
 The command always exits 2 and never qualifies or promotes the image. Run the
 image/rollback inspector separately before treating its workload result as

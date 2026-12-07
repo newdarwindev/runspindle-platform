@@ -640,6 +640,39 @@ class QueueTests(unittest.TestCase):
                 self.assertFalse(row["cleanup_verified"])
                 self.assertNotEqual(row["operational_status"], "passed")
 
+    def test_exact_attempt_guest_loss_retains_fault_review_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            manager = self.manager(directory)
+            resource = self.resource(manager)
+            manager.state.update(resource, "running", registered_at=time.time(),
+                                 diagnostic_at=time.time(), runner_id=1)
+            resource = manager.state.active()[0]
+            claim = {
+                "id": 999, "run_id": 88, "run_attempt": 1,
+                "head_sha": "a" * 40, "source_trusted": True,
+                "runner_name": resource["runner_name"],
+                "repository": resource["repository"], "runner_id": 1,
+                "status": "in_progress", "started_at": "2026-12-07T10:00:00Z",
+            }
+            lost = {"slot": resource["slot"], "resource_id": resource["id"],
+                    "ActiveState": "inactive", "MainPID": "0"}
+            with (
+                patch("tools.runner_fleet.candidate.gh", return_value={
+                    "id": 88, "head_sha": "a" * 40, "run_attempt": 1,
+                }) as api,
+                patch("tools.runner_fleet.manager.helper", return_value=lost),
+                patch.object(manager, "remove_registration"),
+            ):
+                manager.advance(resource, [claim])
+            self.assertFalse(any(len(call.args) > 1 for call in api.call_args_list))
+            row = receipts(manager.state, "campaign")[0]
+            self.assertEqual(row["phase"], "destroyed")
+            self.assertEqual(row["operational_status"], "failed")
+            self.assertEqual(row["cleanup_reason"], "forced guest termination during job")
+            self.assertEqual(row["remote_cancellation"], "not_requested_guest_cleanup_only")
+            self.assertIs(row["cancellation_identity_verified"], True)
+            self.assertEqual(row["observed_guest"], lost)
+
     def test_cleanup_attempts_both_sides_preserves_uncertainty(self) -> None:
         with tempfile.TemporaryDirectory() as d:
             m = self.manager(d)
