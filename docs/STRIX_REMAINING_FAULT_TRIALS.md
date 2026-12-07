@@ -101,13 +101,12 @@ requires one exact cleaning reservation, the ordered effects, an inactive
 empty guest slot, the expected runner inventory, and the completed trusted
 job. The separately acknowledged `runner_fleet.queue_cleanup_resume` command
 can finish only that existing runner removal and reservation; it never replays
-guest destruction or admits work. Both have synthetic tests. An independent
-live reviewer and an approved interruption trial are still required; these
-paths alone do not fill the cell. The read-only
-`runner_fleet.queue_restart_cleanup_review` verifier now requires the two
+guest destruction or admits work. Both have synthetic tests. The read-only
+`runner_fleet.queue_restart_cleanup_review` verifier requires the two
 private process logs, a passing exact job completed before cleanup, guest
 destruction before the recovery event, runner removal after it, and a closed
-checkpoint. A live interruption trial has not been admitted.
+checkpoint. An approved live interruption trial and its retained evidence are
+still required to fill this cell.
 
 For that separately approved trial only, the bounded qualification command
 accepts `--hold-after-guest-destroy-seconds 60` together with
