@@ -101,6 +101,7 @@ class FairnessReviewTests(unittest.TestCase):
         result = self.review()
         self.assertEqual(result["status"], "eligible_fairness_evidence")
         self.assertEqual(result["qualification"], "not_claimed")
+        self.assertEqual([job["job_id"] for job in result["jobs"]], [20, 21, 22])
 
     def test_changed_policy_choice_blocks(self):
         event = self.state.db.execute("SELECT details FROM events WHERE id=?",

@@ -138,6 +138,13 @@ def review_fairness(
         "status": "eligible_fairness_evidence", "qualification": "not_claimed",
         "campaign_id": campaign["campaign_id"], "image_sha256": plan["image_sha256"],
         "selection_event_id": selection_event_id, "resource_ids": ids,
+        "jobs": [
+            {"repository": cfg["owner"] + "/" + receipt["repository"],
+             "run_id": receipt["actual_claim"]["run_id"],
+             "run_attempt": receipt["actual_claim"]["run_attempt"],
+             "job_id": receipt["actual_claim"]["id"]}
+            for receipt in receipts
+        ],
     }
 
 

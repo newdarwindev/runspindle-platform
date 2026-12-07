@@ -13,7 +13,7 @@ from tools.runner_fleet.queue_acceptance import plan_id, review_selection
 
 class AcceptanceLedgerTests(unittest.TestCase):
     def selection(self, plan):
-        return {"schema_version": 2, "plan_id": plan_id(plan),
+        return {"schema_version": 3, "plan_id": plan_id(plan),
                 "image_sha256": plan["image_sha256"], "workloads": [], "faults": []}
 
     def test_empty_ledger_blocks_all_live_scenarios(self):
@@ -142,6 +142,45 @@ class AcceptanceLedgerTests(unittest.TestCase):
         cleanup = next(r for r in report["faults"] if r["scenario"] == "registration-cleanup")
         self.assertEqual(cleanup["status"], "blocked")
         self.assertIn("reused", cleanup["reason"])
+
+    def test_fairness_requires_three_distinct_resources_and_jobs(self):
+        plan = qualification_plan()
+        selection = self.selection(plan)
+        campaign_id = "a" * 32
+        identities = ["b" * 32, "c" * 32, "d" * 32]
+        selection["faults"] = [{"scenario": "two-slot-capacity-fairness",
+                                "campaign_id": campaign_id, "resource_ids": identities,
+                                "selection_event_id": 7}]
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / f"candidate-queue-{campaign_id}.json").write_text(json.dumps({
+                "campaign_id": campaign_id,
+                "receipts": [{"resource_id": identity} for identity in identities],
+            }))
+            jobs = [{"repository": "newdarwindev/runspindle-core", "run_id": index + 1,
+                     "run_attempt": 1, "job_id": index + 10} for index in range(3)]
+            with patch("tools.runner_fleet.queue_acceptance.review_fairness", return_value={
+                "status": "eligible_fairness_evidence", "jobs": jobs,
+            }) as review:
+                report = review_selection(plan, selection, config(), directory)
+            review.assert_called_once()
+            fairness = next(row for row in report["faults"] if row["scenario"] == "two-slot-capacity-fairness")
+            self.assertEqual(fairness["status"], "eligible_fault_evidence")
+            self.assertEqual(report["fault_status"], "blocked")
+            jobs[2] = jobs[0]
+            with patch("tools.runner_fleet.queue_acceptance.review_fairness", return_value={
+                "status": "eligible_fairness_evidence", "jobs": jobs,
+            }):
+                report = review_selection(plan, selection, config(), directory)
+            fairness = next(row for row in report["faults"] if row["scenario"] == "two-slot-capacity-fairness")
+            self.assertEqual(fairness["status"], "blocked")
+            selection["faults"][0]["resource_ids"][2] = identities[0]
+            with self.assertRaisesRegex(ValueError, "Duplicate, foreign"):
+                review_selection(plan, selection, config(), directory)
+            selection["faults"][0]["resource_ids"][2] = identities[2]
+            selection["workloads"] = [{"scenario": "platform-ci-push", "campaign_id": campaign_id,
+                                       "resource_id": identities[1]}]
+            with self.assertRaisesRegex(ValueError, "Duplicate, foreign"):
+                review_selection(plan, selection, config(), directory)
 
 
 if __name__ == "__main__":
