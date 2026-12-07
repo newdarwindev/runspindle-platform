@@ -25,8 +25,11 @@ It compares each pinned SHA with the current remote ref, then reads the exact
 workflow source from GitHub. It requires a static isolated Strix lane, pinned
 credential-free checkout and implemented-validation step, plus the platform
 `ci/*` push workflow. This check does not run validation commands or qualify
-the image. Its present plan remains blocked while the supporting draft
-workflows are absent from their planned `main` revisions.
+the image. The current plan passes ten of eleven source checks. Tether's
+candidate workflow is still on [PR #88](https://github.com/newdarwindev/runspindle-tether/pull/88):
+protected `main` requires the run-specific direct validation check, whose
+older pinned image is unavailable at its route path. The other three
+supporting workflows reached reviewed `main` revisions on December 7.
 
 After reviewing the exact private plan and its repository-wide assignment
 warning, the bounded observation wrapper is invoked with both acknowledgments:
@@ -72,9 +75,9 @@ classification cannot prevent an untrusted job from starting. The operator must
 review a separate purpose-bound qualification plan before any guest registration.
 The observation plan and its acknowledgment cannot authorize qualification.
 Before execution, show the existing campaign's all-caps repository-assignment
-warning. The selected path authorizes this design work; a reviewed executable
-plan and its explicit execution acknowledgment remain prerequisites to live
-qualification effects.
+warning. The owner approved repository-wide assignment on December 7. A
+reviewed executable plan and its explicit execution acknowledgment remain
+prerequisites to live qualification effects.
 
 The new plan must bind the exact image path/digest, image source, controller,
 recipe and tool closure digests, the source-named candidate manifest digest,
@@ -121,10 +124,10 @@ invalidates approval. The plan must never claim exact-run isolation.
    acceptance verdict remain to be implemented.
    Technical Explainer Video and Tether retain their existing run-specific direct
    workflows; their separate manual `candidate-fleet-qualification.yml` workflows
-   are the planned queue-scoped workloads. Those workflows must reach reviewed
-   `main` revisions before their acceptance cells can run. Langfuse Monitor likewise needs its new
-   manual qualification workflow on `main`; Homelike KPI Conky needs its
-   implemented-validation step label on `main`.
+   are the planned queue-scoped workloads. Tether's workflow must reach a
+   reviewed `main` revision before its acceptance cell can run. Langfuse
+   Monitor's manual qualification workflow, Homelike KPI Conky's validation
+   step, and the Video candidate workflow are now on `main`.
    Candidate scheduling admits the Video candidate workflow only after GitHub
    reports the exact owner, `main` branch, manual event, Strix labels and job
    name. The normal fleet still admits only its original Video workflow path.
