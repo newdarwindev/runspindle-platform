@@ -116,6 +116,12 @@ Receipts are private candidate-queue-[campaign id].json files in the state
 directory. Empty campaigns, missing attribution and incomplete cleanup cannot
 pass. A successful bounded observation still does not qualify all repositories,
 all fault scenarios, or rollout.
+A durable `candidate_campaign_checkpoint` now records the exact campaign,
+plan and executor identity before the first scheduling tick, marks cleanup,
+and closes only after a unique receipt is synced. A fresh campaign refuses an
+active or recovery-needed checkpoint and a changed or missing prior receipt.
+This checkpoint prevents silent replacement after process loss; a resumable
+recovery command and live restart fault trials are still pending.
 New receipts include the registered runner identity, actual claimed runner
 identity and a comparison flag, job timing/labels/steps, isolation result,
 observed guest status, and the retained GitHub job log path/digest when available.

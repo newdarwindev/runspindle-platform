@@ -1,7 +1,9 @@
 """Bounded candidate queue observation; no exact-run isolation or rollout claim."""
 
 import argparse
+import hashlib
 import json
+import os
 import re
 import signal
 import sys
@@ -641,10 +643,38 @@ def run_campaign(
     old_handlers = {}
     try:
         with state.lock():
+            previous = state.get("candidate_campaign_checkpoint")
+            if previous is not None:
+                if (not isinstance(previous, dict)
+                        or previous.get("schema_version") != 1
+                        or previous.get("phase") != "closed"
+                        or not isinstance(previous.get("campaign_id"), str)
+                        or not re.fullmatch(r"[0-9a-f]{32}", previous["campaign_id"])
+                        or not isinstance(previous.get("receipt_sha256"), str)
+                        or not re.fullmatch(r"[0-9a-f]{64}", previous["receipt_sha256"])):
+                    raise RuntimeError("Prior candidate campaign requires recovery")
+                old_receipt = state.directory / ("candidate-queue-" + previous["campaign_id"] + ".json")
+                if (old_receipt.is_symlink() or not old_receipt.is_file()
+                        or digest(old_receipt) != previous["receipt_sha256"]):
+                    raise RuntimeError("Prior candidate receipt missing or changed")
             with budget(300):
                 before_service = idle_host(manager)
                 originals = protected_images()
                 verify_image(plan, directory)
+            checkpoint = {
+                "schema_version": 1,
+                "campaign_id": campaign_id,
+                "phase": "active",
+                "plan_sha256": hashlib.sha256(json.dumps(
+                    plan, sort_keys=True, separators=(",", ":")
+                ).encode()).hexdigest(),
+                "execution_controller": execution_identity,
+                "image_sha256": plan["image_sha256"],
+                "protected_images": originals,
+                "started_unix": time.time(),
+                "admission_deadline_unix": time.time() + plan["admission_seconds"],
+            }
+            state.set("candidate_campaign_checkpoint", checkpoint)
             # The durable drained flag is NEVER cleared by this foreground command.
             manager.admission_end = clock() + plan["admission_seconds"]
             for sig in (signal.SIGTERM, signal.SIGINT):
@@ -689,6 +719,10 @@ def run_campaign(
                 reason = "operational_error"
             finally:
                 manager.stopping = True
+                try:
+                    state.set("candidate_campaign_checkpoint", checkpoint | {"phase": "cleaning"})
+                except Exception:
+                    reason = "cleanup_uncertain"
                 try:
                     with budget(plan["cleanup_seconds"]):
                         cleanup_campaign(manager, campaign_id)
@@ -742,6 +776,8 @@ def run_campaign(
                 "reason": reason,
                 "evidence_class": "bounded_candidate_queue_observation",
                 "campaign_id": campaign_id,
+                "plan_sha256": checkpoint["plan_sha256"],
+                "checkpoint_started_unix": checkpoint["started_unix"],
                 "execution_controller": execution_identity,
                 "image_preparation": {
                     k: plan[k]
@@ -764,8 +800,20 @@ def run_campaign(
                 "rollout_qualification": "not_claimed",
             }
             output = state.directory / ("candidate-queue-" + campaign_id + ".json")
-            output.write_text(json.dumps(report, indent=2))
-            output.chmod(0o600)
+            descriptor = os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(descriptor, "w") as stream:
+                stream.write(json.dumps(report, indent=2))
+                stream.flush()
+                os.fsync(stream.fileno())
+            directory_descriptor = os.open(state.directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory_descriptor)
+            finally:
+                os.close(directory_descriptor)
+            state.set("candidate_campaign_checkpoint", checkpoint | {
+                "phase": "closed" if clean else "needs_recovery",
+                "receipt_sha256": digest(output),
+            })
             return report
     finally:
         for sig, previous in old_handlers.items():

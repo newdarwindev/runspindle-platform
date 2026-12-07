@@ -7,11 +7,14 @@ The ledger and final review gate keep all four cells blocked.
 ## Current execution boundary
 
 `runner_fleet.candidate.run_campaign` creates a fresh random campaign ID, holds
-`manager.lock`, keeps durable `drained` true, and writes its receipt only after
-the bounded foreground loop and cleanup finish. `SIGTERM` asks the loop to
-stop and clean up; a hard process loss can leave an active or uncertain
-reservation that the next fresh campaign's idle preflight rejects. The command
-has no resume entry point. The normal fleet service is stopped and drained
+`manager.lock`, keeps durable `drained` true, and records an active checkpoint
+before admission. It writes its receipt after the bounded foreground loop and
+cleanup finish. It marks the checkpoint `cleaning` before teardown and closes
+it only if cleanup and readback are
+clean. A fresh campaign rejects an active or recovery-needed checkpoint and
+rejects a missing or changed closed receipt. `SIGTERM` asks the loop to stop
+and clean up; a hard process loss can leave an active or uncertain reservation.
+The command still has no resume entry point. The normal fleet service is stopped and drained
 throughout the candidate campaign. Consequently, a restart of that service
 would exercise a different controller and assignment boundary, and would not
 prove candidate campaign recovery.
@@ -39,9 +42,9 @@ No failing branch is pushed or job dispatched by this document.
 
 ## Manager restart during work
 
-Add a resumable candidate campaign record before admission: campaign ID,
-exact plan and executor digests, admission and job deadlines, owned resource
-IDs, and a durable phase marker. A recovery command must acquire the same
+The startup checkpoint now records campaign ID, exact plan and executor digests,
+image and protected-pair digests, admission deadline, and phase. Add durable
+job deadlines and an audited recovery command. It must acquire the same
 manager lock, reject a changed source/image/rollback pair, reconstruct the
 watched run attempts and reservations, and continue or fail closed without
 registering a replacement runner on an occupied slot. It must retain the
