@@ -192,6 +192,16 @@ class RealBackingChains(unittest.TestCase):
         with patch('tools.check_sealed_image_retention.Path.read_text', return_value=entries):
             self.assertNotIn('ro', file_mount_options(self.top))
 
+    def test_stacked_readonly_mounts_cannot_hide_unlisted_bind_source(self):
+        from tools.check_sealed_image_retention import file_mount_options
+        mountpoint = str(self.top)
+        entries = (
+            f'1 0 0:1 / {mountpoint} ro - ext4 /dev/one ro\n'
+            f'2 1 0:2 / {mountpoint} ro - ext4 /dev/two ro\n'
+        )
+        with patch('tools.check_sealed_image_retention.Path.read_text', return_value=entries):
+            self.assertNotIn('ro', file_mount_options(self.top))
+
     def test_bind_source_identity_and_mount_mode_are_checked(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

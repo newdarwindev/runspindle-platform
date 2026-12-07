@@ -27,9 +27,10 @@ def file_mount_options(image: Path):
         mountpoint = MOUNT_ESCAPE.sub(lambda m: chr(int(m[1], 8)), fields[4])
         if mountpoint == str(image):
             matches.append(set(fields[5].split(",")))
-    # Mounts can be stacked at one path. Require every visible entry to be
-    # read-only so an earlier ro entry cannot hide a later rw overlay.
-    return set.intersection(*matches) if matches else None
+    # A manifest can name only the currently visible bind source. Even if all
+    # layers are read-only, a stacked mount could hide another image source
+    # that would be omitted from the protected reclaim inventory.
+    return matches[0] if len(matches) == 1 else (set() if matches else None)
 
 
 def verify_bind_source(image: Path, source_value, protected: set):
