@@ -47,8 +47,8 @@ It requires the exact remote-source preflight to pass before runner registration
 then reuses `runner_fleet.candidate` for admission, guest execution and cleanup,
 then checks the exact image and protected pairs again. It retains the raw
 candidate-queue receipt and always exits 2 with qualification blocked, even if
-that raw observation passed. Fault trial orchestration and several independent
-live verifiers remain unimplemented; this command is not an image promotion
+that raw observation passed. Deliberate failure/fix and drain/resume still
+need independent fault verifiers; this command is not an image promotion
 procedure.
 
 The read-only workload ledger takes a private selection of exact campaign and
@@ -138,8 +138,10 @@ PYTHONPATH=tools python3 -m runner_fleet.queue_campaign_resume \
 
 It cannot reserve a new runner, retains a recovery event and unique receipt,
 and leaves the candidate unqualified. It has synthetic coverage only; it has
-not been run on an interrupted live campaign. The cleanup-phase restart gate
-is still unsupported.
+not been run on an interrupted live campaign. Cleanup restart has a separate
+read-only preflight, existing-effect-only recovery command, and read-only
+fault reviewer. Those paths also have only synthetic coverage; no live
+cleanup recovery has been admitted.
 
 For a retained resource, `runner_fleet.queue_cleanup_review --campaign PATH
 --resource-id ID` independently reopens fleet SQLite read-only and checks the
