@@ -1,5 +1,6 @@
 """Final review eligibility requires a full live matrix and idle host."""
 
+import fcntl
 import tempfile
 import unittest
 from pathlib import Path
@@ -20,6 +21,8 @@ class FinalReviewTests(unittest.TestCase):
         self.state = State(self.directory)
         self.addCleanup(self.state.db.close)
         self.state.set("drained", True)
+        for name in ("manager.lock", "direct-admission.lock"):
+            (self.directory / name).touch()
         self.plan = qualification_plan()
         self.cfg = config()
         self.selection = {"schema_version": 7, "plan_id": plan_id(self.plan),
@@ -82,6 +85,17 @@ class FinalReviewTests(unittest.TestCase):
     def test_remote_source_revision_drift_blocks(self):
         self.source["checks"][0]["sha"] = "0" * 40
         self.assertEqual(self.review()["status"], "blocked")
+
+    def test_busy_or_missing_admission_lock_blocks_before_evidence_reads(self):
+        for name in ("manager.lock", "direct-admission.lock"):
+            path = self.directory / name
+            with self.subTest(name=name), path.open("rb") as stream:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.assertEqual(self.review()["reason"], "Admission lock unavailable")
+                fcntl.flock(stream, fcntl.LOCK_UN)
+            path.unlink()
+            self.assertEqual(self.review()["reason"], "Admission lock unavailable")
+            path.touch()
 
 
 if __name__ == "__main__":

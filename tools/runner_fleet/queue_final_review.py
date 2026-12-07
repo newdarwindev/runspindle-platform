@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import sqlite3
 import subprocess
-from contextlib import closing
+from contextlib import ExitStack, closing
 from pathlib import Path
 from typing import Any, Callable
 
@@ -35,7 +36,7 @@ def live_runners(repository: str) -> list[dict[str, Any]]:
     return pages(f"repos/{repository}/actions/runners", "runners")
 
 
-def review_final_gate(
+def _review_final_gate_unlocked(
     plan: dict[str, Any], selection: dict[str, Any], cfg: dict[str, Any],
     state_dir: str | Path, *,
     inspect_plan: Callable[..., dict[str, Any]] = inspect_qualification_plan,
@@ -121,6 +122,36 @@ def review_final_gate(
         "source_repositories": len(source_before["checks"]),
         "promotion": "not_authorized",
     }
+
+
+def review_final_gate(
+    plan: dict[str, Any], selection: dict[str, Any], cfg: dict[str, Any],
+    state_dir: str | Path, *,
+    inspect_plan: Callable[..., dict[str, Any]] = inspect_qualification_plan,
+    inspect_source: Callable[..., dict[str, Any]] = inspect_remote_workflows,
+    review_ledger: Callable[..., dict[str, Any]] = review_selection,
+    service_state: Callable[..., str] = live_service,
+    observe_slot: Callable[[int], dict[str, Any]] = live_slot,
+    registrations: Callable[[str], list[dict[str, Any]]] = live_runners,
+) -> dict[str, Any]:
+    """Hold both admission locks for the complete read-only review."""
+    try:
+        with ExitStack() as stack:
+            for name in ("manager.lock", "direct-admission.lock"):
+                path = Path(state_dir) / name
+                if path.is_symlink() or not path.is_file():
+                    raise OSError("Admission lock unavailable")
+                stream = stack.enter_context(path.open("rb"))
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return _review_final_gate_unlocked(
+                plan, selection, cfg, state_dir,
+                inspect_plan=inspect_plan, inspect_source=inspect_source,
+                review_ledger=review_ledger, service_state=service_state,
+                observe_slot=observe_slot, registrations=registrations,
+            )
+    except (OSError, BlockingIOError):
+        return {"status": "blocked", "qualification": "not_claimed",
+                "reason": "Admission lock unavailable"}
 
 
 def main() -> int:
