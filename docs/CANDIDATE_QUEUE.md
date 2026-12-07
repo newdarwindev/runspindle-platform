@@ -120,8 +120,10 @@ A durable `candidate_campaign_checkpoint` now records the exact campaign,
 plan and executor identity before the first scheduling tick, marks cleanup,
 and closes only after a unique receipt is synced. A fresh campaign refuses an
 active or recovery-needed checkpoint and a changed or missing prior receipt.
-This checkpoint prevents silent replacement after process loss; a resumable
-recovery command and live restart fault trials are still pending.
+This checkpoint prevents silent replacement after process loss. A separate
+`runner_fleet.queue_campaign_resume` command now has a guarded existing-work
+path, but it has only synthetic coverage; no live restart trial or cleanup
+phase recovery is claimed.
 New receipts include the registered runner identity, actual claimed runner
 identity and a comparison flag, job timing/labels/steps, isolation result,
 observed guest status, and the retained GitHub job log path/digest when available.

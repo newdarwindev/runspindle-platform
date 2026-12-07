@@ -14,7 +14,11 @@ it only if cleanup and readback are
 clean. A fresh campaign rejects an active or recovery-needed checkpoint and
 rejects a missing or changed closed receipt. `SIGTERM` asks the loop to stop
 and clean up; a hard process loss can leave an active or uncertain reservation.
-The command still has no resume entry point. The normal fleet service is stopped and drained
+`runner_fleet.queue_campaign_resume` now has an existing-work-only entry point
+for an active checkpoint with an attributed running job. It rechecks the
+preflight under both locks, disables new reservations, advances only owned
+work, and retains a recovery event and unique receipt. It has synthetic tests
+but no live trial. The normal fleet service is stopped and drained
 throughout the candidate campaign. Consequently, a restart of that service
 would exercise a different controller and assignment boundary, and would not
 prove candidate campaign recovery.
@@ -43,16 +47,17 @@ No failing branch is pushed or job dispatched by this document.
 ## Manager restart during work
 
 The startup checkpoint now records campaign ID, exact plan and executor digests,
-image and protected-pair digests, admission deadline, and phase. Add durable
-job deadlines and an audited recovery command. The new read-only
+image and protected-pair digests, admission deadline, and phase. Existing
+resources retain their job deadlines. Complete the independent live recovery
+review. The read-only
 `runner_fleet.queue_recovery_preflight` checks an active checkpoint, current
 image/executor/rollback pair, both admission locks, durable running resources,
 live guest and runner ownership, and exact GitHub claims; it admits no work.
-The eventual recovery command must acquire the same
-manager lock, reject a changed source/image/rollback pair, reconstruct the
-watched run attempts and reservations, and continue or fail closed without
-registering a replacement runner on an occupied slot. It must retain the
-pre-restart and post-restart process logs and a monotonic recovery event.
+The existing-work resume command acquires the same manager lock, rejects a
+changed source/image/rollback pair, reconstructs watched run attempts and
+reservations, and continues or fails closed without registering a replacement
+runner. A live trial still needs retained pre-restart and post-restart process
+logs and independent review of its durable recovery event and exact job.
 
 The live trial must restart the campaign process while an attributed job is
 running, observe the exact existing runner/job after recovery, then prove the

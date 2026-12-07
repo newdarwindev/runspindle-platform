@@ -116,8 +116,20 @@ PYTHONPATH=tools python3 -m runner_fleet.queue_recovery_preflight \
 
 It requires the exact active checkpoint, source and image pins, live job claim,
 guest ownership and runner inventory while holding both admission locks. It
-reports eligibility for recovery review only; no resumable execution path is
-installed yet.
+reports eligibility for recovery review only. The separate existing-work
+resume command requires explicit owner review and acknowledgment before a live
+trial:
+
+```sh
+PYTHONPATH=tools python3 -m runner_fleet.queue_campaign_resume \
+  --plan /absolute/private/qualification-plan.json --execute \
+  --acknowledge-existing-runner-recovery
+```
+
+It cannot reserve a new runner, retains a recovery event and unique receipt,
+and leaves the candidate unqualified. It has synthetic coverage only; it has
+not been run on an interrupted live campaign. The cleanup-phase restart gate
+is still unsupported.
 
 For a retained resource, `runner_fleet.queue_cleanup_review --campaign PATH
 --resource-id ID` independently reopens fleet SQLite read-only and checks the
