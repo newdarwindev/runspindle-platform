@@ -29,8 +29,9 @@ the image. The current plan passes ten of eleven source checks. Tether's
 candidate workflow is still on [PR #88](https://github.com/newdarwindev/runspindle-tether/pull/88):
 protected `main` requires the run-specific direct validation check, whose
 older pinned image was restored and independently verified on December 7.
-The required check has not run, and separate foreground runner admission is
-pending owner approval. The other three supporting workflows reached reviewed
+The required check has not run. The owner approved exact foreground Tether
+admission, subject to the separately reviewed absent-marker service guard.
+The other three supporting workflows reached reviewed
 `main` revisions on December 7.
 
 After reviewing the exact private plan and its repository-wide assignment
@@ -46,8 +47,8 @@ It requires the exact remote-source preflight to pass before runner registration
 then reuses `runner_fleet.candidate` for admission, guest execution and cleanup,
 then checks the exact image and protected pairs again. It retains the raw
 candidate-queue receipt and always exits 2 with qualification blocked, even if
-that raw observation passed. The fault scenario executor and independent live
-verifiers below remain unimplemented; this command is not an image promotion
+that raw observation passed. Fault trial orchestration and several independent
+live verifiers remain unimplemented; this command is not an image promotion
 procedure.
 
 The read-only workload ledger takes a private selection of exact campaign and
@@ -59,7 +60,7 @@ PYTHONPATH=tools python3 -m runner_fleet.queue_acceptance \
   --selection /absolute/private/workload-selection.json
 ```
 
-The selection binds `schema_version: 5`, the canonical `plan_id`, exact
+The selection binds `schema_version: 6`, the canonical `plan_id`, exact
 `image_sha256`, and distinct `workloads` and `faults` lists of
 `{scenario, campaign_id, resource_id}` records. The capacity/fairness fault
 uses `{scenario, campaign_id, resource_ids: [first, second, third],
@@ -71,7 +72,12 @@ selected run attempt, job and retained log against GitHub. Missing,
 duplicate or reused evidence blocks the corresponding cell. Registration
 cleanup can become eligible only when a separate live job also passes
 independent SQLite, host slot and GitHub runner-removal readback. The
-capacity/fairness cell additionally requires three distinct live jobs,
+`cancellation` cell accepts only a distinct cancelled live GitHub job in an
+otherwise clean, blocked candidate campaign. Its read-only verifier checks
+the exact planned source and run attempt, durable `job cancelled` failure,
+and runner and guest teardown. A passing cancellation cell does not turn the
+campaign or candidate image green. The capacity/fairness cell additionally
+requires three distinct live jobs,
 two-slot overlap and durable policy and
 reservation readback. The freshness/isolation cell also requires two live
 guests, raw boot probes and a simultaneous peer challenge. Architecture

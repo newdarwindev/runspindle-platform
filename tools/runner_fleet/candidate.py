@@ -599,6 +599,10 @@ def receipts(state: Any, campaign_id: str) -> list[dict[str, Any]]:
                 "github_job_log": log_evidence,
                 "github_job_log_error": details.get("log_error"),
                 "operational_status": details.get("operational_status", "blocked"),
+                "cleanup_reason": details.get("cleanup_reason"),
+                "cancellation_identity_verified": details.get(
+                    "cancellation_identity_verified"
+                ),
                 "remote_cancellation": details.get(
                     "remote_cancellation", "not_requested"
                 ),
