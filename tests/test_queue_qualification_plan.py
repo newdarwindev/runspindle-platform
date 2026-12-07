@@ -27,7 +27,7 @@ def qualification_plan():
             repository: {
                 "ref": "ci/strix-push-validation" if repository.endswith("/runspindle-platform") else "main",
                 "sha": "a" * 40,
-                "workflow_path": ".github/workflows/candidate-fleet-qualification.yml" if repository.endswith("/technical-explainer-video") else ".github/workflows/fleet-qualification.yml",
+                "workflow_path": ".github/workflows/candidate-fleet-qualification.yml" if repository.endswith(("/technical-explainer-video", "/runspindle-tether")) else ".github/workflows/fleet-qualification.yml",
             }
             for repository in observation["repositories"]
         },

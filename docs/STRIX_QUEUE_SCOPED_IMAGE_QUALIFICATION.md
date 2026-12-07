@@ -15,6 +15,19 @@ PYTHONPATH=tools python3 -m runner_fleet.queue_qualification --plan /absolute/pr
 It exits 2 even when the plan and bytes match. Running it on the existing
 queue-observation plan exits blocked before digest reads.
 
+The independent read-only source check is:
+
+```sh
+PYTHONPATH=tools python3 -m runner_fleet.queue_workflow_preflight --plan /absolute/private/qualification-plan.json
+```
+
+It compares each pinned SHA with the current remote ref, then reads the exact
+workflow source from GitHub. It requires a static isolated Strix lane, pinned
+credential-free checkout and implemented-validation step, plus the platform
+`ci/*` push workflow. This check does not run validation commands or qualify
+the image. Its present plan remains blocked while the supporting draft
+workflows are absent from their planned `main` revisions.
+
 After reviewing the exact private plan and its repository-wide assignment
 warning, the bounded observation wrapper is invoked with both acknowledgments:
 
@@ -83,10 +96,10 @@ invalidates approval. The plan must never claim exact-run isolation.
    with the retained private receipt and planned ref/SHA. Its result is eligible workload evidence,
    never an accepted matrix cell. The acceptance ledger and independent fault
    verifiers remain to be implemented.
-   Technical Explainer Video retains its existing run-specific direct workflow;
-   its separate manual `candidate-fleet-qualification.yml` is the planned
-   queue-scoped workload. That workflow must reach the reviewed `main` revision
-   before its acceptance cell can run. Langfuse Monitor likewise needs its new
+   Technical Explainer Video and Tether retain their existing run-specific direct
+   workflows; their separate manual `candidate-fleet-qualification.yml` workflows
+   are the planned queue-scoped workloads. Those workflows must reach reviewed
+   `main` revisions before their acceptance cells can run. Langfuse Monitor likewise needs its new
    manual qualification workflow on `main`; Homelike KPI Conky needs its
    implemented-validation step label on `main`.
 4. Qualify a platform `ci/*` push at its exact SHA, then all eleven repositories
