@@ -44,7 +44,11 @@ No failing branch is pushed or job dispatched by this document.
 
 The startup checkpoint now records campaign ID, exact plan and executor digests,
 image and protected-pair digests, admission deadline, and phase. Add durable
-job deadlines and an audited recovery command. It must acquire the same
+job deadlines and an audited recovery command. The new read-only
+`runner_fleet.queue_recovery_preflight` checks an active checkpoint, current
+image/executor/rollback pair, both admission locks, durable running resources,
+live guest and runner ownership, and exact GitHub claims; it admits no work.
+The eventual recovery command must acquire the same
 manager lock, reject a changed source/image/rollback pair, reconstruct the
 watched run attempts and reservations, and continue or fail closed without
 registering a replacement runner on an occupied slot. It must retain the
