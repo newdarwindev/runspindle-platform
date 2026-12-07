@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .model import config
+from .queue_architecture_review import review_architecture_exclusion
 from .queue_cleanup_review import review_cleanup
 from .queue_fairness_review import review_fairness
 from .queue_isolation_review import review_isolation
@@ -45,7 +46,7 @@ def review_selection(
     if (
         not isinstance(selection, dict)
         or set(selection) != {"schema_version", "plan_id", "image_sha256", "workloads", "faults"}
-        or selection["schema_version"] != 4
+        or selection["schema_version"] != 5
         or selection["plan_id"] != plan_id(plan)
         or selection["image_sha256"] != plan["image_sha256"]
         or not isinstance(selection["workloads"], list)
@@ -78,9 +79,13 @@ def review_selection(
         scenario, campaign_id = item.get("scenario"), item.get("campaign_id")
         fairness = scenario == "two-slot-capacity-fairness"
         isolation = scenario == "guest-freshness-isolation"
+        architecture = scenario == "incompatible-architecture-exclusion"
         expected_keys = ({"scenario", "campaign_id", "resource_ids", "selection_event_id"}
                          if fairness else {"scenario", "campaign_id", "resource_ids"}
-                         if isolation else {"scenario", "campaign_id", "resource_id"})
+                         if isolation else {"scenario", "campaign_id", "resource_id",
+                                            "selection_event_id", "negative_repository",
+                                            "negative_run_id", "negative_attempt", "negative_job_id"}
+                         if architecture else {"scenario", "campaign_id", "resource_id"})
         if set(item) != expected_keys:
             raise ValueError("Invalid fault selection")
         resource_ids = item["resource_ids"] if fairness or isolation else [item["resource_id"]]
@@ -97,6 +102,12 @@ def review_selection(
             or any((campaign_id, identity) in used_resources for identity in resource_ids)
             or (fairness and (type(item["selection_event_id"]) is not int
                               or item["selection_event_id"] <= 0))
+            or (architecture and (
+                type(item["selection_event_id"]) is not int or item["selection_event_id"] <= 0
+                or item["negative_repository"] not in plan["repositories"]
+                or any(type(item[key]) is not int or item[key] <= 0 for key in
+                       ("negative_run_id", "negative_attempt", "negative_job_id"))
+            ))
         ):
             raise ValueError("Duplicate, foreign or malformed fault identity")
         selected_faults[scenario] = item
@@ -148,7 +159,8 @@ def review_selection(
     faults: list[dict[str, Any]] = []
     for name in FAULT_SCENARIOS:
         item = selected_faults.get(name)
-        if name not in ("registration-cleanup", "two-slot-capacity-fairness", "guest-freshness-isolation"):
+        if name not in ("registration-cleanup", "two-slot-capacity-fairness", "guest-freshness-isolation",
+                        "incompatible-architecture-exclusion"):
             faults.append({"scenario": name, "status": "blocked", "reason": "Independent live fault verifier missing"})
             continue
         if item is None:
@@ -191,6 +203,25 @@ def review_selection(
                     used_jobs.update(identities)
                     result["status"] = "eligible_fault_evidence"
                     result["scenario"] = name
+            elif name == "incompatible-architecture-exclusion":
+                matches = [r for r in campaign.get("receipts", []) if r.get("resource_id") == item["resource_id"]]
+                if len(matches) != 1:
+                    raise ValueError("Selected architecture resource is ambiguous or absent")
+                result = review_architecture_exclusion(
+                    plan, campaign, matches[0], item["selection_event_id"],
+                    item["negative_repository"], item["negative_run_id"],
+                    item["negative_attempt"], item["negative_job_id"], cfg, state_dir,
+                    read_run=read_run, read_jobs=read_jobs, read_log=read_log,
+                )
+                if result["status"] == "eligible_architecture_exclusion_evidence":
+                    identities = [
+                        (row["repository"], row["run_id"], row["run_attempt"], row["job_id"])
+                        for row in (result["positive_job"], result["negative_job"])
+                    ]
+                    if len(set(identities)) != 2 or any(identity in used_jobs for identity in identities):
+                        raise ValueError("Live GitHub job reused for another acceptance cell")
+                    used_jobs.update(identities)
+                    result["status"] = "eligible_fault_evidence"
             else:
                 matches = [r for r in campaign.get("receipts", []) if r.get("resource_id") == item["resource_id"]]
                 if len(matches) != 1:

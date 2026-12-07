@@ -59,21 +59,25 @@ PYTHONPATH=tools python3 -m runner_fleet.queue_acceptance \
   --selection /absolute/private/workload-selection.json
 ```
 
-The selection binds `schema_version: 4`, the canonical `plan_id`, exact
+The selection binds `schema_version: 5`, the canonical `plan_id`, exact
 `image_sha256`, and distinct `workloads` and `faults` lists of
 `{scenario, campaign_id, resource_id}` records. The capacity/fairness fault
 uses `{scenario, campaign_id, resource_ids: [first, second, third],
 selection_event_id}`. The freshness/isolation fault uses
-`{scenario, campaign_id, resource_ids: [first, second]}`. The ledger rechecks
-each selected run attempt, job and retained log against GitHub. Missing,
+`{scenario, campaign_id, resource_ids: [first, second]}`. The architecture
+exclusion fault pins one positive resource, its decision event, and the
+negative repository, run, attempt and job IDs. The ledger rechecks each
+selected run attempt, job and retained log against GitHub. Missing,
 duplicate or reused evidence blocks the corresponding cell. Registration
 cleanup can become eligible only when a separate live job also passes
 independent SQLite, host slot and GitHub runner-removal readback. The
-capacity/fairness cell additionally
-requires three distinct live jobs, two-slot overlap and durable policy and
+capacity/fairness cell additionally requires three distinct live jobs,
+two-slot overlap and durable policy and
 reservation readback. The freshness/isolation cell also requires two live
-guests, raw boot probes and a simultaneous peer challenge. The other seven
-fault cells remain blocked because they lack independent live verifiers.
+guests, raw boot probes and a simultaneous peer challenge. Architecture
+exclusion requires an incompatible ARM64 job observed beside a selected Strix
+job, with no candidate reservation or runner claim. The other six fault cells
+remain blocked because they lack independent live verifiers.
 The command always exits 2 and never qualifies or promotes the image. Run the
 image/rollback inspector separately before treating its workload result as
 current evidence.
@@ -143,7 +147,7 @@ invalidates approval. The plan must never claim exact-run isolation.
    `queue_acceptance.py` ledger aggregates these checks for the platform push
    and eleven repository workloads, independently rechecks each workload's
    released reservation, stopped guest and removed GitHub runner, rejects
-   duplicate resource/job identities, and keeps the other seven fault cells
+   duplicate resource/job identities, and keeps the other six fault cells
    blocked. Independent fault verifiers and a final acceptance verdict remain
    to be implemented.
    `queue_capacity_review.py` can independently confirm that two distinct
@@ -174,6 +178,12 @@ invalidates approval. The plan must never claim exact-run isolation.
    then requires the two-slot job and cleanup readback. Its result is eligible
    isolation evidence only; the ledger can mark the freshness/isolation cell
    eligible after a distinct live trial is selected and reviewed.
+   `queue_architecture_review.py` checks a two-repository decision containing
+   one planned Strix job and one planned ARM64 Mac job. It reads the exact
+   GitHub negative-control job, replays the Strix choice, verifies the positive
+   reservation and cleanup, and rejects any candidate reservation or runner
+   claim for the Mac job. The ledger can mark that cell eligible from a
+   separately selected live trial; it does not qualify the image.
    Technical Explainer Video and Tether retain their existing run-specific direct
    workflows; their separate manual `candidate-fleet-qualification.yml` workflows
    are the planned queue-scoped workloads. Tether's workflow must reach a
