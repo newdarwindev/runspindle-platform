@@ -299,6 +299,9 @@ class QueueTests(unittest.TestCase):
         m = QueueManager(
             config(), directory, Mock(plan=plan(), campaign_id="campaign"), 1200, clock
         )
+        m.state.set("candidate_drain_control", {
+            "campaign_id": "campaign", "paused": False,
+        })
         self.addCleanup(m.state.db.close)
         return m
 
@@ -501,6 +504,34 @@ class QueueTests(unittest.TestCase):
             m.state.set("error", None)
             self.resource(m, "uncertain")
             self.assertFalse(m.can_admit())
+
+    def test_candidate_pause_serializes_with_reservation(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            manager = self.manager(d)
+            self.assertTrue(manager.can_admit())
+            with manager.state.transaction():
+                manager.state.db.execute(
+                    "UPDATE control SET value=? WHERE key='candidate_drain_control'",
+                    (json.dumps({"campaign_id": "campaign", "paused": True}),),
+                )
+                manager.state._event(None, "candidate_admission_paused", {
+                    "campaign_id": "campaign",
+                })
+            self.assertFalse(manager.can_admit())
+            with self.assertRaises(_state.CandidateAdmissionPaused):
+                manager.reserve_job({"repository": "runspindle-platform", "id": 44})
+            self.assertEqual(manager.state.active(), [])
+            self.assertEqual(
+                manager.state.db.execute("SELECT count(*) FROM events WHERE kind='reserved'").fetchone()[0],
+                0,
+            )
+            manager.tick(poll=False)
+            self.assertFalse(manager.state.get("error"))
+            manager.state.set("candidate_drain_control", {
+                "campaign_id": "campaign", "paused": False,
+            })
+            resource = manager.reserve_job({"repository": "runspindle-platform", "id": 44})
+            self.assertEqual(resource["requested_job"], 44)
 
     def test_reservation_ownership_is_atomic_before_any_guest_creation(self) -> None:
         with tempfile.TemporaryDirectory() as d:
