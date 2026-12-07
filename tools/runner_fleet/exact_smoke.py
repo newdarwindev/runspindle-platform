@@ -4,6 +4,7 @@ Loading this contract grants no authority. The operator must obtain separate
 review/installation/admission approval; no watched route or pin is changed.
 """
 from dataclasses import dataclass
+import json
 import re
 from .github_jobs import Route, RoutingError
 
@@ -73,10 +74,42 @@ class Smoke:
                 or lines[3] != "checkout_node24_process_start=verified"):
             raise RoutingError("exact smoke independent source/runtime readback failed")
 
-    def readback_script(self):
+    @staticmethod
+    def worker_baseline_script():
+        return """set -eu
+python3 - <<'WORKERBASE'
+import json
+from pathlib import Path
+logs = sorted(p.name for p in Path('/home/runner/runner/_diag').glob('Worker_*.log'))
+if len(logs) > 256:
+    raise SystemExit('Worker log inventory exceeds bound')
+print(json.dumps(logs, separators=(',', ':')))
+WORKERBASE
+"""
+
+    @staticmethod
+    def parse_worker_baseline(result):
+        try:
+            if result.returncode != 0 or not isinstance(result.stdout, str) or len(result.stdout) > 16384:
+                raise ValueError
+            names = json.loads(result.stdout)
+            if (type(names) is not list or len(names) > 256 or names != sorted(set(names))
+                    or any(type(name) is not str or re.fullmatch(r"Worker_[A-Za-z0-9_.-]+\.log", name) is None
+                           for name in names)):
+                raise ValueError
+            return tuple(names)
+        except (ValueError, TypeError, AttributeError):
+            raise RoutingError("exact smoke Worker baseline unavailable") from None
+
+    def readback_script(self, worker_baseline):
         # Only fixed paths and previously validated hex SHA values enter shell.
         import inspect
+        if (type(worker_baseline) is not tuple or len(worker_baseline) > 256
+                or any(type(name) is not str or re.fullmatch(r"Worker_[A-Za-z0-9_.-]+\.log", name) is None
+                       for name in worker_baseline)):
+            raise RoutingError("invalid exact smoke Worker baseline")
         runtime_parser = inspect.getsource(node24_checkout_invocation)
+        fresh_parser = inspect.getsource(fresh_checkout_invocation)
         return f"""set -eu
 cd /home/runner/runner/_work/runspindle-platform/runspindle-platform
 test "$(git rev-parse HEAD)" = '{self.sha}'
@@ -88,8 +121,8 @@ git hash-object .github/workflows/validation.yml
 python3 - <<'NODEPROOF'
 from pathlib import Path
 {runtime_parser}
-found = any(node24_checkout_invocation(p.read_text(errors='replace'))
-            for p in Path('/home/runner/runner/_diag').glob('Worker_*.log'))
+{fresh_parser}
+found = fresh_checkout_invocation(Path('/home/runner/runner/_diag'), {list(worker_baseline)!r})
 if not found:
     raise SystemExit('No checkout Node 24 runner process-start evidence')
 print('checkout_node24_process_start=verified')
@@ -111,5 +144,17 @@ def node24_checkout_invocation(text):
             r"Process started with process id [1-9][0-9]*, waiting for process exit\.",
         )
         if all(re.search(prefix + value + r"\s*$", block, re.MULTILINE) for value in checks):
+            return True
+    return False
+
+
+def fresh_checkout_invocation(directory, worker_baseline):
+    """Only a new bounded Worker log can prove this guest's checkout process."""
+    for path in directory.glob('Worker_*.log'):
+        if path.name in worker_baseline or path.is_symlink() or not path.is_file():
+            continue
+        if path.stat().st_size > 8 * 1024 * 1024:
+            continue
+        if node24_checkout_invocation(path.read_text(errors='replace')):
             return True
     return False

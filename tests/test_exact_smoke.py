@@ -1,7 +1,9 @@
 from dataclasses import replace
 import json
+import tempfile
 import unittest
 from pathlib import Path
+from subprocess import CompletedProcess
 from unittest.mock import Mock, patch
 from tools.runner_fleet.exact_smoke import Smoke
 from tools.runner_fleet.github_jobs import Attempt, RoutingError
@@ -135,9 +137,37 @@ class ExactSmokeTests(unittest.TestCase):
             self.assertFalse(node24_checkout_invocation(bad))
 
     def test_generated_remote_parser_compiles(self):
-        script = self.pin.readback_script()
+        script = self.pin.readback_script(())
         python = script.split("python3 - <<'NODEPROOF'\n", 1)[1].split('\nNODEPROOF', 1)[0]
         compile(python, '<smoke guest readback>', 'exec')
+
+    def test_worker_process_proof_must_come_from_new_log(self):
+        from tools.runner_fleet.exact_smoke import fresh_checkout_invocation
+        prefix = '[2026-12-07 12:00:00Z INFO ProcessInvoker] '
+        proof = '\n'.join(prefix + line for line in (
+            'Starting process:',
+            "  File name: '/home/runner/runner/externals/node24/bin/node'",
+            '  Arguments: \'"/home/runner/runner/_work/_actions/actions/checkout/93cb6efe18208431cddfb8368fd83d5badbf9bfd/dist/index.js"\'',
+            'Process started with process id 123, waiting for process exit.',
+        ))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'Worker_old.log').write_text(proof)
+            self.assertFalse(fresh_checkout_invocation(root, ('Worker_old.log',)))
+            (root / 'Worker_new.log').write_text('unrelated worker output')
+            self.assertFalse(fresh_checkout_invocation(root, ('Worker_old.log',)))
+            (root / 'Worker_new.log').write_text(proof)
+            self.assertTrue(fresh_checkout_invocation(root, ('Worker_old.log',)))
+
+    def test_worker_baseline_is_bounded_and_parsed(self):
+        self.assertEqual(self.pin.parse_worker_baseline(CompletedProcess([], 0, '["Worker_old.log"]\n')),
+                         ('Worker_old.log',))
+        for value in ('["../Worker_old.log"]', '["Worker_a.log","Worker_a.log"]',
+                      '["Worker_z.log","Worker_a.log"]', 'not json'):
+            with self.subTest(value=value), self.assertRaises(RoutingError):
+                self.pin.parse_worker_baseline(CompletedProcess([], 0, value))
+        with self.assertRaises(RoutingError):
+            self.pin.parse_worker_baseline(CompletedProcess([], 1, '[]'))
 
     def test_independent_readback_must_match_all_four_records(self):
         from subprocess import CompletedProcess
