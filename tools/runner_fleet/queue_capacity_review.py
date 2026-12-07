@@ -18,11 +18,12 @@ from .state import _validate_schema
 
 
 def _interval(events: list[sqlite3.Row]) -> tuple[float, float]:
-    running = [row["at"] for row in events if row["kind"] == "running"]
-    cleaning = [row["at"] for row in events if row["kind"] == "cleaning"]
-    if len(running) != 1 or not cleaning or not running[0] < cleaning[0]:
+    running = [index for index, row in enumerate(events) if row["kind"] == "running"]
+    cleaning = [index for index, row in enumerate(events) if row["kind"] == "cleaning"]
+    if (not running or not cleaning or max(running) >= cleaning[0]
+            or not events[running[0]]["at"] < events[cleaning[0]]["at"]):
         raise ValueError("Running and cleanup interval unavailable")
-    return running[0], cleaning[0]
+    return events[running[0]]["at"], events[cleaning[0]]["at"]
 
 
 def review_capacity_overlap(
