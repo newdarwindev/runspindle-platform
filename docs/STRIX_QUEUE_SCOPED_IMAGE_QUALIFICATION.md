@@ -41,8 +41,27 @@ It requires the exact remote-source preflight to pass before runner registration
 then reuses `runner_fleet.candidate` for admission, guest execution and cleanup,
 then checks the exact image and protected pairs again. It retains the raw
 candidate-queue receipt and always exits 2 with qualification blocked, even if
-that raw observation passed. The full acceptance ledger and scenario executor
-below remain unimplemented; this command is not an image promotion procedure.
+that raw observation passed. The fault scenario executor and independent live
+verifiers below remain unimplemented; this command is not an image promotion
+procedure.
+
+The read-only workload ledger takes a private selection of exact campaign and
+resource IDs:
+
+```sh
+PYTHONPATH=tools python3 -m runner_fleet.queue_acceptance \
+  --plan /absolute/private/qualification-plan.json \
+  --selection /absolute/private/workload-selection.json
+```
+
+The selection binds `schema_version: 1`, the canonical `plan_id`, exact
+`image_sha256`, and a `workloads` list of `{scenario, campaign_id, resource_id}`
+records. It rechecks each selected run attempt, job and retained log against
+GitHub. Missing, duplicate or reused evidence blocks the corresponding cell.
+All ten fault cells remain blocked because they lack independent live verifiers.
+The command always exits 2 and never qualifies or promotes the image. Run the
+image/rollback inspector separately before treating its workload result as
+current evidence.
 
 ## Assignment and approval
 
@@ -91,12 +110,15 @@ invalidates approval. The plan must never claim exact-run isolation.
    Multiple bounded campaigns may contribute cells. The ledger must preserve
    each campaign's cleanup and image identity independently; it cannot turn
    one two-job observation into eleven-repository or fault-matrix coverage.
-   `tools/runner_fleet/queue_workload_review.py` now provides a read-only
+   `tools/runner_fleet/queue_workload_review.py` provides a read-only
    workload evidence check: it compares the exact attempt's GitHub run/job,
    registered runner, labels, implemented-validation step and remote job log
-   with the retained private receipt and planned ref/SHA. Its result is eligible workload evidence,
-   never an accepted matrix cell. The acceptance ledger and independent fault
-   verifiers remain to be implemented.
+   with the retained private receipt and planned ref/SHA. Its result is eligible
+   workload evidence, never an accepted matrix cell. The read-only
+   `queue_acceptance.py` ledger aggregates these checks for the platform push
+   and eleven repository workloads, rejects duplicate resource/job identities,
+   and keeps all fault cells blocked. Independent fault verifiers and a final
+   acceptance verdict remain to be implemented.
    Technical Explainer Video and Tether retain their existing run-specific direct
    workflows; their separate manual `candidate-fleet-qualification.yml` workflows
    are the planned queue-scoped workloads. Those workflows must reach reviewed
