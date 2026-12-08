@@ -248,14 +248,36 @@ MANIFEST = "candidate-f18238907480ae37564ec6d0be7d62aba590c055.json"
 VALIDATION_IMAGE = Path("/var/lib/runspindle-fleet/images/candidate-45811b5b28f5.qcow2")
 VALIDATION_IMAGE_SHA = "a5db32338fd6721c53e5b5078d82220c4186181a25da28b6aee726787f632cd0"
 VALIDATION_MANIFEST = "candidate-45811b5b28f5-direct-validation.json"
+STATUSLINE_IMAGE = Path("/var/lib/runspindle-fleet/images/candidate-a8e34d47c637.qcow2")
+STATUSLINE_IMAGE_SHA = "7aee2fa14bb8c5546dc42a80197858fa787f585c8920ec76404ca245b0be66a9"
+STATUSLINE_MANIFEST = "candidate-a8e34d47c637.json"
+PLATFORM_VALIDATION_IMAGE = Path("/var/lib/runspindle-fleet/images/candidate-910aa7fd7bc1.qcow2")
+PLATFORM_VALIDATION_IMAGE_SHA = "233435fbd09b1ea3eb47a7caa373a623af984e7b12fa76504f5db6de5ccbfd67"
+PLATFORM_VALIDATION_MANIFEST = "candidate-910aa7fd7bc1c62ce4334df46a1aae75481210c2.json"
 PLATFORM_REPOSITORY = "newdarwindev/runspindle-platform"
 PLATFORM_VALIDATION_WORKFLOW = 417676339
+STATUSLINE_REPOSITORY = "newdarwindev/custom-estimated-thread-cost"
 VALIDATION_WORKFLOWS = {
     PLATFORM_REPOSITORY: PLATFORM_VALIDATION_WORKFLOW,
     "newdarwindev/runspindle-browser": 417698606,
     "newdarwindev/runspindle-refinery": 417698596,
     "newdarwindev/runspindle-tether": 417698599,
+    STATUSLINE_REPOSITORY: 441484722,
 }
+
+
+def pinned_job_image(route):
+    if route is not None and route.workflow_id == VALIDATION_WORKFLOWS.get(route.repository):
+        if route.repository == STATUSLINE_REPOSITORY:
+            return STATUSLINE_IMAGE, STATUSLINE_IMAGE_SHA, STATUSLINE_MANIFEST
+        if route.repository == PLATFORM_REPOSITORY:
+            return (
+                PLATFORM_VALIDATION_IMAGE,
+                PLATFORM_VALIDATION_IMAGE_SHA,
+                PLATFORM_VALIDATION_MANIFEST,
+            )
+        return VALIDATION_IMAGE, VALIDATION_IMAGE_SHA, VALIDATION_MANIFEST
+    return IMAGE, IMAGE_SHA, MANIFEST
 DEMO_LAYER_FLAG = Path("/etc/runspindle-fleet/enable-demo-layer")
 DEMO_LAYER = IMAGE.with_name("demo-prepared-e7782d0f0083.qcow2")
 DEMO_LAYER_SHA = "e7782d0f00834394fd7ce16b003657c7b5193a66049bb2a6b2d9fc104fe28b1a"
@@ -1218,6 +1240,17 @@ def reserve_guest_disk(used_slots, disk_free, extra_disk):
     return reserve
 
 
+def image_guest_disk_gib(image):
+    """Return an overlay size that can expose the full pinned backing image."""
+    info = json.loads(subprocess.check_output(
+        ["qemu-img", "info", "--output=json", str(image)], text=True, timeout=20,
+    ))
+    virtual_size = info.get("virtual-size")
+    if type(virtual_size) is not int or virtual_size <= 0:
+        raise RoutingError("Pinned guest image has no verified virtual disk size")
+    return max(24, (virtual_size + GIB - 1) // GIB)
+
+
 def available_memory():
     return next(
         int(line.split()[1]) * 1024 for line in Path("/proc/meminfo").read_text().splitlines()
@@ -1465,7 +1498,13 @@ def run(args):
             routes_path = getattr(args, "routes_path", None)
             if routes_path is not None and route not in load_routes(routes_path):
                 raise RoutingError("repository route changed before guest admission")
-            if IMAGE.lstat().st_nlink != 1:
+            pinned_base = pinned_job_image(route)[0]
+            image_disk_gib = image_guest_disk_gib(pinned_base)
+            try:
+                backing_links = pinned_base.lstat().st_nlink
+            except OSError as error:
+                raise RoutingError(f"pinned guest image unavailable: {pinned_base}") from error
+            if backing_links != 1:
                 raise RoutingError("guest backing image must have one link for original retention")
             job, workflow_blob = lookup()
             light_job = light_enabled and batch and light_profile_job(route, job, workflow_blob)
@@ -1479,8 +1518,12 @@ def run(args):
                 slot = mixed_slot(occupied, mixed_limit)
             if slot is None:
                 raise CapacityUnavailable("no eligible guest slot is available")
-            extra_disk = CORE_SEED_DISK_EXTRA * sum(
-                peer["details"].get("guest_disk_gib") == CORE_SEED_DISK_GIB for peer in active
+            extra_disk = (
+                max(0, image_disk_gib - 24) * GIB
+                + sum(
+                    max(0, peer["details"].get("guest_disk_gib", 24) - 24) * GIB
+                    for peer in active
+                )
             )
             compact = (
                 compact_enabled and batch and slot in (0, 1)
@@ -1544,9 +1587,7 @@ def run(args):
             if not mixed:
                 verify_owned_runners(active, repo, runners_path)
             prepared = prepared_demo_job(prepared_layer, repo, job, workflow_blob)
-            image, image_sha, manifest = IMAGE, IMAGE_SHA, MANIFEST
-            if route is not None and route.workflow_id == VALIDATION_WORKFLOWS.get(repo):
-                image, image_sha, manifest = VALIDATION_IMAGE, VALIDATION_IMAGE_SHA, VALIDATION_MANIFEST
+            image, image_sha, manifest = pinned_job_image(route)
             if prepared:
                 if backend.digest(IMAGE) != IMAGE_SHA or DEMO_LAYER.lstat().st_nlink != 1:
                     raise RoutingError("prepared Demo backing identity differs")
@@ -1559,7 +1600,7 @@ def run(args):
                 "isolated_direct_pilot": True, "image_sha256": image_sha, "run_id": args.run_id,
                 "direct_batch": batch, "memory_limit_bytes": memory_limit,
                 "workflow_id": route.workflow_id if route else None,
-                **({"guest_disk_gib": CORE_SEED_DISK_GIB} if core_seed else {}),
+                "guest_disk_gib": CORE_SEED_DISK_GIB if core_seed else image_disk_gib,
             }, **reservation)
             slot, identity, name = resource["slot"], resource["id"], resource["runner_name"]
             if compact:
@@ -1590,7 +1631,7 @@ def run(args):
                     "pool_metadata_percent": budget["pool_metadata_percent"],
                     "available_memory_bytes": budget["available_memory"],
                     "disk_reserve_bytes": seed_threshold if core_seed else disk_reserve + extra_disk,
-                    "guest_disk_gib": CORE_SEED_DISK_GIB if core_seed else 24,
+                    "guest_disk_gib": CORE_SEED_DISK_GIB if core_seed else image_disk_gib,
                     "slots_in_use": sorted(used_slots),
                     "slot_assigned": slot,
                 },

@@ -354,6 +354,9 @@ class Backend:
         observed = helper("observe", resource["slot"])
         if observed.get("ActiveState") in ("active", "activating", "deactivating"):
             raise RuntimeError("Unreconciled occupied slot")
+        guest_disk_gib = resource.get("details", {}).get("guest_disk_gib", GUEST_DISK_GIB)
+        if type(guest_disk_gib) is not int or guest_disk_gib < GUEST_DISK_GIB:
+            raise RuntimeError("Invalid guest disk size")
         execute(
             [
                 "ssh-keygen",
@@ -379,7 +382,7 @@ class Backend:
                 "-b",
                 str(self.image),
                 str(slot / "disk.qcow2"),
-                f"{GUEST_DISK_GIB}G",
+                f"{guest_disk_gib}G",
             ]
         )
         proxy = f"http://10.231.{resource['slot']}.1:3128"
@@ -630,7 +633,7 @@ echo $! > /home/runner/runner.pid
                 directory,
                 expected_base,
                 lambda argv: execute(argv, timeout=600, check=False),
-                maximum_size=GUEST_DISK_GIB * 1024**3,
+                maximum_size=resource.get("details", {}).get("guest_disk_gib", GUEST_DISK_GIB) * 1024**3,
                 original_directory=ROOT / "retained" / resource["id"],
             )
         serial = self.slot(resource) / "serial.log"

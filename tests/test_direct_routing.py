@@ -16,6 +16,54 @@ from tools.runner_fleet import direct_routing, github_jobs
 from tools.runner_fleet.github_jobs import CONSOLE, CONSOLE_LANES, LAB, NEXT, Attempt, Route, RoutingError
 
 
+class PinnedJobImageTest(unittest.TestCase):
+    def test_statusline_uses_its_verified_candidate_only_for_its_pinned_workflow(self):
+        route = Route(
+            github_jobs.STATUSLINE,
+            github_jobs.STATUSLINE_REPOSITORY_ID,
+            github_jobs.STATUSLINE_WORKFLOW_ID,
+            github_jobs.STATUSLINE_WORKFLOW_BLOB,
+        )
+        self.assertEqual(
+            strix_pilot.pinned_job_image(route),
+            (
+                strix_pilot.STATUSLINE_IMAGE,
+                strix_pilot.STATUSLINE_IMAGE_SHA,
+                strix_pilot.STATUSLINE_MANIFEST,
+            ),
+        )
+
+        browser = Route(
+            "newdarwindev/runspindle-browser",
+            1456480210,
+            strix_pilot.VALIDATION_WORKFLOWS["newdarwindev/runspindle-browser"],
+            "a" * 40,
+        )
+        self.assertEqual(
+            strix_pilot.pinned_job_image(browser),
+            (
+                strix_pilot.VALIDATION_IMAGE,
+                strix_pilot.VALIDATION_IMAGE_SHA,
+                strix_pilot.VALIDATION_MANIFEST,
+            ),
+        )
+
+        platform = Route(
+            strix_pilot.PLATFORM_REPOSITORY,
+            1456482803,
+            strix_pilot.PLATFORM_VALIDATION_WORKFLOW,
+            "a" * 40,
+        )
+        self.assertEqual(
+            strix_pilot.pinned_job_image(platform),
+            (
+                strix_pilot.PLATFORM_VALIDATION_IMAGE,
+                strix_pilot.PLATFORM_VALIDATION_IMAGE_SHA,
+                strix_pilot.PLATFORM_VALIDATION_MANIFEST,
+            ),
+        )
+
+
 class DirectRoutingTest(unittest.TestCase):
     def setUp(self):
         flags = TemporaryDirectory()
