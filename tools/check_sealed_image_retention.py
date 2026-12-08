@@ -15,22 +15,53 @@ DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 MOUNT_ESCAPE = re.compile(r"\\([0-7]{3})")
 
 
-def file_mount_options(image: Path):
-    # The mount table is authoritative for this process's namespace. A bind
-    # source path cannot be recovered from its device name in mountinfo, so a
-    # file mount requires an explicit source in the active pin manifest.
-    matches = []
+def mount_inventory():
+    """Return decoded mountinfo records needed to bind a file mount to a source path."""
+    records = []
     for line in Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines():
-        fields = line.split(" - ", 1)[0].split()
+        halves = line.split(" - ", 1)
+        fields = halves[0].split()
         if len(fields) < 6:
             raise ValueError("invalid mount inventory")
+        root = MOUNT_ESCAPE.sub(lambda m: chr(int(m[1], 8)), fields[3])
         mountpoint = MOUNT_ESCAPE.sub(lambda m: chr(int(m[1], 8)), fields[4])
-        if mountpoint == str(image):
-            matches.append(set(fields[5].split(",")))
-    # A manifest can name only the currently visible bind source. Even if all
-    # layers are read-only, a stacked mount could hide another image source
-    # that would be omitted from the protected reclaim inventory.
+        records.append({
+            "device": fields[2], "root": Path(root), "mountpoint": Path(mountpoint),
+            "options": set(fields[5].split(",")),
+        })
+    return records
+
+
+def file_mount_options(image: Path):
+    # A stacked mount could hide another image source that would be omitted
+    # from the protected reclaim inventory, even if all layers are read-only.
+    matches = [row["options"] for row in mount_inventory()
+               if row["mountpoint"] == image]
     return matches[0] if len(matches) == 1 else (set() if matches else None)
+
+
+def bind_mount_source_matches(image: Path, source: Path) -> bool:
+    """Verify mountinfo's filesystem root is the exact declared source dentry."""
+    records = mount_inventory()
+    targets = [row for row in records if row["mountpoint"] == image]
+    if len(targets) != 1:
+        return False
+    source_mounts = [row for row in records
+                     if source == row["mountpoint"] or row["mountpoint"] in source.parents]
+    if not source_mounts:
+        return False
+    longest = max(len(row["mountpoint"].parts) for row in source_mounts)
+    source_mounts = [row for row in source_mounts
+                     if len(row["mountpoint"].parts) == longest]
+    if len(source_mounts) != 1:
+        return False
+    target, source_mount = targets[0], source_mounts[0]
+    try:
+        relative = source.relative_to(source_mount["mountpoint"])
+    except ValueError:
+        return False
+    expected_root = source_mount["root"] / relative
+    return target["device"] == source_mount["device"] and target["root"] == expected_root
 
 
 def verify_bind_source(image: Path, source_value, protected: set):
@@ -47,7 +78,7 @@ def verify_bind_source(image: Path, source_value, protected: set):
         return "bind_source_not_readonly_mounted", None
     source_stat = source.lstat()
     if (not stat.S_ISREG(source_stat.st_mode) or source_stat.st_mode & 0o222
-            or not source.samefile(image)):
+            or not source.samefile(image) or not bind_mount_source_matches(image, source)):
         return "bind_source_mismatch", None
     return "verified", (source, source_stat)
 
@@ -57,6 +88,7 @@ def bind_source_unchanged(snapshot, image: Path) -> bool:
     after = source.lstat()
     options = file_mount_options(image)
     return (options is not None and "ro" in options and source.samefile(image)
+            and bind_mount_source_matches(image, source)
             and os.path.samestat(before, after) and (
                 before.st_mode, before.st_size, before.st_mtime_ns, before.st_ctime_ns
             ) == (
@@ -168,10 +200,10 @@ def verify_chain(store, image, digest, backing_pins, protected):
             return "unsupported_image_layout"
         if row.get("dirty-flag") or data.get("corrupt") or data.get("data-file"):
             return "unsupported_image_layout"
-        backing = row.get("backing-filename")
-        if not backing:
+        if "backing-filename" not in row:
             break
-        if not isinstance(backing, str) or ":" in backing:
+        backing = row["backing-filename"]
+        if not isinstance(backing, str) or not backing or ":" in backing:
             return "unsafe_backing_path"
         image = Path(backing)
         if not image.is_absolute():

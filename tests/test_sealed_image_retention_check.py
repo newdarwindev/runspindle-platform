@@ -27,6 +27,10 @@ class SealedImageRetention(unittest.TestCase):
     def test_sealed_image_is_verified_read_only(self):
         self.assertEqual(check(self.store, [self.pin], [])["status"], "verified")
 
+    def test_absent_backing_metadata_is_valid_standalone_image(self):
+        self.assertEqual(check(self.store, [self.pin], [])[
+            "pins"][self.image.name]["status"], "verified")
+
     def test_pin_and_hard_link_cannot_be_reclaimed(self):
         alias = self.store / "alias.qcow2"
         alias.hardlink_to(self.image)
@@ -123,6 +127,16 @@ class RealBackingChains(unittest.TestCase):
                                  'backing-filename-format':'qcow2'}) as inspector:
             self.assertEqual(self.check()['pins'][self.top.name]['status'], 'unsafe_backing_path')
             self.assertEqual(inspector.call_count, 1)
+
+    def test_present_false_like_backing_metadata_is_not_no_backing(self):
+        for backing in (0, False, [], {}, ''):
+            with self.subTest(backing=backing), patch(
+                    'tools.check_sealed_image_retention.inspect_local_image',
+                    return_value={'format-specific': {'data': {}},
+                                  'backing-filename': backing,
+                                  'backing-filename-format': 'qcow2'}):
+                self.assertEqual(self.check()['pins'][self.top.name]['status'],
+                                 'unsafe_backing_path')
 
     def test_metadata_failure_and_cycle_block(self):
         with patch('tools.check_sealed_image_retention.inspect_local_image', side_effect=ValueError):
@@ -242,7 +256,8 @@ class RealBackingChains(unittest.TestCase):
         data = json.loads(self.pin.read_text())
         data['bind_source_path'] = str(source)
         self.pin.write_text(json.dumps(data))
-        with patch('tools.check_sealed_image_retention.file_mount_options', return_value={'ro'}):
+        with patch('tools.check_sealed_image_retention.file_mount_options', return_value={'ro'}), \
+             patch('tools.check_sealed_image_retention.bind_mount_source_matches', return_value=True):
             self.assertEqual(self.check()['pins'][self.top.name]['status'], 'bind_source_mismatch')
         source.unlink()
         source.hardlink_to(self.top)
@@ -253,10 +268,34 @@ class RealBackingChains(unittest.TestCase):
             self.assertEqual(self.check()['pins'][self.top.name]['status'],
                              'bind_source_not_readonly_mounted')
         with patch('tools.check_sealed_image_retention.file_mount_options',
-                   side_effect=lambda path: {'ro'} if path == self.top else None):
+                   side_effect=lambda path: {'ro'} if path == self.top else None), \
+             patch('tools.check_sealed_image_retention.bind_mount_source_matches', return_value=True):
             result = self.check([source, source.parent])
         self.assertEqual(result['pins'][self.top.name]['status'], 'verified')
         self.assertEqual(result['protected_reclaim_targets'], [source.name, source.parent.name])
+
+    def test_bind_mount_root_must_match_exact_manifest_source_path(self):
+        from tools.check_sealed_image_retention import bind_mount_source_matches
+        source = Path('/mnt/data/original.qcow2')
+        alias = Path('/mnt/data/alternate-hardlink.qcow2')
+        device_mount = {
+            'device': '8:1', 'root': Path('/'), 'mountpoint': Path('/mnt/data'),
+            'options': {'rw'},
+        }
+        target_alias = {
+            'device': '8:1', 'root': Path('/alternate-hardlink.qcow2'),
+            'mountpoint': self.top, 'options': {'ro'},
+        }
+        target_source = {
+            'device': '8:1', 'root': Path('/original.qcow2'),
+            'mountpoint': self.top, 'options': {'ro'},
+        }
+        with patch('tools.check_sealed_image_retention.mount_inventory',
+                   return_value=[device_mount, target_alias]):
+            self.assertFalse(bind_mount_source_matches(self.top, source))
+        with patch('tools.check_sealed_image_retention.mount_inventory',
+                   return_value=[device_mount, target_source]):
+            self.assertTrue(bind_mount_source_matches(self.top, source))
 
     def test_bind_mount_stack_appearing_during_chain_check_blocks_verification(self):
         temporary = tempfile.TemporaryDirectory()
@@ -274,7 +313,8 @@ class RealBackingChains(unittest.TestCase):
                 return {'ro'} if top_reads == 1 else set()
             return None
         with patch('tools.check_sealed_image_retention.file_mount_options',
-                   side_effect=mount_stack_appears):
+                   side_effect=mount_stack_appears), \
+             patch('tools.check_sealed_image_retention.bind_mount_source_matches', return_value=True):
             self.assertEqual(self.check()['pins'][self.top.name]['status'],
                              'bind_source_changed')
 
@@ -296,5 +336,6 @@ class RealBackingChains(unittest.TestCase):
 
         with patch('tools.check_sealed_image_retention.file_mount_options',
                    side_effect=lambda path: {'ro'} if path == self.top else None), \
+             patch('tools.check_sealed_image_retention.bind_mount_source_matches', return_value=True), \
              patch('tools.check_sealed_image_retention.verify_chain', side_effect=swap_source):
             self.assertEqual(self.check()['pins'][self.top.name]['status'], 'bind_source_changed')
