@@ -16,6 +16,138 @@ from tools.runner_fleet import direct_routing, github_jobs
 from tools.runner_fleet.github_jobs import CONSOLE, CONSOLE_LANES, LAB, NEXT, Attempt, Route, RoutingError
 
 
+class PinnedJobImageTest(unittest.TestCase):
+    def test_statusline_uses_its_verified_candidate_only_for_its_pinned_workflow(self):
+        route = Route(
+            github_jobs.STATUSLINE,
+            github_jobs.STATUSLINE_REPOSITORY_ID,
+            github_jobs.STATUSLINE_WORKFLOW_ID,
+            github_jobs.STATUSLINE_WORKFLOW_BLOB,
+        )
+        self.assertEqual(
+            strix_pilot.pinned_job_image(route),
+            (
+                strix_pilot.STATUSLINE_IMAGE,
+                strix_pilot.STATUSLINE_IMAGE_SHA,
+                strix_pilot.STATUSLINE_MANIFEST,
+            ),
+        )
+
+        browser = Route(
+            "newdarwindev/runspindle-browser",
+            1456480210,
+            strix_pilot.VALIDATION_WORKFLOWS["newdarwindev/runspindle-browser"],
+            "a" * 40,
+        )
+        self.assertEqual(
+            strix_pilot.pinned_job_image(browser),
+            (
+                strix_pilot.VALIDATION_IMAGE,
+                strix_pilot.VALIDATION_IMAGE_SHA,
+                strix_pilot.VALIDATION_MANIFEST,
+            ),
+        )
+
+        platform = Route(
+            strix_pilot.PLATFORM_REPOSITORY,
+            1456482803,
+            strix_pilot.PLATFORM_VALIDATION_WORKFLOW,
+            "a" * 40,
+        )
+        self.assertEqual(
+            strix_pilot.pinned_job_image(platform),
+            (
+                strix_pilot.PLATFORM_VALIDATION_IMAGE,
+                strix_pilot.PLATFORM_VALIDATION_IMAGE_SHA,
+                strix_pilot.PLATFORM_VALIDATION_MANIFEST,
+            ),
+        )
+
+    def test_uncertain_cleanup_keeps_only_historical_pins_for_each_route(self):
+        allowed = strix_pilot.stopped_image_shas
+        platform = strix_pilot.PLATFORM_REPOSITORY
+        statusline = strix_pilot.STATUSLINE_REPOSITORY
+        self.assertIn(strix_pilot.PLATFORM_VALIDATION_IMAGE_SHA,
+                      allowed(platform, strix_pilot.PLATFORM_VALIDATION_WORKFLOW))
+        self.assertIn(strix_pilot.VALIDATION_IMAGE_SHA,
+                      allowed(platform, strix_pilot.PLATFORM_VALIDATION_WORKFLOW))
+        self.assertNotIn(strix_pilot.STATUSLINE_IMAGE_SHA,
+                         allowed(platform, strix_pilot.PLATFORM_VALIDATION_WORKFLOW))
+        self.assertEqual(allowed(statusline, strix_pilot.VALIDATION_WORKFLOWS[statusline]),
+                         (strix_pilot.IMAGE_SHA, strix_pilot.STATUSLINE_IMAGE_SHA))
+        self.assertEqual(allowed(platform, 1), (strix_pilot.IMAGE_SHA,))
+
+    def test_uncertain_cleanup_accepts_new_pins_without_cross_route_substitution(self):
+        state = Mock()
+        label = "runspindle-strix-direct-123-1-quality"
+        event = json.dumps({"job": {"labels": [label], "id": 456, "run_id": 123}})
+        state.db.execute.return_value.fetchall.return_value = [(event,)]
+        guest = {"resource_id": "abc", "ActiveState": "inactive", "MainPID": 0}
+
+        def resource(repository, workflow_id, image_sha):
+            return {
+                "id": "abc", "slot": 0, "repository": repository,
+                "phase": "cleaning", "runner_name": "runspindle-fleet-abc",
+                "requested_job": 456,
+                "details": {
+                    "isolated_direct_pilot": True, "workflow_id": workflow_id,
+                    "image_sha256": image_sha, "guest_payload_disposal": {},
+                    "run_id": 123,
+                },
+            }
+
+        platform_id = strix_pilot.PLATFORM_VALIDATION_WORKFLOW
+        statusline_id = strix_pilot.VALIDATION_WORKFLOWS[strix_pilot.STATUSLINE_REPOSITORY]
+        with patch.object(Path, "exists", return_value=False):
+            for repository, workflow_id, image_sha in (
+                ("runspindle-platform", platform_id, strix_pilot.VALIDATION_IMAGE_SHA),
+                ("runspindle-platform", platform_id, strix_pilot.PLATFORM_VALIDATION_IMAGE_SHA),
+                ("custom-estimated-thread-cost", statusline_id, strix_pilot.STATUSLINE_IMAGE_SHA),
+            ):
+                with self.subTest(repository=repository, image_sha=image_sha):
+                    row = resource(repository, workflow_id, image_sha)
+                    self.assertEqual(strix_pilot.verified_stopped_resource(
+                        state, Mock(), Mock(return_value=guest), row,
+                    )[0], f"newdarwindev/{repository}")
+            for repository, workflow_id, image_sha in (
+                ("runspindle-platform", platform_id, strix_pilot.STATUSLINE_IMAGE_SHA),
+                ("custom-estimated-thread-cost", statusline_id,
+                 strix_pilot.PLATFORM_VALIDATION_IMAGE_SHA),
+                ("runspindle-platform", 1, strix_pilot.PLATFORM_VALIDATION_IMAGE_SHA),
+            ):
+                with self.subTest(repository=repository, workflow_id=workflow_id):
+                    with self.assertRaisesRegex(RuntimeError, "occupied or unresolved"):
+                        strix_pilot.verified_stopped_resource(
+                            state, Mock(), Mock(return_value=guest),
+                            resource(repository, workflow_id, image_sha),
+                        )
+
+    def test_exact_platform_disk_plan_and_peer_reservation(self):
+        platform = Route(strix_pilot.PLATFORM_REPOSITORY, 1456482803,
+                         strix_pilot.PLATFORM_VALIDATION_WORKFLOW, "a" * 40)
+        statusline = Route(github_jobs.STATUSLINE, github_jobs.STATUSLINE_REPOSITORY_ID,
+                           github_jobs.STATUSLINE_WORKFLOW_ID,
+                           github_jobs.STATUSLINE_WORKFLOW_BLOB)
+        self.assertEqual(strix_pilot.guest_disk_plan(platform), (48, 24 * strix_pilot.GIB))
+        self.assertEqual(strix_pilot.guest_disk_plan(statusline), (24, 0))
+        self.assertEqual(strix_pilot.guest_disk_plan(None), (24, 0))
+        self.assertEqual(strix_pilot.occupied_disk_extra([
+            {"details": {"guest_disk_gib": 48}},
+            {"details": {"guest_disk_gib": 26}},
+            {"details": {}},
+        ]), 26 * strix_pilot.GIB)
+        for bad in (True, 25, 49, "48"):
+            with self.subTest(bad=bad), self.assertRaises(strix_pilot.CapacityUnavailable):
+                strix_pilot.occupied_disk_extra([{"details": {"guest_disk_gib": bad}}])
+
+    def test_platform_overlay_reserve_rejects_one_byte_short(self):
+        required = strix_pilot.SINGLE_DISK_RESERVE + 24 * strix_pilot.GIB
+        self.assertEqual(strix_pilot.reserve_guest_disk(set(), required, 24 * strix_pilot.GIB),
+                         strix_pilot.SINGLE_DISK_RESERVE)
+        with self.assertRaises(strix_pilot.CapacityUnavailable):
+            strix_pilot.reserve_guest_disk(set(), required - 1, 24 * strix_pilot.GIB)
+
+
 class DirectRoutingTest(unittest.TestCase):
     def setUp(self):
         flags = TemporaryDirectory()

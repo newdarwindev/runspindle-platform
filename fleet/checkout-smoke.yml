@@ -1,0 +1,30 @@
+# Reviewed template only. Do not install in the watched checkout.
+name: alternate-image-checkout-smoke
+on:
+  push:
+    branches: ['ci/checkout-smoke-*']
+permissions:
+  contents: read
+jobs:
+  quality:
+    name: validation / quality
+    runs-on: runspindle-strix-direct-${{ github.run_id }}-${{ github.run_attempt }}-quality
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - name: Read back exact checked out source
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
+        run: |
+          set -eu
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test -z "$(git status --porcelain)"
+          git rev-parse HEAD
+          git hash-object .github/workflows/validation.yml
+          sha256sum .github/workflows/validation.yml
+          /home/runner/runner/externals/node24/bin/node --version
+# Host acceptance must independently compare source blob and inspect runner
+# diagnostics for checkout's actual Node 24 invocation before disposing them.

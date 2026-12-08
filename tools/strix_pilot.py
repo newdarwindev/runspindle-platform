@@ -26,6 +26,10 @@ from threading import Event, Lock
 import time
 from uuid import uuid4
 
+from tools.runner_fleet import backend as fleet_backend
+from tools.runner_fleet.backend import sync_directory
+from tools.runner_fleet.exact_smoke import (Smoke, IMAGE_PATH as SMOKE_IMAGE_PATH,
+    IMAGE_SHA as SMOKE_IMAGE_SHA, MANIFEST as SMOKE_MANIFEST, persist_report)
 from tools.runner_fleet.direct_routing import enroll_job, queued_jobs
 from tools.runner_fleet.ephemeral_registration import LABEL, configure, start_listener
 from tools.runner_fleet.preparation_hold import PreparationDeferral, PreparationHold
@@ -248,14 +252,59 @@ MANIFEST = "candidate-f18238907480ae37564ec6d0be7d62aba590c055.json"
 VALIDATION_IMAGE = Path("/var/lib/runspindle-fleet/images/candidate-45811b5b28f5.qcow2")
 VALIDATION_IMAGE_SHA = "a5db32338fd6721c53e5b5078d82220c4186181a25da28b6aee726787f632cd0"
 VALIDATION_MANIFEST = "candidate-45811b5b28f5-direct-validation.json"
+STATUSLINE_IMAGE = Path("/var/lib/runspindle-fleet/images/candidate-a8e34d47c637.qcow2")
+STATUSLINE_IMAGE_SHA = "7aee2fa14bb8c5546dc42a80197858fa787f585c8920ec76404ca245b0be66a9"
+STATUSLINE_MANIFEST = "candidate-a8e34d47c637.json"
+PLATFORM_VALIDATION_IMAGE = Path("/var/lib/runspindle-fleet/images/candidate-910aa7fd7bc1.qcow2")
+PLATFORM_VALIDATION_IMAGE_SHA = "233435fbd09b1ea3eb47a7caa373a623af984e7b12fa76504f5db6de5ccbfd67"
+PLATFORM_VALIDATION_MANIFEST = "candidate-910aa7fd7bc1c62ce4334df46a1aae75481210c2.json"
 PLATFORM_REPOSITORY = "newdarwindev/runspindle-platform"
 PLATFORM_VALIDATION_WORKFLOW = 417676339
+STATUSLINE_REPOSITORY = "newdarwindev/custom-estimated-thread-cost"
 VALIDATION_WORKFLOWS = {
     PLATFORM_REPOSITORY: PLATFORM_VALIDATION_WORKFLOW,
     "newdarwindev/runspindle-browser": 417698606,
     "newdarwindev/runspindle-refinery": 417698596,
     "newdarwindev/runspindle-tether": 417698599,
+    STATUSLINE_REPOSITORY: 441484722,
 }
+
+
+def pinned_job_image(route):
+    if route is not None and route.workflow_id == VALIDATION_WORKFLOWS.get(route.repository):
+        if route.repository == STATUSLINE_REPOSITORY:
+            return STATUSLINE_IMAGE, STATUSLINE_IMAGE_SHA, STATUSLINE_MANIFEST
+        if route.repository == PLATFORM_REPOSITORY:
+            return (
+                PLATFORM_VALIDATION_IMAGE,
+                PLATFORM_VALIDATION_IMAGE_SHA,
+                PLATFORM_VALIDATION_MANIFEST,
+            )
+        return VALIDATION_IMAGE, VALIDATION_IMAGE_SHA, VALIDATION_MANIFEST
+    return IMAGE, IMAGE_SHA, MANIFEST
+
+
+def guest_disk_plan(route, *, exact_smoke=False):
+    """The 48 GiB sealed Platform image needs a 48 GiB disposable overlay."""
+    if exact_smoke:
+        return fleet_backend.GUEST_DISK_GIB, 0
+    if route is not None and (route.repository, route.workflow_id) == (
+        PLATFORM_REPOSITORY, PLATFORM_VALIDATION_WORKFLOW,
+    ):
+        return 48, 24 * GIB
+    return fleet_backend.GUEST_DISK_GIB, 0
+
+
+def occupied_disk_extra(active):
+    extra = 0
+    for peer in active:
+        size = peer["details"].get("guest_disk_gib", fleet_backend.GUEST_DISK_GIB)
+        if type(size) is not int or size not in (fleet_backend.GUEST_DISK_GIB, 26, 48):
+            raise CapacityUnavailable("peer guest disk reservation is unverified")
+        extra += max(0, size - fleet_backend.GUEST_DISK_GIB) * GIB
+    return extra
+
+
 DEMO_LAYER_FLAG = Path("/etc/runspindle-fleet/enable-demo-layer")
 DEMO_LAYER = IMAGE.with_name("demo-prepared-e7782d0f0083.qcow2")
 DEMO_LAYER_SHA = "e7782d0f00834394fd7ce16b003657c7b5193a66049bb2a6b2d9fc104fe28b1a"
@@ -543,7 +592,10 @@ def network_read(*args):
 
 def dispose_stopped_payload(state, resource, slot_path, backend):
     """Remove the owned stopped disk and seed, leaving only serial evidence."""
-    archive = backend.ROOT / "retained" / resource["id"] / "slot-originals"
+    root = Path(getattr(backend, "ROOT", fleet_backend.ROOT))
+    digest = getattr(backend, "digest", fleet_backend.digest)
+    sync = getattr(backend, "sync_directory", sync_directory)
+    archive = root / "retained" / resource["id"] / "slot-originals"
     archive.mkdir(mode=0o700, exist_ok=True)
     info = archive.lstat()
     if (
@@ -572,7 +624,7 @@ def dispose_stopped_payload(state, resource, slot_path, backend):
             raise RuntimeError("unexpected stopped guest log directory contents")
         intent = {"files": {name: file_identity(slot_path / name) for name in sorted(files)}}
         if "serial.log" in files:
-            intent["serial_sha256"] = backend.digest(slot_path / "serial.log")
+            intent["serial_sha256"] = digest(slot_path / "serial.log")
         state.update(resource, "cleaning", guest_payload_disposal=intent)
     expected = intent["files"]
     if not files <= expected.keys() or not expected.keys() <= allowed:
@@ -587,9 +639,9 @@ def dispose_stopped_payload(state, resource, slot_path, backend):
             if archived_names or file_identity(source) != expected["serial.log"]:
                 raise RuntimeError("serial log changed after disposal intent")
             source.rename(target)
-        if file_identity(target) != expected["serial.log"] or backend.digest(target) != intent["serial_sha256"]:
+        if file_identity(target) != expected["serial.log"] or digest(target) != intent["serial_sha256"]:
             raise RuntimeError("retained serial log differs from disposal intent")
-        backend.sync_directory(archive)
+        sync(archive)
     for name in files - {"serial.log"}:
         source = slot_path / name
         if file_identity(source) != expected[name]:
@@ -597,7 +649,7 @@ def dispose_stopped_payload(state, resource, slot_path, backend):
         source.unlink()
     if any(slot_path.iterdir()):
         raise RuntimeError("guest files remain after disposal")
-    backend.sync_directory(slot_path)
+    sync(slot_path)
     state.update(resource, "cleaning", guest_payload_disposal_complete=True)
 
 
@@ -649,10 +701,35 @@ def reconcile_stopped_direct(state, backend, helper, *, allow_pending=False):
     return pending
 
 
+def stopped_image_shas(repo, workflow_id, *, exact_smoke=False):
+    """Retain historical image identities needed for owned uncertain cleanup."""
+    if repo == DEMO:
+        return (IMAGE_SHA, DEMO_LAYER_SHA)
+    if workflow_id != VALIDATION_WORKFLOWS.get(repo):
+        return (IMAGE_SHA,)
+    if repo == PLATFORM_REPOSITORY:
+        return (IMAGE_SHA, VALIDATION_IMAGE_SHA, PLATFORM_VALIDATION_IMAGE_SHA,
+                *([SMOKE_IMAGE_SHA] if exact_smoke else []))
+    if repo == STATUSLINE_REPOSITORY:
+        return (IMAGE_SHA, STATUSLINE_IMAGE_SHA)
+    return (IMAGE_SHA, VALIDATION_IMAGE_SHA)
+
+
 def verified_stopped_resource(state, backend, helper, resource):
     details = resource["details"]
     identity, slot = resource["id"], resource["slot"]
     repo = f"newdarwindev/{resource['repository']}"
+    smoke_claim = None
+    if "exact_smoke" in details:
+        try:
+            smoke_claim = Smoke(**details["exact_smoke"])
+        except (RoutingError, TypeError):
+            raise RuntimeError("exact smoke cleanup identity is unresolved") from None
+        if (smoke_claim.repository != repo
+                or smoke_claim.workflow_id != details.get("workflow_id")
+                or smoke_claim.run_id != details.get("run_id")
+                or smoke_claim.job_id != resource.get("requested_job")):
+            raise RuntimeError("exact smoke cleanup identity is unresolved")
     guest = helper("observe", slot)
     disposition_started = details.get("guest_payload_disposal") is not None
     previously_retained = details.get("original_retention_complete") is True
@@ -660,10 +737,9 @@ def verified_stopped_resource(state, backend, helper, resource):
         resource["phase"] not in ({"uncertain", "cleaning"} if disposition_started else {"uncertain"})
         or details.get("isolated_direct_pilot") is not True
         or details.get("image_sha256") not in (
-            (IMAGE_SHA, DEMO_LAYER_SHA) if repo == DEMO else
-            (IMAGE_SHA, VALIDATION_IMAGE_SHA)
-            if details.get("workflow_id") == VALIDATION_WORKFLOWS.get(repo) else
-            (IMAGE_SHA,)
+            (SMOKE_IMAGE_SHA,) if smoke_claim else stopped_image_shas(
+                repo, details.get("workflow_id"),
+            )
         )
         or not (disposition_started or previously_retained)
         or resource["runner_name"] != f"runspindle-fleet-{identity}"
@@ -671,7 +747,7 @@ def verified_stopped_resource(state, backend, helper, resource):
         or guest.get("resource_id") != identity or guest.get("ActiveState") != "inactive"
         or int(guest.get("MainPID", 0))
         or Path(f"/sys/fs/cgroup/system.slice/runspindle-vm-{slot}.service").exists()
-        or (not disposition_started and any((backend.ROOT / "slots" / str(slot)).iterdir()))
+        or (not disposition_started and any((Path(getattr(backend, "ROOT", fleet_backend.ROOT)) / "slots" / str(slot)).iterdir()))
     ):
         raise RuntimeError("fleet slot is occupied or unresolved")
     event, = state.db.execute(
@@ -682,6 +758,11 @@ def verified_stopped_resource(state, backend, helper, resource):
     if (
         not LABEL.fullmatch(label) or reserved["id"] != resource["requested_job"]
         or reserved["run_id"] != details["run_id"]
+        or (smoke_claim is not None and (
+            label != smoke_claim.label or reserved.get("head_sha") != smoke_claim.sha
+            or reserved.get("run_attempt") != smoke_claim.attempt
+            or reserved.get("name") != "validation / quality"
+        ))
     ):
         raise RuntimeError("durable job identity changed during cleanup")
     return repo, reserved, label
@@ -693,7 +774,10 @@ def reconcile_stopped_resource(state, backend, helper, resource):
     details = resource["details"]
     disposition_started = details.get("guest_payload_disposal") is not None
     if disposition_started:
-        dispose_stopped_payload(state, resource, backend.ROOT / "slots" / str(resource["slot"]), backend)
+        dispose_stopped_payload(
+            state, resource, Path(getattr(backend, "ROOT", fleet_backend.ROOT))
+            / "slots" / str(resource["slot"]), backend,
+        )
     try:
         remove_owned_runner(repo, resource["runner_name"], label, details.get("runner_id"))
     except RunnerCleanupPending:
@@ -1313,13 +1397,33 @@ def require_platform_boot_binding(read_api, route, job, manifest, image_sha):
         raise RoutingError(why) from None
 
 
+def require_checkout_smoke_lane(route, branch, smoke):
+    """Reserve checkout-smoke refs exclusively for the exact one-use lane."""
+    platform = (route is not None and route.repository == PLATFORM_REPOSITORY
+                and route.workflow_id == PLATFORM_VALIDATION_WORKFLOW)
+    if not platform:
+        if smoke:
+            raise RoutingError("exact smoke route changed")
+        return
+    if type(branch) is not str:
+        raise RoutingError("Platform run branch is unavailable")
+    if branch.startswith("ci/checkout-smoke-") and smoke is None:
+        raise RoutingError("checkout smoke requires exact admission")
+    if smoke and branch != smoke.ref.removeprefix("refs/heads/"):
+        raise RoutingError("exact smoke ref changed")
+
+
 def run(args):
     if socket.gethostname().split(".")[0] != "kali-strix1":
         raise RuntimeError("expected kali-strix1")
+    smoke = getattr(args, "smoke", None)
+    shared_image = Path(SMOKE_IMAGE_PATH) if smoke else IMAGE
     third_ordinary = third_ordinary_slot_enabled()
     light_enabled = light_slot_enabled()
     mixed = mixed_slots_enabled()
     expanded = light_enabled or third_ordinary or mixed
+    if smoke and expanded:
+        raise RoutingError("exact smoke requires the ordinary single guest profile")
     prepared_layer = light_enabled and enabled_flag(DEMO_LAYER_FLAG)
     compact_enabled = light_enabled and enabled_flag(COMPACT_PROFILE_FLAG)
     if compact_enabled:
@@ -1391,6 +1495,12 @@ def run(args):
         found = [job for job in jobs if job["id"] == args.job_id]
         if len(found) != 1:
             raise RuntimeError("requested direct job is not queued")
+        if repo == PLATFORM_REPOSITORY and route.workflow_id == PLATFORM_VALIDATION_WORKFLOW:
+            execution = api("GET", f"/repos/{repo}/actions/runs/{args.run_id}")
+            require_checkout_smoke_lane(route, execution.get("head_branch"), smoke)
+        if smoke:
+            exact_jobs = inventory(api, f"/repos/{repo}/actions/runs/{args.run_id}/attempts/{attempt.attempt}/jobs", "jobs")
+            smoke.verify(attempt, exact_jobs)
         return found[0], attempt.workflow_blob
 
     manager_stopped()
@@ -1465,7 +1575,13 @@ def run(args):
             routes_path = getattr(args, "routes_path", None)
             if routes_path is not None and route not in load_routes(routes_path):
                 raise RoutingError("repository route changed before guest admission")
-            if IMAGE.lstat().st_nlink != 1:
+            pinned_base = shared_image if smoke else pinned_job_image(route)[0]
+            guest_disk_gib, current_disk_extra = guest_disk_plan(route, exact_smoke=bool(smoke))
+            try:
+                backing_links = pinned_base.lstat().st_nlink
+            except OSError as error:
+                raise RoutingError(f"pinned guest image unavailable: {pinned_base}") from error
+            if backing_links != 1:
                 raise RoutingError("guest backing image must have one link for original retention")
             job, workflow_blob = lookup()
             light_job = light_enabled and batch and light_profile_job(route, job, workflow_blob)
@@ -1479,9 +1595,7 @@ def run(args):
                 slot = mixed_slot(occupied, mixed_limit)
             if slot is None:
                 raise CapacityUnavailable("no eligible guest slot is available")
-            extra_disk = CORE_SEED_DISK_EXTRA * sum(
-                peer["details"].get("guest_disk_gib") == CORE_SEED_DISK_GIB for peer in active
-            )
+            extra_disk = occupied_disk_extra(active)
             compact = (
                 compact_enabled and batch and slot in (0, 1)
                 and (light_job or compact_profile_job(repo, job, workflow_blob))
@@ -1496,11 +1610,11 @@ def run(args):
                 else PARALLEL_HOST_MEMORY_RESERVE
             )
             budget, disk_reserve = admission_budget(
-                STATE_DIRECTORY, used_slots, extra_disk, storage_identity,
+                STATE_DIRECTORY, used_slots, extra_disk + current_disk_extra, storage_identity,
                 minimum_memory=memory_limit + host_memory_reserve,
             )
             disk_free = min(budget["pool_free"], budget["filesystem_free"])
-            seed_threshold = disk_reserve + extra_disk + CORE_SEED_DISK_EXTRA
+            seed_threshold = disk_reserve + extra_disk + current_disk_extra + CORE_SEED_DISK_EXTRA
             core_seed = (
                 compact_enabled and batch
                 and repo == "newdarwindev/runspindle-core"
@@ -1544,21 +1658,25 @@ def run(args):
             if not mixed:
                 verify_owned_runners(active, repo, runners_path)
             prepared = prepared_demo_job(prepared_layer, repo, job, workflow_blob)
-            image, image_sha, manifest = IMAGE, IMAGE_SHA, MANIFEST
-            if route is not None and route.workflow_id == VALIDATION_WORKFLOWS.get(repo):
-                image, image_sha, manifest = VALIDATION_IMAGE, VALIDATION_IMAGE_SHA, VALIDATION_MANIFEST
+            image, image_sha, manifest = pinned_job_image(route)
+            if smoke:
+                image, image_sha, manifest = shared_image, SMOKE_IMAGE_SHA, SMOKE_MANIFEST
             if prepared:
                 if backend.digest(IMAGE) != IMAGE_SHA or DEMO_LAYER.lstat().st_nlink != 1:
                     raise RoutingError("prepared Demo backing identity differs")
                 image, image_sha, manifest = DEMO_LAYER, DEMO_LAYER_SHA, DEMO_LAYER_MANIFEST
             manifest_bytes = (STATE_DIRECTORY / manifest).read_bytes()
-            if route is not None and route.repository == PLATFORM_REPOSITORY and route.workflow_id == PLATFORM_VALIDATION_WORKFLOW:
+            if smoke:
+                smoke.verify_manifest(json.loads(manifest_bytes), hashlib.sha256(manifest_bytes).hexdigest())
+            if not smoke and route is not None and route.repository == PLATFORM_REPOSITORY and route.workflow_id == PLATFORM_VALIDATION_WORKFLOW:
                 require_platform_boot_binding(api, route, job, json.loads(manifest_bytes), image_sha)
             reservation = {"capacity": 4 if mixed else 3, "eligible_slots": (slot,)} if expanded and batch else {}
             resource = state.reserve(job | {"repository": repo.removeprefix("newdarwindev/")}, details={
                 "isolated_direct_pilot": True, "image_sha256": image_sha, "run_id": args.run_id,
                 "direct_batch": batch, "memory_limit_bytes": memory_limit,
+                **({"exact_smoke": vars(smoke)} if smoke else {}),
                 "workflow_id": route.workflow_id if route else None,
+                **({"guest_disk_gib": guest_disk_gib} if current_disk_extra else {}),
                 **({"guest_disk_gib": CORE_SEED_DISK_GIB} if core_seed else {}),
             }, **reservation)
             slot, identity, name = resource["slot"], resource["id"], resource["runner_name"]
@@ -1589,8 +1707,8 @@ def run(args):
                     "pool_free_bytes": budget["pool_free"],
                     "pool_metadata_percent": budget["pool_metadata_percent"],
                     "available_memory_bytes": budget["available_memory"],
-                    "disk_reserve_bytes": seed_threshold if core_seed else disk_reserve + extra_disk,
-                    "guest_disk_gib": CORE_SEED_DISK_GIB if core_seed else 24,
+                    "disk_reserve_bytes": seed_threshold if core_seed else disk_reserve + extra_disk + current_disk_extra,
+                    "guest_disk_gib": CORE_SEED_DISK_GIB if core_seed else guest_disk_gib,
                     "slots_in_use": sorted(used_slots),
                     "slot_assigned": slot,
                 },
@@ -1612,8 +1730,9 @@ def run(args):
                 else:
                     machine.create(resource, network_mode="verify")
                 verify_guest_lifetime(slot)
-                if batch:
+                if batch or smoke:
                     parallel_memory_group(slot, memory_limit)
+                if batch:
                     if mixed:
                         # Later admissions verify the live owner and account for
                         # the entire remaining peer budget before launching.
@@ -1720,6 +1839,13 @@ def run(args):
                 if core_seed:
                     stage_core_seed(machine, resource)
                 elapsed("input_preparation")
+                smoke_worker_baseline = None
+                if smoke:
+                    baseline_result = machine.ssh(
+                        resource, smoke.worker_baseline_script(), timeout=30, check=False,
+                    )
+                    smoke_worker_baseline = smoke.parse_worker_baseline(baseline_result)
+                    report["exact_smoke_worker_baseline"] = list(smoke_worker_baseline)
 
                 def verify_guest():
                     if batch and args.batch_stopping.is_set():
@@ -1728,6 +1854,9 @@ def run(args):
                     if active.get("resource_id") != identity or active.get("ActiveState") != "active":
                         raise RuntimeError("disposable guest ownership changed")
                     verify_guest_lifetime(slot)
+                    if smoke:
+                        parallel_memory_group(slot, memory_limit)
+                        lookup()
 
                 def record_runner(value):
                     nonlocal runner_id
@@ -1779,6 +1908,21 @@ def run(args):
                     # Leave two minutes under the verified 25-minute guest lifetime.
                     quota_deadline=started + 23 * 60 if batch else None,
                 )
+                if smoke:
+                    # Independent guest readback and actual runner invocation evidence
+                    # must be collected before disposable diagnostics are removed.
+                    result = machine.ssh(
+                        resource, smoke.readback_script(smoke_worker_baseline),
+                        timeout=30, check=False,
+                    )
+                    # Preserve bounded, nonsecret diagnostics before validation so a
+                    # failed independent readback remains reviewable after teardown.
+                    report["exact_smoke_readback"] = {
+                        "returncode": result.returncode,
+                        "stdout": result.stdout[:4096] if isinstance(result.stdout, str) else "",
+                        "stdout_truncated": isinstance(result.stdout, str) and len(result.stdout) > 4096,
+                    }
+                    smoke.verify_readback(result)
                 elapsed("job_observation")
                 print(json.dumps(report["job"]), flush=True)
             except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
@@ -1792,6 +1936,8 @@ def run(args):
                     "guest_payload_disposal": "not_attempted",
                     "runner_registration_removal": "not_attempted",
                 }
+                if smoke:
+                    report["exact_smoke"] = vars(smoke)
                 try:
                     current = installed_helper("observe", slot)
                     if current.get("resource_id") == identity:
@@ -1843,10 +1989,24 @@ def run(args):
                     ),
                     "bytes_reclaimed": None,
                 }
+                if smoke:
+                    try:
+                        evidence_path, evidence_sha256 = persist_report(report)
+                        report["evidence_artifact"] = {
+                            "path": str(evidence_path), "sha256": evidence_sha256,
+                            "source": "local exact-smoke pilot report after cleanup",
+                        }
+                    except Exception as error:
+                        errors.append(f"evidence artifact: {type(error).__name__}")
+                        report["cleanup"] = "uncertain"
+                        report["cleanup_errors"] = errors
+                        report["cleanup_outcome"]["status"] = "uncertain"
                 state.update(resource, "destroyed" if not errors else "uncertain", pilot_result=report)
                 print(json.dumps(report), flush=True)
             wanted = "failure" if repo == CANARY and args.name == "failure-proof" else "success"
-            if errors or "job" not in report:
+            if errors or "job" not in report or (smoke and (
+                "error" in report or "exact_smoke_readback" not in report
+            )):
                 return 2
             return 0 if report["job"]["conclusion"] == wanted else 1
     finally:
@@ -2450,13 +2610,22 @@ def watch(routes_path, stopping, *, reuse_boot_digest=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("lane", choices=("canary", "host", "watch"))
+    parser.add_argument("lane", choices=("canary", "host", "watch", "smoke"))
     parser.add_argument("run_id", type=int, nargs="?")
     parser.add_argument("job_id", type=int, nargs="?")
     parser.add_argument("--name", choices=("proof", "failure-proof"), default="proof")
     parser.add_argument("--workflow-blob")
     parser.add_argument("--routes", type=Path)
+    parser.add_argument("--admission", type=Path)
     args = parser.parse_args()
+    if args.lane == "smoke":
+        if not args.admission or args.routes or args.workflow_blob or args.run_id or args.job_id:
+            parser.error("smoke requires only an exact admission contract")
+        args.smoke = Smoke(**json.loads(args.admission.read_text()))
+        args.route = args.smoke.route
+        args.run_id, args.job_id = args.smoke.run_id, args.smoke.job_id
+    elif args.admission:
+        parser.error("admission contracts are only valid for smoke")
     if args.lane == "watch":
         if not args.routes:
             parser.error("watch requires an approved route file")
