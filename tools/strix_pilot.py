@@ -27,7 +27,7 @@ import time
 from uuid import uuid4
 
 from tools.runner_fleet import backend as fleet_backend
-from tools.runner_fleet.exact_smoke import (Smoke, IMAGE_PATH as SMOKE_IMAGE_PATH,
+from tools.runner_fleet.exact_smoke import (Smoke, persist_report, IMAGE_PATH as SMOKE_IMAGE_PATH,
     IMAGE_SHA as SMOKE_IMAGE_SHA, MANIFEST as SMOKE_MANIFEST)
 from tools.runner_fleet.direct_routing import enroll_job, queued_jobs
 from tools.runner_fleet.ephemeral_registration import LABEL, configure, start_listener
@@ -1406,6 +1406,18 @@ def require_checkout_smoke_lane(route, branch, smoke):
         raise RoutingError("exact smoke ref changed")
 
 
+def collect_smoke_readback(machine, resource, smoke, worker_baseline):
+    # These reviewed scripts emit only source IDs, Node version and a proof
+    # marker. Preserve bounded stdout/stderr before guest diagnostics disposal,
+    # including failed observations; never opt registration into raw retention.
+    result = machine.ssh(
+        resource, smoke.readback_script(worker_baseline), timeout=30,
+        check=False, retain_nonsecret_output=True,
+    )
+    smoke.verify_readback(result)
+    return result.stdout
+
+
 def run(args):
     if socket.gethostname().split(".")[0] != "kali-strix1":
         raise RuntimeError("expected kali-strix1")
@@ -1836,6 +1848,7 @@ def run(args):
                 if smoke:
                     baseline_result = machine.ssh(
                         resource, smoke.worker_baseline_script(), timeout=30, check=False,
+                        retain_nonsecret_output=True,
                     )
                     smoke_worker_baseline = smoke.parse_worker_baseline(baseline_result)
                     report["exact_smoke_worker_baseline"] = list(smoke_worker_baseline)
@@ -1904,12 +1917,9 @@ def run(args):
                 if smoke:
                     # Independent guest readback and actual runner invocation evidence
                     # must be collected before disposable diagnostics are removed.
-                    result = machine.ssh(
-                        resource, smoke.readback_script(smoke_worker_baseline),
-                        timeout=30, check=False,
+                    report["exact_smoke_readback"] = collect_smoke_readback(
+                        machine, resource, smoke, smoke_worker_baseline,
                     )
-                    smoke.verify_readback(result)
-                    report["exact_smoke_readback"] = result.stdout
                 elapsed("job_observation")
                 print(json.dumps(report["job"]), flush=True)
             except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
@@ -1978,7 +1988,7 @@ def run(args):
                 }
                 if smoke:
                     try:
-                        evidence_path, evidence_sha256 = Smoke.persist_report(report)
+                        evidence_path, evidence_sha256 = persist_report(report)
                         report["evidence_artifact"] = {
                             "path": str(evidence_path), "sha256": evidence_sha256,
                             "source": "local exact-smoke pilot report after cleanup",

@@ -156,7 +156,7 @@ class ExactSmokeTests(unittest.TestCase):
 
     def test_runtime_proof_requires_pinned_checkout_process_start(self):
         from tools.runner_fleet.exact_smoke import node24_checkout_invocation
-        prefix = '[2026-12-07 12:00:00Z INFO ProcessInvoker] '
+        prefix = '[2026-12-07 12:00:00Z INFO ProcessInvokerWrapper] '
         lines = ['Starting process:',
                  "  File name: '/home/runner/runner/externals/node24/bin/node'",
                  '  Arguments: \'"/home/runner/runner/_work/_actions/actions/checkout/93cb6efe18208431cddfb8368fd83d5badbf9bfd/dist/index.js"\'',
@@ -164,7 +164,8 @@ class ExactSmokeTests(unittest.TestCase):
         proof = '\n'.join(prefix + line for line in lines)
         self.assertTrue(node24_checkout_invocation(proof))
         for bad in [proof.replace('node24', 'node20'),
-                    proof.replace('INFO ProcessInvoker] ', 'INFO ScriptHandler] echo '),
+                    proof.replace('ProcessInvokerWrapper', 'ProcessInvoker'),
+                    proof.replace('INFO ProcessInvokerWrapper] ', 'INFO ScriptHandler] echo '),
                     proof.replace('93cb6efe', 'deadbeef'),
                     proof.replace('INFO ProcessInvoker', 'INFO ScriptHandler'),
                     '\n'.join(prefix + line for line in lines[:-1]),
@@ -179,7 +180,7 @@ class ExactSmokeTests(unittest.TestCase):
 
     def test_worker_process_proof_must_come_from_new_log(self):
         from tools.runner_fleet.exact_smoke import fresh_checkout_invocation
-        prefix = '[2026-12-07 12:00:00Z INFO ProcessInvoker] '
+        prefix = '[2026-12-07 12:00:00Z INFO ProcessInvokerWrapper] '
         proof = '\n'.join(prefix + line for line in (
             'Starting process:',
             "  File name: '/home/runner/runner/externals/node24/bin/node'",
@@ -218,3 +219,27 @@ class ExactSmokeTests(unittest.TestCase):
                        CompletedProcess([], 0, good + 'extra\n')):
             with self.subTest(result=result), self.assertRaises(RoutingError):
                 self.pin.verify_readback(result)
+
+    def test_pilot_persistence_hook_publishes_real_checksummed_report(self):
+        import tempfile
+        from pathlib import Path
+        from tools import strix_pilot
+        with tempfile.TemporaryDirectory(dir='/srv/builds/runspindle-quality') as directory:
+            report = {"exact_smoke":vars(self.pin), "cleanup":"verified"}
+            target, digest = strix_pilot.persist_report(report, Path(directory))
+            import hashlib,json
+            self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(), digest)
+            self.assertEqual(json.loads(target.read_text())["report"], report)
+
+    def test_pilot_readback_retains_failure_output_without_accepting_green_job(self):
+        from subprocess import CompletedProcess
+        from unittest.mock import Mock
+        from tools import strix_pilot
+        machine = Mock()
+        machine.ssh.return_value = CompletedProcess([], 1, '', 'No checkout Node 24 runner process-start evidence')
+        with self.assertRaises(RoutingError):
+            strix_pilot.collect_smoke_readback(machine, {'id':'fixture'}, self.pin, ())
+        self.assertTrue(machine.ssh.call_args.kwargs['retain_nonsecret_output'])
+        good = self.pin.sha + '\n' + self.pin.workflow_blob + '\nv24.1.0\ncheckout_node24_process_start=verified\n'
+        machine.ssh.return_value = CompletedProcess([], 0, good, '')
+        self.assertEqual(strix_pilot.collect_smoke_readback(machine, {'id':'fixture'}, self.pin, ()), good)
