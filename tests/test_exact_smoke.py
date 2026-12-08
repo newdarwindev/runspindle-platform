@@ -218,3 +218,27 @@ class ExactSmokeTests(unittest.TestCase):
                        CompletedProcess([], 0, good + 'extra\n')):
             with self.subTest(result=result), self.assertRaises(RoutingError):
                 self.pin.verify_readback(result)
+
+    def test_pilot_persistence_hook_publishes_real_checksummed_report(self):
+        import tempfile
+        from pathlib import Path
+        from tools import strix_pilot
+        with tempfile.TemporaryDirectory(dir='/srv/builds/runspindle-quality') as directory:
+            report = {"exact_smoke":vars(self.pin), "cleanup":"verified"}
+            target, digest = strix_pilot.persist_report(report, Path(directory))
+            import hashlib,json
+            self.assertEqual(hashlib.sha256(target.read_bytes()).hexdigest(), digest)
+            self.assertEqual(json.loads(target.read_text())["report"], report)
+
+    def test_pilot_readback_retains_failure_output_without_accepting_green_job(self):
+        from subprocess import CompletedProcess
+        from unittest.mock import Mock
+        from tools import strix_pilot
+        machine = Mock()
+        machine.ssh.return_value = CompletedProcess([], 1, '', 'No checkout Node 24 runner process-start evidence')
+        with self.assertRaises(RoutingError):
+            strix_pilot.collect_smoke_readback(machine, {'id':'fixture'}, self.pin, ())
+        self.assertTrue(machine.ssh.call_args.kwargs['retain_nonsecret_output'])
+        good = self.pin.sha + '\n' + self.pin.workflow_blob + '\nv24.1.0\ncheckout_node24_process_start=verified\n'
+        machine.ssh.return_value = CompletedProcess([], 0, good, '')
+        self.assertEqual(strix_pilot.collect_smoke_readback(machine, {'id':'fixture'}, self.pin, ()), good)
