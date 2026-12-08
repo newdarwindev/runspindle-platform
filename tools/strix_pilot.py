@@ -26,6 +26,8 @@ from threading import Event, Lock
 import time
 from uuid import uuid4
 
+from tools.runner_fleet.exact_smoke import (Smoke, IMAGE_PATH as SMOKE_IMAGE_PATH,
+    IMAGE_SHA as SMOKE_IMAGE_SHA, MANIFEST as SMOKE_MANIFEST)
 from tools.runner_fleet.direct_routing import enroll_job, queued_jobs
 from tools.runner_fleet.ephemeral_registration import LABEL, configure, start_listener
 from tools.runner_fleet.preparation_hold import PreparationDeferral, PreparationHold
@@ -653,18 +655,29 @@ def verified_stopped_resource(state, backend, helper, resource):
     details = resource["details"]
     identity, slot = resource["id"], resource["slot"]
     repo = f"newdarwindev/{resource['repository']}"
+    smoke_claim = None
+    if "exact_smoke" in details:
+        try:
+            smoke_claim = Smoke(**details["exact_smoke"])
+        except (RoutingError, TypeError):
+            raise RuntimeError("exact smoke cleanup identity is unresolved") from None
+        if (smoke_claim.repository != repo
+                or smoke_claim.workflow_id != details.get("workflow_id")
+                or smoke_claim.run_id != details.get("run_id")
+                or smoke_claim.job_id != resource.get("requested_job")):
+            raise RuntimeError("exact smoke cleanup identity is unresolved")
     guest = helper("observe", slot)
     disposition_started = details.get("guest_payload_disposal") is not None
     previously_retained = details.get("original_retention_complete") is True
     if (
         resource["phase"] not in ({"uncertain", "cleaning"} if disposition_started else {"uncertain"})
         or details.get("isolated_direct_pilot") is not True
-        or details.get("image_sha256") not in (
+        or details.get("image_sha256") not in ((SMOKE_IMAGE_SHA,) if smoke_claim else (
             (IMAGE_SHA, DEMO_LAYER_SHA) if repo == DEMO else
             (IMAGE_SHA, VALIDATION_IMAGE_SHA)
             if details.get("workflow_id") == VALIDATION_WORKFLOWS.get(repo) else
             (IMAGE_SHA,)
-        )
+        ))
         or not (disposition_started or previously_retained)
         or resource["runner_name"] != f"runspindle-fleet-{identity}"
         or repo not in DIRECT_REPOSITORIES | {CANARY}
@@ -682,6 +695,11 @@ def verified_stopped_resource(state, backend, helper, resource):
     if (
         not LABEL.fullmatch(label) or reserved["id"] != resource["requested_job"]
         or reserved["run_id"] != details["run_id"]
+        or (smoke_claim is not None and (
+            label != smoke_claim.label or reserved.get("head_sha") != smoke_claim.sha
+            or reserved.get("run_attempt") != smoke_claim.attempt
+            or reserved.get("name") != "validation / quality"
+        ))
     ):
         raise RuntimeError("durable job identity changed during cleanup")
     return repo, reserved, label
@@ -1313,13 +1331,33 @@ def require_platform_boot_binding(read_api, route, job, manifest, image_sha):
         raise RoutingError(why) from None
 
 
+def require_checkout_smoke_lane(route, branch, smoke):
+    """Reserve checkout-smoke refs exclusively for the exact one-use lane."""
+    platform = (route is not None and route.repository == PLATFORM_REPOSITORY
+                and route.workflow_id == PLATFORM_VALIDATION_WORKFLOW)
+    if not platform:
+        if smoke:
+            raise RoutingError("exact smoke route changed")
+        return
+    if type(branch) is not str:
+        raise RoutingError("Platform run branch is unavailable")
+    if branch.startswith("ci/checkout-smoke-") and smoke is None:
+        raise RoutingError("checkout smoke requires exact admission")
+    if smoke and branch != smoke.ref.removeprefix("refs/heads/"):
+        raise RoutingError("exact smoke ref changed")
+
+
 def run(args):
     if socket.gethostname().split(".")[0] != "kali-strix1":
         raise RuntimeError("expected kali-strix1")
+    smoke = getattr(args, "smoke", None)
+    shared_image = Path(SMOKE_IMAGE_PATH) if smoke else IMAGE
     third_ordinary = third_ordinary_slot_enabled()
     light_enabled = light_slot_enabled()
     mixed = mixed_slots_enabled()
     expanded = light_enabled or third_ordinary or mixed
+    if smoke and expanded:
+        raise RoutingError("exact smoke requires the ordinary single guest profile")
     prepared_layer = light_enabled and enabled_flag(DEMO_LAYER_FLAG)
     compact_enabled = light_enabled and enabled_flag(COMPACT_PROFILE_FLAG)
     if compact_enabled:
@@ -1391,6 +1429,12 @@ def run(args):
         found = [job for job in jobs if job["id"] == args.job_id]
         if len(found) != 1:
             raise RuntimeError("requested direct job is not queued")
+        if repo == PLATFORM_REPOSITORY and route.workflow_id == PLATFORM_VALIDATION_WORKFLOW:
+            execution = api("GET", f"/repos/{repo}/actions/runs/{args.run_id}")
+            require_checkout_smoke_lane(route, execution.get("head_branch"), smoke)
+        if smoke:
+            exact_jobs = inventory(api, f"/repos/{repo}/actions/runs/{args.run_id}/attempts/{attempt.attempt}/jobs", "jobs")
+            smoke.verify(attempt, exact_jobs)
         return found[0], attempt.workflow_blob
 
     manager_stopped()
@@ -1465,7 +1509,7 @@ def run(args):
             routes_path = getattr(args, "routes_path", None)
             if routes_path is not None and route not in load_routes(routes_path):
                 raise RoutingError("repository route changed before guest admission")
-            if IMAGE.lstat().st_nlink != 1:
+            if shared_image.lstat().st_nlink != 1:
                 raise RoutingError("guest backing image must have one link for original retention")
             job, workflow_blob = lookup()
             light_job = light_enabled and batch and light_profile_job(route, job, workflow_blob)
@@ -1545,19 +1589,24 @@ def run(args):
                 verify_owned_runners(active, repo, runners_path)
             prepared = prepared_demo_job(prepared_layer, repo, job, workflow_blob)
             image, image_sha, manifest = IMAGE, IMAGE_SHA, MANIFEST
-            if route is not None and route.workflow_id == VALIDATION_WORKFLOWS.get(repo):
+            if smoke:
+                image, image_sha, manifest = shared_image, SMOKE_IMAGE_SHA, SMOKE_MANIFEST
+            elif route is not None and route.workflow_id == VALIDATION_WORKFLOWS.get(repo):
                 image, image_sha, manifest = VALIDATION_IMAGE, VALIDATION_IMAGE_SHA, VALIDATION_MANIFEST
             if prepared:
                 if backend.digest(IMAGE) != IMAGE_SHA or DEMO_LAYER.lstat().st_nlink != 1:
                     raise RoutingError("prepared Demo backing identity differs")
                 image, image_sha, manifest = DEMO_LAYER, DEMO_LAYER_SHA, DEMO_LAYER_MANIFEST
             manifest_bytes = (STATE_DIRECTORY / manifest).read_bytes()
-            if route is not None and route.repository == PLATFORM_REPOSITORY and route.workflow_id == PLATFORM_VALIDATION_WORKFLOW:
+            if smoke:
+                smoke.verify_manifest(json.loads(manifest_bytes), hashlib.sha256(manifest_bytes).hexdigest())
+            if not smoke and route is not None and route.repository == PLATFORM_REPOSITORY and route.workflow_id == PLATFORM_VALIDATION_WORKFLOW:
                 require_platform_boot_binding(api, route, job, json.loads(manifest_bytes), image_sha)
             reservation = {"capacity": 4 if mixed else 3, "eligible_slots": (slot,)} if expanded and batch else {}
             resource = state.reserve(job | {"repository": repo.removeprefix("newdarwindev/")}, details={
                 "isolated_direct_pilot": True, "image_sha256": image_sha, "run_id": args.run_id,
                 "direct_batch": batch, "memory_limit_bytes": memory_limit,
+                **({"exact_smoke": vars(smoke)} if smoke else {}),
                 "workflow_id": route.workflow_id if route else None,
                 **({"guest_disk_gib": CORE_SEED_DISK_GIB} if core_seed else {}),
             }, **reservation)
@@ -1612,8 +1661,9 @@ def run(args):
                 else:
                     machine.create(resource, network_mode="verify")
                 verify_guest_lifetime(slot)
-                if batch:
+                if batch or smoke:
                     parallel_memory_group(slot, memory_limit)
+                if batch:
                     if mixed:
                         # Later admissions verify the live owner and account for
                         # the entire remaining peer budget before launching.
@@ -1720,6 +1770,13 @@ def run(args):
                 if core_seed:
                     stage_core_seed(machine, resource)
                 elapsed("input_preparation")
+                smoke_worker_baseline = None
+                if smoke:
+                    baseline_result = machine.ssh(
+                        resource, smoke.worker_baseline_script(), timeout=30, check=False,
+                    )
+                    smoke_worker_baseline = smoke.parse_worker_baseline(baseline_result)
+                    report["exact_smoke_worker_baseline"] = list(smoke_worker_baseline)
 
                 def verify_guest():
                     if batch and args.batch_stopping.is_set():
@@ -1728,6 +1785,9 @@ def run(args):
                     if active.get("resource_id") != identity or active.get("ActiveState") != "active":
                         raise RuntimeError("disposable guest ownership changed")
                     verify_guest_lifetime(slot)
+                    if smoke:
+                        parallel_memory_group(slot, memory_limit)
+                        lookup()
 
                 def record_runner(value):
                     nonlocal runner_id
@@ -1779,6 +1839,15 @@ def run(args):
                     # Leave two minutes under the verified 25-minute guest lifetime.
                     quota_deadline=started + 23 * 60 if batch else None,
                 )
+                if smoke:
+                    # Independent guest readback and actual runner invocation evidence
+                    # must be collected before disposable diagnostics are removed.
+                    result = machine.ssh(
+                        resource, smoke.readback_script(smoke_worker_baseline),
+                        timeout=30, check=False,
+                    )
+                    smoke.verify_readback(result)
+                    report["exact_smoke_readback"] = result.stdout
                 elapsed("job_observation")
                 print(json.dumps(report["job"]), flush=True)
             except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
@@ -1846,7 +1915,9 @@ def run(args):
                 state.update(resource, "destroyed" if not errors else "uncertain", pilot_result=report)
                 print(json.dumps(report), flush=True)
             wanted = "failure" if repo == CANARY and args.name == "failure-proof" else "success"
-            if errors or "job" not in report:
+            if errors or "job" not in report or (smoke and (
+                "error" in report or "exact_smoke_readback" not in report
+            )):
                 return 2
             return 0 if report["job"]["conclusion"] == wanted else 1
     finally:
@@ -2450,13 +2521,22 @@ def watch(routes_path, stopping, *, reuse_boot_digest=False):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("lane", choices=("canary", "host", "watch"))
+    parser.add_argument("lane", choices=("canary", "host", "watch", "smoke"))
     parser.add_argument("run_id", type=int, nargs="?")
     parser.add_argument("job_id", type=int, nargs="?")
     parser.add_argument("--name", choices=("proof", "failure-proof"), default="proof")
     parser.add_argument("--workflow-blob")
     parser.add_argument("--routes", type=Path)
+    parser.add_argument("--admission", type=Path)
     args = parser.parse_args()
+    if args.lane == "smoke":
+        if not args.admission or args.routes or args.workflow_blob or args.run_id or args.job_id:
+            parser.error("smoke requires only an exact admission contract")
+        args.smoke = Smoke(**json.loads(args.admission.read_text()))
+        args.route = args.smoke.route
+        args.run_id, args.job_id = args.smoke.run_id, args.smoke.job_id
+    elif args.admission:
+        parser.error("admission contracts are only valid for smoke")
     if args.lane == "watch":
         if not args.routes:
             parser.error("watch requires an approved route file")
