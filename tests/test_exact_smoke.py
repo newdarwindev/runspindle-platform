@@ -45,6 +45,21 @@ class ExactSmokeTests(unittest.TestCase):
             with self.assertRaisesRegex(RoutingError, "build volume"):
                 persist_report({"exact_smoke": vars(self.pin)}, directory)
 
+    def test_pilot_uses_report_persistence_function_and_records_failed_readback(self):
+        from tools import strix_pilot
+        from tools.runner_fleet.exact_smoke import persist_report
+        self.assertIs(strix_pilot.persist_report, persist_report)
+        failed = CompletedProcess([], 1, "partial diagnostic\n", "sensitive stderr omitted")
+        report = {"exact_smoke": vars(self.pin)}
+        report["exact_smoke_readback"] = {
+            "returncode": failed.returncode, "stdout": failed.stdout[:4096],
+            "stdout_truncated": len(failed.stdout) > 4096,
+        }
+        with self.assertRaisesRegex(RoutingError, "readback failed"):
+            self.pin.verify_readback(failed)
+        self.assertEqual(report["exact_smoke_readback"]["stdout"], "partial diagnostic\n")
+        self.assertNotIn("sensitive stderr omitted", json.dumps(report))
+
     def test_smoke_keeps_24_gib_overlay_and_exact_cleanup_image(self):
         from tools import strix_pilot
         from tools.runner_fleet.exact_smoke import IMAGE_SHA
@@ -92,6 +107,13 @@ class ExactSmokeTests(unittest.TestCase):
                              ("name", "validation / component")):
             with self.subTest(field=field), self.assertRaises(RuntimeError):
                 check(job=self.job | {field: value})
+
+    def test_recovery_helpers_keep_backend_test_seam_and_module_fallbacks(self):
+        from tools import strix_pilot
+        source = Path(strix_pilot.__file__).read_text()
+        self.assertIn('getattr(backend, "ROOT", fleet_backend.ROOT)', source)
+        self.assertIn('getattr(backend, "digest", fleet_backend.digest)', source)
+        self.assertIn('getattr(backend, "sync_directory", sync_directory)', source)
 
     def test_checkout_smoke_ref_is_not_an_ordinary_platform_job(self):
         from tools import strix_pilot

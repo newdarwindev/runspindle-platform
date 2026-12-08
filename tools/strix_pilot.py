@@ -27,8 +27,9 @@ import time
 from uuid import uuid4
 
 from tools.runner_fleet import backend as fleet_backend
+from tools.runner_fleet.backend import sync_directory
 from tools.runner_fleet.exact_smoke import (Smoke, IMAGE_PATH as SMOKE_IMAGE_PATH,
-    IMAGE_SHA as SMOKE_IMAGE_SHA, MANIFEST as SMOKE_MANIFEST)
+    IMAGE_SHA as SMOKE_IMAGE_SHA, MANIFEST as SMOKE_MANIFEST, persist_report)
 from tools.runner_fleet.direct_routing import enroll_job, queued_jobs
 from tools.runner_fleet.ephemeral_registration import LABEL, configure, start_listener
 from tools.runner_fleet.preparation_hold import PreparationDeferral, PreparationHold
@@ -591,7 +592,10 @@ def network_read(*args):
 
 def dispose_stopped_payload(state, resource, slot_path, backend):
     """Remove the owned stopped disk and seed, leaving only serial evidence."""
-    archive = backend.ROOT / "retained" / resource["id"] / "slot-originals"
+    root = Path(getattr(backend, "ROOT", fleet_backend.ROOT))
+    digest = getattr(backend, "digest", fleet_backend.digest)
+    sync = getattr(backend, "sync_directory", sync_directory)
+    archive = root / "retained" / resource["id"] / "slot-originals"
     archive.mkdir(mode=0o700, exist_ok=True)
     info = archive.lstat()
     if (
@@ -620,7 +624,7 @@ def dispose_stopped_payload(state, resource, slot_path, backend):
             raise RuntimeError("unexpected stopped guest log directory contents")
         intent = {"files": {name: file_identity(slot_path / name) for name in sorted(files)}}
         if "serial.log" in files:
-            intent["serial_sha256"] = backend.digest(slot_path / "serial.log")
+            intent["serial_sha256"] = digest(slot_path / "serial.log")
         state.update(resource, "cleaning", guest_payload_disposal=intent)
     expected = intent["files"]
     if not files <= expected.keys() or not expected.keys() <= allowed:
@@ -635,9 +639,9 @@ def dispose_stopped_payload(state, resource, slot_path, backend):
             if archived_names or file_identity(source) != expected["serial.log"]:
                 raise RuntimeError("serial log changed after disposal intent")
             source.rename(target)
-        if file_identity(target) != expected["serial.log"] or backend.digest(target) != intent["serial_sha256"]:
+        if file_identity(target) != expected["serial.log"] or digest(target) != intent["serial_sha256"]:
             raise RuntimeError("retained serial log differs from disposal intent")
-        backend.sync_directory(archive)
+        sync(archive)
     for name in files - {"serial.log"}:
         source = slot_path / name
         if file_identity(source) != expected[name]:
@@ -645,7 +649,7 @@ def dispose_stopped_payload(state, resource, slot_path, backend):
         source.unlink()
     if any(slot_path.iterdir()):
         raise RuntimeError("guest files remain after disposal")
-    backend.sync_directory(slot_path)
+    sync(slot_path)
     state.update(resource, "cleaning", guest_payload_disposal_complete=True)
 
 
@@ -743,7 +747,7 @@ def verified_stopped_resource(state, backend, helper, resource):
         or guest.get("resource_id") != identity or guest.get("ActiveState") != "inactive"
         or int(guest.get("MainPID", 0))
         or Path(f"/sys/fs/cgroup/system.slice/runspindle-vm-{slot}.service").exists()
-        or (not disposition_started and any((backend.ROOT / "slots" / str(slot)).iterdir()))
+        or (not disposition_started and any((Path(getattr(backend, "ROOT", fleet_backend.ROOT)) / "slots" / str(slot)).iterdir()))
     ):
         raise RuntimeError("fleet slot is occupied or unresolved")
     event, = state.db.execute(
@@ -770,7 +774,10 @@ def reconcile_stopped_resource(state, backend, helper, resource):
     details = resource["details"]
     disposition_started = details.get("guest_payload_disposal") is not None
     if disposition_started:
-        dispose_stopped_payload(state, resource, backend.ROOT / "slots" / str(resource["slot"]), backend)
+        dispose_stopped_payload(
+            state, resource, Path(getattr(backend, "ROOT", fleet_backend.ROOT))
+            / "slots" / str(resource["slot"]), backend,
+        )
     try:
         remove_owned_runner(repo, resource["runner_name"], label, details.get("runner_id"))
     except RunnerCleanupPending:
@@ -1908,8 +1915,14 @@ def run(args):
                         resource, smoke.readback_script(smoke_worker_baseline),
                         timeout=30, check=False,
                     )
+                    # Preserve bounded, nonsecret diagnostics before validation so a
+                    # failed independent readback remains reviewable after teardown.
+                    report["exact_smoke_readback"] = {
+                        "returncode": result.returncode,
+                        "stdout": result.stdout[:4096] if isinstance(result.stdout, str) else "",
+                        "stdout_truncated": isinstance(result.stdout, str) and len(result.stdout) > 4096,
+                    }
                     smoke.verify_readback(result)
-                    report["exact_smoke_readback"] = result.stdout
                 elapsed("job_observation")
                 print(json.dumps(report["job"]), flush=True)
             except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
@@ -1978,7 +1991,7 @@ def run(args):
                 }
                 if smoke:
                     try:
-                        evidence_path, evidence_sha256 = Smoke.persist_report(report)
+                        evidence_path, evidence_sha256 = persist_report(report)
                         report["evidence_artifact"] = {
                             "path": str(evidence_path), "sha256": evidence_sha256,
                             "source": "local exact-smoke pilot report after cleanup",
