@@ -133,7 +133,9 @@ NODEPROOF
 def node24_checkout_invocation(text):
     """Require runner process telemetry, not a command echoed by a job step."""
     import re
-    prefix = r"^\[[^\]\r\n]+ INFO ProcessInvoker\]\s+"
+    # actions/runner v2.338.2 d1eb12d4: ProcessInvokerWrapper initializes
+    # the SDK invoker with RunnerService.Trace (TraceName = GetType().Name).
+    prefix = r"^\[[^\]\r\n]+ INFO ProcessInvokerWrapper\]\s+"
     starts = list(re.finditer(prefix + r"Starting process:\s*$", text, re.MULTILINE))
     for index, match in enumerate(starts):
         end = starts[index + 1].start() if index + 1 < len(starts) else len(text)

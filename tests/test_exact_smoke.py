@@ -120,7 +120,7 @@ class ExactSmokeTests(unittest.TestCase):
 
     def test_runtime_proof_requires_pinned_checkout_process_start(self):
         from tools.runner_fleet.exact_smoke import node24_checkout_invocation
-        prefix = '[2026-12-07 12:00:00Z INFO ProcessInvoker] '
+        prefix = '[2026-12-07 12:00:00Z INFO ProcessInvokerWrapper] '
         lines = ['Starting process:',
                  "  File name: '/home/runner/runner/externals/node24/bin/node'",
                  '  Arguments: \'"/home/runner/runner/_work/_actions/actions/checkout/93cb6efe18208431cddfb8368fd83d5badbf9bfd/dist/index.js"\'',
@@ -128,7 +128,8 @@ class ExactSmokeTests(unittest.TestCase):
         proof = '\n'.join(prefix + line for line in lines)
         self.assertTrue(node24_checkout_invocation(proof))
         for bad in [proof.replace('node24', 'node20'),
-                    proof.replace('INFO ProcessInvoker] ', 'INFO ScriptHandler] echo '),
+                    proof.replace('ProcessInvokerWrapper', 'ProcessInvoker'),
+                    proof.replace('INFO ProcessInvokerWrapper] ', 'INFO ScriptHandler] echo '),
                     proof.replace('93cb6efe', 'deadbeef'),
                     proof.replace('INFO ProcessInvoker', 'INFO ScriptHandler'),
                     '\n'.join(prefix + line for line in lines[:-1]),
@@ -143,7 +144,7 @@ class ExactSmokeTests(unittest.TestCase):
 
     def test_worker_process_proof_must_come_from_new_log(self):
         from tools.runner_fleet.exact_smoke import fresh_checkout_invocation
-        prefix = '[2026-12-07 12:00:00Z INFO ProcessInvoker] '
+        prefix = '[2026-12-07 12:00:00Z INFO ProcessInvokerWrapper] '
         proof = '\n'.join(prefix + line for line in (
             'Starting process:',
             "  File name: '/home/runner/runner/externals/node24/bin/node'",
