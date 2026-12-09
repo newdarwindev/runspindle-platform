@@ -73,7 +73,7 @@ class DispatcherPreparationTests(unittest.TestCase):
             patch.object(
                 pilot.subprocess,
                 "check_output",
-                side_effect=["da937c5b08ac8c310d226b432c5c46f673699739", ""] * 8,
+                side_effect=["ea4b6c9583dfbaa9cd3b9fcb667e9ba9697ee0a0", ""] * 8,
             )
         )
         for name in (

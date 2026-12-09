@@ -38,7 +38,8 @@ from tools.runner_fleet.job_image_pin import (
     verify_root_job_image,
 )
 
-SUPPORT = Path("/home/standard/Projects/runspindle-platform-candidate-da937-20261205")
+SUPPORT = Path("/home/standard/Projects/runspindle-platform-image-custody-shared-20261209")
+SUPPORT_SHA = "ea4b6c9583dfbaa9cd3b9fcb667e9ba9697ee0a0"
 LIGHT_SUPPORT = Path("/home/standard/Projects/runspindle-platform-strix-three-slot-support-20261120")
 LIGHT_SUPPORT_SHA = "51a31d553af6ae0b88aac4a2e393d4daf5396f07"
 MIXED_SLOT_FLAG = Path("/etc/runspindle-fleet/enable-four-mixed-slots")
@@ -64,6 +65,7 @@ LIGHT_TETHER_AGGREGATE_HEADS = {
     "ad80e49b7eb14a02eb57bfc1e554b92f58c0203a": "cb4d52bf0714cd065b439d515591a2a568b76544",
 }
 FLEET_STATE = Path("/home/standard/.local/state/runspindle-fleet")
+ROOT = Path("/var/lib/runspindle-fleet")
 GIB = 1024**3
 ROOT_FREE_RESERVE = 30 * GIB
 # Stopped direct overlays are renamed on their own mount. Budget each guest's
@@ -256,15 +258,33 @@ VALIDATION_IMAGE_SHA = "a5db32338fd6721c53e5b5078d82220c4186181a25da28b6aee72678
 VALIDATION_MANIFEST = "candidate-45811b5b28f5-direct-validation.json"
 ROOT_REPOSITORY = "newdarwindev/runspindle"
 ROOT_VALIDATION_WORKFLOW = 417698597
+ORDINARY_IMAGE_WORKFLOWS = {
+    "newdarwindev/runspindle": 417698597,
+    "newdarwindev/runspindle-core": 417698608,
+    "newdarwindev/runspindle-host": 417698603,
+    "newdarwindev/runspindle-console": 417698593,
+    "newdarwindev/runspindle-platform": 417676339,
+    "newdarwindev/runspindle-browser": 417698606,
+    "newdarwindev/runspindle-tether": 417698599,
+    "newdarwindev/runspindle-refinery": 417698596,
+}
+ORDINARY_IMAGE_JOB_NAMES = frozenset(
+    {
+        *(f"validation / {name}" for name in (
+            "quality", "component", "rust", "mutation_1", "mutation_2",
+            "mutation_3", "mutation_4", "strix-linux-x64",
+        )),
+    }
+)
 ROOT_VALIDATION_IMAGE = Path(
     "/var/lib/runspindle-fleet/images/sha256-a5db32338fd6721c53e5b5078d82220c4186181a25da28b6aee726787f632cd0.qcow2"
 )
 ROOT_VALIDATION_MANIFEST = ROOT_VALIDATION_IMAGE.with_suffix(".manifest.json")
 ROOT_ORDINARY_INSTALL_ROOT = Path("/opt/runspindle-fleet")
 ROOT_REVIEWED_ORDINARY_TRIO_SHA256 = {
-    "tools/fleet.py": "528663fe7595425e6569e2347d29516470a17375ea5e7037dcc297e84eb3ca17",
-    "tools/runner_fleet/manager.py": "b1876227d5c7850f5e1183862a95d89138e2797155c831e2ba6953c21350d45f",
-    "tools/runner_fleet/host_helper.py": "fd971beb7a43968a775d728939f09a671fd88f6318e20a0048611292e2967434",
+    "tools/fleet.py": "6e98b3717fcf4954e15cc90224252aa2bee21ae0ab47a8c38221929096ee68b9",
+    "tools/runner_fleet/manager.py": "5abb4585c17b49d0bf4d1f8c4abf5785d4dd7f8fcda8f2d0e5f8ede8f1cf7986",
+    "tools/runner_fleet/host_helper.py": "54009f292560c11e518df5be3de90c8b654b918afd8a7f68979ea2bd15d93fdf",
 }
 # Policy expectations only; every closure must also be present in the selected
 # sealed manifest before Root can reserve a guest. Producer receipts are not a
@@ -289,7 +309,7 @@ PLATFORM_REPOSITORY = "newdarwindev/runspindle-platform"
 PLATFORM_VALIDATION_WORKFLOW = 417676339
 STATUSLINE_REPOSITORY = "newdarwindev/custom-estimated-thread-cost"
 VALIDATION_WORKFLOWS = {
-    ROOT_REPOSITORY: ROOT_VALIDATION_WORKFLOW,
+    **ORDINARY_IMAGE_WORKFLOWS,
     PLATFORM_REPOSITORY: PLATFORM_VALIDATION_WORKFLOW,
     "newdarwindev/runspindle-browser": 417698606,
     "newdarwindev/runspindle-refinery": 417698596,
@@ -298,18 +318,33 @@ VALIDATION_WORKFLOWS = {
 }
 
 
-def pinned_job_image(route):
-    if route is not None and route.repository == ROOT_REPOSITORY:
-        if route.workflow_id != ROOT_VALIDATION_WORKFLOW:
-            raise RoutingError("unsupported Root workflow route")
-        expected_name = f"sha256-{ROOT_VALIDATION_IMAGE_PINS['sha256']}.qcow2"
-        if ROOT_VALIDATION_IMAGE.name != expected_name:
-            raise RoutingError("Root image identifier is not full-digest addressed")
-        return (
-            ROOT_VALIDATION_IMAGE,
-            ROOT_VALIDATION_IMAGE_PINS["sha256"],
-            ROOT_VALIDATION_MANIFEST,
-        )
+def is_shared_validation_route(route):
+    return (
+        route is not None
+        and ORDINARY_IMAGE_WORKFLOWS.get(route.repository) == route.workflow_id
+    )
+
+
+def shared_validation_image(pins):
+    if not isinstance(pins, dict) or set(pins) != set(ROOT_VALIDATION_IMAGE_PINS):
+        raise RoutingError("ordinary validation image policy is incomplete")
+    image_sha = pins.get("sha256")
+    if not isinstance(image_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", image_sha):
+        raise RoutingError("ordinary validation image digest is invalid")
+    image = ROOT / "images" / f"sha256-{image_sha}.qcow2"
+    manifest = ROOT / "images" / f"sha256-{image_sha}.manifest.json"
+    if image.name != f"sha256-{image_sha}.qcow2":
+        raise RoutingError("ordinary validation image identifier is invalid")
+    return image, image_sha, manifest
+
+
+def pinned_job_image(route, pins=None):
+    if route is not None and route.repository in ORDINARY_IMAGE_WORKFLOWS:
+        if route.workflow_id != ORDINARY_IMAGE_WORKFLOWS[route.repository]:
+            raise RoutingError("unsupported ordinary validation workflow route")
+        if pins is None:
+            raise RoutingError("exact job-head image policy is required before selection")
+        return shared_validation_image(pins)
     if route is not None and route.workflow_id == VALIDATION_WORKFLOWS.get(route.repository):
         if route.repository == STATUSLINE_REPOSITORY:
             return STATUSLINE_IMAGE, STATUSLINE_IMAGE_SHA, STATUSLINE_MANIFEST
@@ -383,9 +418,20 @@ def is_root_validation_route(route):
 
 
 def require_root_ordinary_profile(route, *, lane, smoke, batch, expanded, prepared, compact):
-    if route is not None and route.repository == ROOT_REPOSITORY and not is_root_validation_route(route):
-        raise RoutingError("unsupported Root workflow route")
-    if not is_root_validation_route(route):
+    if route is not None and route.repository in ORDINARY_IMAGE_WORKFLOWS and not is_shared_validation_route(route):
+        raise RoutingError("unsupported ordinary validation workflow route")
+    # Platform's one-use offline smoke remains its separate 24 GiB route.
+    if smoke is not None:
+        if (
+            route is not None
+            and route.repository == PLATFORM_REPOSITORY
+            and route.workflow_id == PLATFORM_VALIDATION_WORKFLOW
+        ):
+            return
+        if is_shared_validation_route(route):
+            raise RoutingError("shared image requires the exact ordinary direct profile")
+        return
+    if not is_shared_validation_route(route):
         return
     if (
         lane != "direct"
@@ -395,14 +441,16 @@ def require_root_ordinary_profile(route, *, lane, smoke, batch, expanded, prepar
         or prepared
         or compact
     ):
-        raise RoutingError("Root image requires the exact ordinary direct profile")
+        raise RoutingError("shared image requires the exact ordinary direct profile")
 
 
-def read_root_trusted_manifest(path):
-    """Read only a root-owned, immutable manifest beside the full-digest Root image."""
+def read_trusted_validation_manifest(path):
+    """Read a root-owned, immutable manifest beside a full-digest image."""
     path = Path(path)
-    if path != ROOT_VALIDATION_MANIFEST:
-        raise RoutingError("Root manifest path differs from the full-digest image")
+    if path.parent != ROOT / "images" or not re.fullmatch(
+        r"sha256-[a-f0-9]{64}\.manifest\.json", path.name
+    ):
+        raise RoutingError("validation manifest path is not full-digest addressed")
     try:
         fleet_backend.VerifiedImageReceipt._check_path_security(path)
         descriptor = os.open(
@@ -410,7 +458,7 @@ def read_root_trusted_manifest(path):
             os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK,
         )
     except (OSError, ValueError) as error:
-        raise RoutingError("Root trusted manifest unavailable") from error
+        raise RoutingError("trusted validation manifest unavailable") from error
     try:
         before = os.fstat(descriptor)
         if (
@@ -421,36 +469,48 @@ def read_root_trusted_manifest(path):
             or before.st_size <= 0
             or before.st_size > 1024 * 1024
         ):
-            raise RoutingError("Root trusted manifest is not sealed")
+            raise RoutingError("trusted validation manifest is not sealed")
         chunks = []
         remaining = before.st_size
         while remaining:
             chunk = os.read(descriptor, min(64 * 1024, remaining))
             if not chunk:
-                raise RoutingError("Root trusted manifest changed while reading")
+                raise RoutingError("trusted validation manifest changed while reading")
             chunks.append(chunk)
             remaining -= len(chunk)
         after = os.fstat(descriptor)
         named = path.lstat()
         stamp = fleet_backend.VerifiedImageReceipt._stamp
         if stamp(before) != stamp(after) or stamp(after) != stamp(named):
-            raise RoutingError("Root trusted manifest changed while reading")
+            raise RoutingError("trusted validation manifest changed while reading")
         return b"".join(chunks)
     finally:
         os.close(descriptor)
 
 
-def require_root_image_maintenance_coordination():
-    """Stop until every publisher and retained overlay has a common lock protocol.
+def read_root_trusted_manifest(path):
+    if Path(path) != ROOT_VALIDATION_MANIFEST:
+        raise RoutingError("Root trusted manifest path differs")
+    return read_trusted_validation_manifest(path)
 
-    The reviewed ordinary manager/admission lock does not cover privileged image
-    staging or retained overlays after guest teardown. The reviewed installed
-    trio has no supported shared image-maintenance/refcount API, so there is no
-    safe success path to infer here.
-    """
-    raise RoutingError(
-        "Root image maintenance and retained-overlay coordination is unavailable"
-    )
+
+def require_root_image_maintenance_coordination(state=None, image=None, image_sha=None):
+    """Require the support checkout's attested shared lock already held at admission."""
+    try:
+        from runner_fleet.image_maintenance import ImageMaintenance
+
+        maintenance = ImageMaintenance.production()
+        with maintenance.locked(
+            exclusive=False,
+            participant="dispatcher",
+            participant_path=Path(__file__),
+        ):
+            if state is not None and image is not None and image_sha is not None:
+                maintenance.verify_references(
+                    state.all_resources(), image, image_sha, forbid_target=False
+                )
+    except (ImportError, OSError, ValueError, RuntimeError) as error:
+        raise RoutingError("shared image maintenance coordination is unverified") from error
 
 
 def guest_disk_plan(route, *, exact_smoke=False):
@@ -761,8 +821,9 @@ def network_read(*args):
 
 def dispose_stopped_payload(state, resource, slot_path, backend):
     """Remove the owned stopped disk and seed, leaving only serial evidence."""
-    archive = backend.ROOT / "retained" / resource["id"] / "slot-originals"
-    archive.mkdir(mode=0o700, exist_ok=True)
+    archive = backend.ROOT / "retained" / resource["id"]
+    if not archive.is_dir() or archive.is_symlink():
+        raise RuntimeError("Host helper did not prepare the private retention archive")
     info = archive.lstat()
     if (
         not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
@@ -816,7 +877,31 @@ def dispose_stopped_payload(state, resource, slot_path, backend):
     if any(slot_path.iterdir()):
         raise RuntimeError("guest files remain after disposal")
     backend.sync_directory(slot_path)
-    state.update(resource, "cleaning", guest_payload_disposal_complete=True)
+    state.update(
+        resource,
+        "cleaning",
+        guest_payload_disposal_complete=True,
+        retention_custody_verified=True,
+        image_retained_dependencies_v1=[],
+    )
+
+
+def seal_retained_archive(helper, backend, resource, expected_serial_sha=None):
+    """Root-seal retained direct-run artifacts before releasing image custody."""
+    helper("seal-retained", None, resource["id"])
+    archive = backend.ROOT / "retained" / resource["id"]
+    from runner_fleet.image_maintenance import ImageMaintenance
+
+    seen_serial = False
+    for path in archive.iterdir():
+        if not ImageMaintenance.immutable_file(path, 0):
+            raise RuntimeError("Retained artifact is not root immutable")
+        if path.name == "serial.log":
+            seen_serial = True
+            if expected_serial_sha is None or backend.digest(path) != expected_serial_sha:
+                raise RuntimeError("Retained serial log differs from disposal receipt")
+    if expected_serial_sha is not None and not seen_serial:
+        raise RuntimeError("Retained serial log disappeared before sealing")
 
 
 def remove_owned_runner(repo, name, label, runner_id):
@@ -941,16 +1026,24 @@ def reconcile_stopped_resource(state, backend, helper, resource):
     disposition_started = details.get("guest_payload_disposal") is not None
     if disposition_started:
         dispose_stopped_payload(state, resource, backend.ROOT / "slots" / str(resource["slot"]), backend)
+        intent = details.get("guest_payload_disposal", {})
+        seal_retained_archive(
+            helper, backend, resource, intent.get("serial_sha256")
+        )
     try:
         remove_owned_runner(repo, resource["runner_name"], label, details.get("runner_id"))
     except RunnerCleanupPending:
         state.update(resource, "uncertain")
         raise
+    custody = (
+        {"retention_custody_verified": True, "image_retained_dependencies_v1": []}
+        if disposition_started else {}
+    )
     state.update(resource, "destroyed", direct_recovery={
         "runner_id": details.get("runner_id"), "job_id": reserved["id"],
         "runner_absent": True, "vm_cgroup_absent": True,
         "originals_retained": not disposition_started, "guest_payload_disposed": disposition_started,
-    })
+    }, **custody)
     print(f"Recovered cleanup for direct runner resource {identity}", flush=True)
 
 
@@ -1560,19 +1653,17 @@ def require_platform_boot_binding(read_api, route, job, manifest, image_sha):
         raise RoutingError(why) from None
 
 
-def require_root_boot_binding(read_api, route, job, manifest, image_sha):
-    if (
-        route is None
-        or route.repository != ROOT_REPOSITORY
-        or route.workflow_id != ROOT_VALIDATION_WORKFLOW
-    ):
-        return
+def read_ordinary_validation_policy(read_api, route, job):
+    if not is_shared_validation_route(route):
+        return None
+    if job.get("name") not in ORDINARY_IMAGE_JOB_NAMES:
+        raise RoutingError("unsupported shared image validation job")
     head = job.get("head_sha")
     if not isinstance(head, str) or not re.fullmatch(r"[a-f0-9]{40}", head):
-        raise RoutingError("Root job is missing an exact head SHA")
+        raise RoutingError("validation job is missing an exact head SHA")
     row = read_api(
         "GET",
-        f"/repos/{ROOT_REPOSITORY}/contents/validation-partitions.json?ref={head}",
+        f"/repos/{route.repository}/contents/validation-partitions.json?ref={head}",
     )
     try:
         if (
@@ -1580,54 +1671,74 @@ def require_root_boot_binding(read_api, route, job, manifest, image_sha):
             or row.get("encoding") != "base64"
             or row.get("path") != "validation-partitions.json"
         ):
-            raise ValueError("expected exact Root validation policy")
+            raise ValueError("expected exact validation policy")
         content = base64.b64decode("".join(row["content"].split()), validate=True)
         if not 0 < len(content) <= 65536 or row.get("size") != len(content):
-            raise ValueError("invalid Root validation policy length")
+            raise ValueError("invalid validation policy length")
         blob = hashlib.sha1(
             f"blob {len(content)}\0".encode() + content,
             usedforsecurity=False,
         ).hexdigest()
         if blob != row.get("sha"):
-            raise ValueError("Root validation policy blob does not match")
-        verify_root_job_image(
-            json.loads(content),
-            job.get("name"),
-            ROOT_VALIDATION_IMAGE_PINS,
-            manifest,
-            image_sha,
-        )
+            raise ValueError("validation policy blob does not match")
+        policy = json.loads(content)
+        from tools.runner_fleet.job_image_pin import normalize_validation_image_pins
+        pins = normalize_validation_image_pins(policy, job.get("name"))
+        return policy, pins
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
-        why = (
-            str(exc)
-            if str(exc).startswith((
-                "Root validation image policy differs",
-                "selected image manifest differs",
-                "selected image digest differs",
-            ))
-            else "unverified Root validation image contract"
-        )
-        raise RoutingError(why) from None
+        raise RoutingError("unverified exact-head shared image contract") from exc
 
 
-def preflight_root_image(read_api, route, job, manifest, image, image_sha):
-    """Verify exact-head policy and sealed bytes before Root consumes capacity."""
+def require_ordinary_validation_binding(read_api, route, job, manifest, image_sha):
+    selected = read_ordinary_validation_policy(read_api, route, job)
+    if selected is None:
+        return None
+    policy, pins = selected
+    from tools.runner_fleet.job_image_pin import verify_shared_validation_image
+    try:
+        verify_shared_validation_image(policy, job.get("name"), manifest, image_sha)
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise RoutingError("exact-head validation image does not match its eight pins") from exc
+    return pins
+
+
+def require_root_boot_binding(read_api, route, job, manifest, image_sha):
     if not is_root_validation_route(route):
         return None
-    expected_sha = ROOT_VALIDATION_IMAGE_PINS["sha256"]
+    return require_ordinary_validation_binding(read_api, route, job, manifest, image_sha)
+
+
+def preflight_shared_validation_image(read_api, route, job, manifest, image, image_sha, pins):
+    """Verify exact-head eight-pin policy and sealed bytes before reservation."""
+    if not is_shared_validation_route(route):
+        return None
+    expected_sha = pins.get("sha256") if isinstance(pins, dict) else None
+    expected_image, _, expected_manifest = shared_validation_image(pins)
     if (
-        image != ROOT_VALIDATION_IMAGE
+        image != expected_image
         or image.name != f"sha256-{expected_sha}.qcow2"
         or image_sha != expected_sha
     ):
-        raise RoutingError("Root full-digest image selection differs")
-    if manifest.get("candidate_path") != str(ROOT_VALIDATION_IMAGE):
-        raise RoutingError("Root trusted manifest image identifier differs")
-    require_root_boot_binding(read_api, route, job, manifest, image_sha)
+        raise RoutingError("shared full-digest image selection differs")
+    if (
+        expected_manifest.name != f"sha256-{expected_sha}.manifest.json"
+        or manifest.get("candidate_path") != str(expected_image)
+    ):
+        raise RoutingError("trusted manifest image identifier differs")
+    observed_pins = require_ordinary_validation_binding(read_api, route, job, manifest, image_sha)
+    if observed_pins != pins:
+        raise RoutingError("validation policy changed during image selection")
     try:
         return fleet_backend.VerifiedImageReceipt.verify(image, image_sha)
     except (OSError, ValueError) as error:
-        raise RoutingError(f"Root sealed image preflight failed: {error}") from error
+        raise RoutingError(f"shared sealed image preflight failed: {error}") from error
+
+
+def preflight_root_image(read_api, route, job, manifest, image, image_sha):
+    if not is_root_validation_route(route):
+        return None
+    pins = require_ordinary_validation_binding(read_api, route, job, manifest, image_sha)
+    return preflight_shared_validation_image(read_api, route, job, manifest, image, image_sha, pins)
 
 
 def reserve_direct_job(state, job, details, reservation, image_receipt=None):
@@ -1691,7 +1802,7 @@ def run(args):
     elif expanded:
         support, expected = LIGHT_SUPPORT, LIGHT_SUPPORT_SHA
     else:
-        support, expected = SUPPORT, "da937c5b08ac8c310d226b432c5c46f673699739"
+        support, expected = SUPPORT, SUPPORT_SHA
     support_sha = subprocess.check_output(
         ["git", "-C", str(support), "rev-parse", "HEAD"], text=True,
     ).strip()
@@ -1730,7 +1841,7 @@ def run(args):
     def read_only_helper(command, *values):
         if command == "verify-network":
             return verify_network()
-        if command not in ("observe", "start", "stop"):
+        if command not in ("observe", "start", "stop", "seal-retained"):
             raise RuntimeError("unsupported fleet helper operation")
         if command == "start" and slim_identity is not None and values[1] == slim_identity:
             command = "start-slim"
@@ -1747,6 +1858,7 @@ def run(args):
         route = Route(HOST, REPOS[HOST], HOST_WORKFLOW, args.workflow_blob)
     repo = route.repository if route else CANARY
     root_validation = is_root_validation_route(route)
+    shared_validation = is_shared_validation_route(route) and smoke is None
     require_root_ordinary_profile(
         route,
         lane=args.lane,
@@ -1848,16 +1960,29 @@ def run(args):
             routes_path = getattr(args, "routes_path", None)
             if routes_path is not None and route not in load_routes(routes_path):
                 raise RoutingError("repository route changed before guest admission")
-            pinned_base = shared_image if smoke else pinned_job_image(route)[0]
+            job, workflow_blob = lookup()
+            image_policy = None
+            image_pins = None
+            if shared_validation:
+                selected = read_ordinary_validation_policy(api, route, job)
+                if selected is None:
+                    raise RoutingError("exact-head ordinary image policy is unavailable")
+                image_policy, image_pins = selected
+                pinned_base, selected_sha, manifest = pinned_job_image(route, image_pins)
+            elif smoke:
+                pinned_base, selected_sha, manifest = (
+                    shared_image, SMOKE_IMAGE_SHA, SMOKE_MANIFEST
+                )
+            else:
+                pinned_base, selected_sha, manifest = pinned_job_image(route)
             guest_disk_gib, current_disk_extra = guest_disk_plan(route, exact_smoke=bool(smoke))
-            if not root_validation:
+            if not shared_validation:
                 try:
                     backing_links = pinned_base.lstat().st_nlink
                 except OSError as error:
                     raise RoutingError(f"pinned guest image unavailable: {pinned_base}") from error
                 if backing_links != 1:
                     raise RoutingError("guest backing image must have one link for original retention")
-            job, workflow_blob = lookup()
             light_job = light_enabled and batch and light_profile_job(route, job, workflow_blob)
             eligible_slots = (0, 1, 2) if third_ordinary and batch else (0, 1)
             if light_job:
@@ -1934,7 +2059,7 @@ def run(args):
             prepared = prepared_demo_job(prepared_layer, repo, job, workflow_blob)
             if root_validation and prepared:
                 raise RoutingError("Root validation cannot use the prepared image layer")
-            image, image_sha, manifest = pinned_job_image(route)
+            image, image_sha = pinned_base, selected_sha
             if smoke:
                 image, image_sha, manifest = shared_image, SMOKE_IMAGE_SHA, SMOKE_MANIFEST
             if prepared:
@@ -1942,34 +2067,51 @@ def run(args):
                     raise RoutingError("prepared Demo backing identity differs")
                 image, image_sha, manifest = DEMO_LAYER, DEMO_LAYER_SHA, DEMO_LAYER_MANIFEST
             manifest_bytes = (
-                read_root_trusted_manifest(manifest)
-                if root_validation
+                read_trusted_validation_manifest(manifest)
+                if shared_validation
                 else (STATE_DIRECTORY / manifest).read_bytes()
             )
-            root_image_receipt = None
+            shared_image_receipt = None
             if smoke:
                 smoke.verify_manifest(json.loads(manifest_bytes), hashlib.sha256(manifest_bytes).hexdigest())
             if not smoke and route is not None and route.repository == PLATFORM_REPOSITORY and route.workflow_id == PLATFORM_VALIDATION_WORKFLOW:
                 require_platform_boot_binding(api, route, job, json.loads(manifest_bytes), image_sha)
-            if root_validation:
-                root_image_receipt = preflight_root_image(
-                    api,
-                    route,
-                    job,
-                    json.loads(manifest_bytes),
-                    image,
-                    image_sha,
+            if shared_validation:
+                manifest_value = json.loads(manifest_bytes)
+                from tools.runner_fleet.job_image_pin import verify_shared_validation_image
+                try:
+                    verify_shared_validation_image(
+                        image_policy, job.get("name"), manifest_value, image_sha
+                    )
+                except (ValueError, TypeError, KeyError, AttributeError) as error:
+                    raise RoutingError("sealed image manifest differs from exact-head pins") from error
+                # Refresh policy immediately before reservation; a changed API
+                # response cannot redirect a previously verified candidate.
+                fresh_pins = require_ordinary_validation_binding(
+                    api, route, job, manifest_value, image_sha
                 )
-                require_root_image_maintenance_coordination()
+                if fresh_pins != image_pins:
+                    raise RoutingError("ordinary image policy changed before reservation")
+                try:
+                    shared_image_receipt = fleet_backend.VerifiedImageReceipt.verify(
+                        image, image_sha
+                    )
+                    shared_image_receipt.check_identity()
+                except (OSError, ValueError) as error:
+                    raise RoutingError("shared sealed image preflight failed") from error
+                require_root_image_maintenance_coordination(
+                    state, image, image_sha
+                )
             reservation = {"capacity": 4 if mixed else 3, "eligible_slots": (slot,)} if expanded and batch else {}
             resource = reserve_direct_job(state, job | {"repository": repo.removeprefix("newdarwindev/")}, {
-                "isolated_direct_pilot": True, "image_sha256": image_sha, "run_id": args.run_id,
+                "isolated_direct_pilot": True, "image_path": str(image),
+                "image_sha256": image_sha, "run_id": args.run_id,
                 "direct_batch": batch, "memory_limit_bytes": memory_limit,
                 **({"exact_smoke": vars(smoke)} if smoke else {}),
                 "workflow_id": route.workflow_id if route else None,
                 **({"guest_disk_gib": guest_disk_gib} if current_disk_extra else {}),
                 **({"guest_disk_gib": CORE_SEED_DISK_GIB} if core_seed else {}),
-            }, reservation, root_image_receipt)
+            }, reservation, shared_image_receipt)
             slot, identity, name = resource["slot"], resource["id"], resource["runner_name"]
             if compact:
                 compact_identity = identity
@@ -2019,7 +2161,7 @@ def run(args):
                 create_direct_guest(
                     machine,
                     resource,
-                    image_receipt=root_image_receipt,
+                    image_receipt=shared_image_receipt,
                     verified_image=proof if image == IMAGE else None,
                 )
                 verify_guest_lifetime(slot)
@@ -2247,6 +2389,13 @@ def run(args):
                     try:
                         if current.get("resource_id") == identity:
                             dispose_stopped_payload(state, resource, machine.slot(resource), backend)
+                            intent = resource["details"].get("guest_payload_disposal", {})
+                            seal_retained_archive(
+                                installed_helper,
+                                backend,
+                                resource,
+                                intent.get("serial_sha256"),
+                            )
                         elif any(machine.slot(resource).iterdir()):
                             raise RuntimeError("unowned files remain in slot")
                         cleanup_steps["guest_payload_disposal"] = "verified"
@@ -2274,7 +2423,19 @@ def run(args):
                     ),
                     "bytes_reclaimed": None,
                 }
-                state.update(resource, "destroyed" if not errors else "uncertain", pilot_result=report)
+                custody = (
+                    {
+                        "retention_custody_verified": True,
+                        "image_retained_dependencies_v1": [],
+                    }
+                    if not errors else {}
+                )
+                state.update(
+                    resource,
+                    "destroyed" if not errors else "uncertain",
+                    pilot_result=report,
+                    **custody,
+                )
                 print(json.dumps(report), flush=True)
             wanted = "failure" if repo == CANARY and args.name == "failure-proof" else "success"
             if errors or "job" not in report or (smoke and (

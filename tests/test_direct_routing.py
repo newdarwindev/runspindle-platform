@@ -25,12 +25,8 @@ class PinnedJobImageTest(unittest.TestCase):
             "a" * 40,
         )
         self.assertEqual(
-            strix_pilot.pinned_job_image(root),
-            (
-                strix_pilot.ROOT_VALIDATION_IMAGE,
-                strix_pilot.ROOT_VALIDATION_IMAGE_PINS["sha256"],
-                strix_pilot.ROOT_VALIDATION_MANIFEST,
-            ),
+            strix_pilot.pinned_job_image(root, strix_pilot.ROOT_VALIDATION_IMAGE_PINS),
+            strix_pilot.shared_validation_image(strix_pilot.ROOT_VALIDATION_IMAGE_PINS),
         )
         other_root_workflow = Route(
             "newdarwindev/runspindle",
@@ -38,7 +34,7 @@ class PinnedJobImageTest(unittest.TestCase):
             417698596,
             "a" * 40,
         )
-        with self.assertRaisesRegex(RoutingError, "unsupported Root workflow"):
+        with self.assertRaisesRegex(RoutingError, "unsupported ordinary validation workflow"):
             strix_pilot.pinned_job_image(other_root_workflow)
 
     def test_statusline_uses_its_verified_candidate_only_for_its_pinned_workflow(self):
@@ -64,12 +60,8 @@ class PinnedJobImageTest(unittest.TestCase):
             "a" * 40,
         )
         self.assertEqual(
-            strix_pilot.pinned_job_image(browser),
-            (
-                strix_pilot.VALIDATION_IMAGE,
-                strix_pilot.VALIDATION_IMAGE_SHA,
-                strix_pilot.VALIDATION_MANIFEST,
-            ),
+            strix_pilot.pinned_job_image(browser, strix_pilot.ROOT_VALIDATION_IMAGE_PINS),
+            strix_pilot.shared_validation_image(strix_pilot.ROOT_VALIDATION_IMAGE_PINS),
         )
 
         platform = Route(
@@ -79,12 +71,8 @@ class PinnedJobImageTest(unittest.TestCase):
             "a" * 40,
         )
         self.assertEqual(
-            strix_pilot.pinned_job_image(platform),
-            (
-                strix_pilot.PLATFORM_VALIDATION_IMAGE,
-                strix_pilot.PLATFORM_VALIDATION_IMAGE_SHA,
-                strix_pilot.PLATFORM_VALIDATION_MANIFEST,
-            ),
+            strix_pilot.pinned_job_image(platform, strix_pilot.ROOT_VALIDATION_IMAGE_PINS),
+            strix_pilot.shared_validation_image(strix_pilot.ROOT_VALIDATION_IMAGE_PINS),
         )
 
     def test_uncertain_cleanup_keeps_only_historical_pins_for_each_route(self):
@@ -1706,17 +1694,26 @@ class DirectRoutingTest(unittest.TestCase):
             backend = Mock(ROOT=root)
             backend.digest.side_effect = lambda file: hashlib.sha256(file.read_bytes()).hexdigest()
             resource = {"id": "example"}
-            (root / "retained/example").mkdir(parents=True)
+            archive_root = root / "retained/example"
+            archive_root.mkdir(parents=True, mode=0o700)
+            archive_root.chmod(0o700)
             strix_pilot.dispose_stopped_payload(state, resource, slot, backend)
 
-            archive = root / "retained/example/slot-originals"
+            archive = root / "retained/example"
             self.assertEqual(list(slot.iterdir()), [])
             self.assertEqual([entry.name for entry in archive.iterdir()], ["serial.log"])
             self.assertEqual((archive / "serial.log").read_bytes(), b"entire serial log")
             intent = state.update.call_args_list[0].kwargs["guest_payload_disposal"]
             resource["details"] = {"guest_payload_disposal": intent}
             strix_pilot.dispose_stopped_payload(state, resource, slot, backend)
-            self.assertEqual(state.update.call_args.kwargs, {"guest_payload_disposal_complete": True})
+            self.assertEqual(
+                state.update.call_args.kwargs,
+                {
+                    "guest_payload_disposal_complete": True,
+                    "retention_custody_verified": True,
+                    "image_retained_dependencies_v1": [],
+                },
+            )
 
     def test_stopped_payload_rejects_an_unowned_file_without_unlinking_it(self):
         with TemporaryDirectory() as directory:
@@ -1727,7 +1724,9 @@ class DirectRoutingTest(unittest.TestCase):
             outside.write_bytes(b"preserve")
             disk = slot / "disk.qcow2"
             disk.symlink_to(outside)
-            (root / "retained/example").mkdir(parents=True)
+            archive_root = root / "retained/example"
+            archive_root.mkdir(parents=True, mode=0o700)
+            archive_root.chmod(0o700)
             with self.assertRaisesRegex(RuntimeError, "unsafe stopped guest file"):
                 strix_pilot.dispose_stopped_payload(Mock(), {"id": "example"}, slot, Mock(ROOT=root))
             self.assertTrue(disk.is_symlink())
