@@ -23,6 +23,7 @@ from runner_fleet.model import (
     validate_config,
 )
 from runner_fleet.preflight import inspect_host
+from runner_fleet.state import State
 
 import fleet
 from tools.runner_fleet.backend import image_binding
@@ -482,18 +483,16 @@ class FailureBoundaryTests(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()),
         ):
             args = ["--host", "strix", "--state-dir", directory]
-            with patch(
-                "runner_fleet.service.control", return_value={"status": "blocked"}
-            ) as control:
+            with (
+                patch("runner_fleet.image_maintenance.require_production_policy"),
+                patch.object(State, "REQUIRE_IMAGE_MAINTENANCE", False),
+                patch("runner_fleet.service.control", return_value={"status": "blocked"}) as control,
+                patch("runner_fleet.service.observed", return_value={"status": "blocked"}),
+                patch("runner_fleet.service.uninstall", return_value={"status": "blocked"}),
+            ):
                 self.assertEqual(fleet.main(["resume", *args]), 2)
                 control.assert_called_once()
-            with patch(
-                "runner_fleet.service.observed", return_value={"status": "blocked"}
-            ):
                 self.assertEqual(fleet.main(["status", *args]), 2)
-            with patch(
-                "runner_fleet.service.uninstall", return_value={"status": "blocked"}
-            ):
                 self.assertEqual(fleet.main(["uninstall", *args]), 2)
 
     def test_reject_unknown_or_unpinned_revisions(self):
@@ -501,6 +500,8 @@ class FailureBoundaryTests(unittest.TestCase):
             tempfile.TemporaryDirectory() as directory,
             contextlib.redirect_stdout(io.StringIO()),
             contextlib.redirect_stderr(io.StringIO()),
+            patch("runner_fleet.image_maintenance.require_production_policy"),
+            patch.object(State, "REQUIRE_IMAGE_MAINTENANCE", False),
         ):
             path = Path(directory) / "revisions.json"
             path.write_text(json.dumps({"runspindle": "main"}))

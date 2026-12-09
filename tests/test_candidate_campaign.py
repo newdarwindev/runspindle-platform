@@ -166,8 +166,13 @@ class QueueTests(unittest.TestCase):
     def manager(
         self, directory: str | Path, clock: Callable[[], float] = lambda: 1
     ) -> QueueManager:
+        fixture_plan = plan()
+        image = Path(directory) / "fixture-image.qcow2"
+        image.write_bytes(b"offline candidate fixture")
+        fixture_plan["image_path"] = str(image)
         m = QueueManager(
-            config(), directory, Mock(plan=plan(), campaign_id="campaign"), 1200, clock
+            config(), directory,
+            Mock(plan=fixture_plan, campaign_id="campaign"), 1200, clock
         )
         self.addCleanup(m.state.db.close)
         return m
@@ -225,7 +230,12 @@ class QueueTests(unittest.TestCase):
             memory.assert_called_once_with("medium", [])
             r = m.reserve_job(job, "medium")
             self.assertEqual(r["details"]["memory_profile"], "medium")
-            m.state.update(r, "destroyed")
+            m.state.update(
+                r,
+                "destroyed",
+                retention_custody_verified=True,
+                image_retained_dependencies_v1=[],
+            )
             unknown = m.reserve_job({"repository": "runspindle-core", "id": 45})
             self.assertEqual(unknown["details"]["memory_profile"], "full")
 
@@ -563,6 +573,10 @@ class LifecycleTests(unittest.TestCase):
             manager.stopping = True
 
         with tempfile.TemporaryDirectory() as d:
+            fixture_plan = plan()
+            fixture_image = Path(d) / "fixture-image.qcow2"
+            fixture_image.write_bytes(b"offline candidate fixture")
+            fixture_plan["image_path"] = str(fixture_image)
             state = State(d)
             state.set("drained", True)
             state.db.close()
@@ -572,6 +586,10 @@ class LifecycleTests(unittest.TestCase):
                     return_value={"source_sha": "1" * 40},
                 ),
                 patch("tools.runner_fleet.candidate.verify_image"),
+                patch(
+                    "tools.runner_fleet.candidate.validate_plan",
+                    return_value=fixture_plan,
+                ),
                 patch(
                     "tools.runner_fleet.candidate.idle_host",
                     return_value={"ActiveState": "inactive"},
@@ -587,7 +605,7 @@ class LifecycleTests(unittest.TestCase):
                 patch.object(QueueManager, "tick", tick),
             ):
                 result = run_campaign(
-                    plan(), d, True, sleep=lambda _: None, budget=budget
+                    fixture_plan, d, True, sleep=lambda _: None, budget=budget
                 )
             self.assertEqual(result["status"], "blocked")
             self.assertEqual(result["reason"], "cleanup_uncertain")

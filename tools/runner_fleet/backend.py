@@ -8,6 +8,7 @@ import re
 import resource as process_resource
 import shlex
 import socket
+import stat
 import subprocess
 import tempfile
 import time
@@ -16,6 +17,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, cast
 
+from .image_maintenance import ImageMaintenance
 from .retention import (
     capture_bytes,
     capture_file,
@@ -45,6 +47,20 @@ TETHER_UPSTREAM_SUMS = (
 )
 TETHER_NODE_SHA256 = "ec040b616152ddaecc4d8324639e2097b320078aafbe3ed08bb90f92d09dda23"
 CONSOLE_UI_SHA256 = "d208a9d34bebc3460dd9d18a2405d3a7a1b2e7dac4cadb5eb093db8c958e3494"
+
+
+def _image_stamp(info: os.stat_result) -> tuple[int, ...]:
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_mode,
+        info.st_uid,
+        info.st_gid,
+        info.st_nlink,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+    )
 
 
 def execute(
@@ -240,6 +256,26 @@ class Backend:
         self.preparation_source_sha = preparation_source_sha
         self.discard_ci_guest_disk = discard_ci_guest_disk
 
+    def expected_image_reference(self) -> dict[str, str]:
+        qualified = ROOT / "images/qualified.qcow2"
+        manifest_path = (
+            ROOT / "images/qualified.json"
+            if self.image == qualified
+            else self.state.directory / "candidate.json"
+        )
+        try:
+            manifest = json.loads(manifest_path.read_text())
+            image_sha = manifest["sha256"]
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            raise RuntimeError("Durable image reference manifest unavailable") from error
+        if (
+            not isinstance(image_sha, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", image_sha)
+            or (self.image != qualified and manifest.get("candidate_path") != str(self.image))
+        ):
+            raise RuntimeError("Durable image reference manifest differs")
+        return {"image_path": str(self.image), "image_sha256": image_sha}
+
     def directory(self, resource: dict[str, Any]) -> Path:
         path = self.state.directory / "resources" / resource["id"]
         path.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -412,7 +448,19 @@ class Backend:
             )
         directory = self.directory(resource)
         slot = self.slot(resource)
+        reference = resource.get("details", {}).get("image_reference_v1")
+        if (
+            not isinstance(reference, dict)
+            or reference.get("version") != 1
+            or reference.get("path") != str(self.image)
+        ):
+            raise RuntimeError("Guest reservation lacks durable image custody")
+        reference_info = self.image.lstat()
+        if list(_image_stamp(reference_info)) != reference.get("identity"):
+            raise RuntimeError("Reserved image identity changed before guest creation")
         image_sha = digest(self.image)
+        if reference.get("sha256") != image_sha:
+            raise RuntimeError("Reserved image bytes differ before guest creation")
         instance = {
             "resource": resource["id"],
             "slot": resource["slot"],
@@ -441,7 +489,9 @@ class Backend:
         self.state.update(
             resource,
             "starting",
+            image_path=str(self.image),
             image_sha256=image_sha,
+            image_overlay_expected=True,
             boot_deadline=time.time() + 240,
         )
         helper("network")  # Firewall applied before any guest process exists.
@@ -460,7 +510,8 @@ class Backend:
                 str(directory / "key"),
             ]
         )
-        if (slot / "disk.qcow2").exists() or (slot / "seed.iso").exists():
+        disk_path = slot / "disk.qcow2"
+        if disk_path.exists() or disk_path.is_symlink() or (slot / "seed.iso").exists():
             raise RuntimeError("Slot contains unreconciled files")
         execute(
             [
@@ -475,6 +526,14 @@ class Backend:
                 str(slot / "disk.qcow2"),
                 f"{GUEST_DISK_GIB}G",
             ]
+        )
+        if disk_path.is_symlink() or not stat.S_ISREG(disk_path.lstat().st_mode):
+            raise RuntimeError("Guest overlay is not a regular file")
+        self.state.update(
+            resource,
+            "starting",
+            image_overlay_path=str(disk_path),
+            image_overlay_identity=list(_image_stamp(disk_path.lstat())),
         )
         proxy = f"http://10.231.{resource['slot']}.1:3128"
         cloud = {
@@ -714,8 +773,16 @@ echo $! > /home/runner/runner.pid
         helper("stop", resource["slot"], resource["id"])
         directory = self.directory(resource)
         disk = self.slot(resource) / "disk.qcow2"
+        if (
+            resource.get("details", {}).get("image_overlay_expected") is True
+            and not disk.exists()
+            and not disk.is_symlink()
+        ):
+            raise RuntimeError("Expected guest overlay disappeared; custody uncertain")
         if disk.is_symlink():
             raise RuntimeError("Linked guest disk retained; cleanup blocked")
+        retained_dependencies = []
+        retained_file_hashes: dict[str, str] = {}
         if disk.exists():
             if self.discard_ci_guest_disk:
                 if not disk.is_file() or disk.stat().st_nlink != 1:
@@ -739,7 +806,7 @@ echo $! > /home/runner/runner.pid
                 expected_base = resource.get("details", {}).get("image_sha256")
                 if not isinstance(expected_base, str):
                     raise RuntimeError("Missing reserved guest image identity")
-                snapshot_guest_disk(
+                receipt = snapshot_guest_disk(
                     disk,
                     self.image,
                     directory,
@@ -748,6 +815,21 @@ echo $! > /home/runner/runner.pid
                     maximum_size=GUEST_DISK_GIB * 1024**3,
                     original_directory=ROOT / "retained" / resource["id"],
                 )
+                original = Path(receipt["original_overlay"])
+                original_info = original.lstat()
+                if not stat.S_ISREG(original_info.st_mode) or original.is_symlink():
+                    raise RuntimeError("Retained guest overlay identity is uncertain")
+                retained_dependencies.append(
+                    {
+                        "overlay_path": str(original),
+                        "overlay_sha256": receipt["original_overlay_sha256"],
+                        "overlay_identity": list(_image_stamp(original_info)),
+                        "backing_path": receipt["observed_backing_image"],
+                        "backing_sha256": receipt["observed_backing_image_sha256"],
+                        "backing_identity": list(_image_stamp(Path(receipt["observed_backing_image"]).lstat())),
+                    }
+                )
+                retained_file_hashes[str(original)] = receipt["original_overlay_sha256"]
         serial = self.slot(resource) / "serial.log"
         if serial.is_symlink():
             raise RuntimeError("Linked serial log retained; cleanup blocked")
@@ -765,6 +847,7 @@ echo $! > /home/runner/runner.pid
             serial.rename(original)
             if digest(original) != expected:
                 raise RuntimeError("Retained serial log changed; cleanup blocked")
+            retained_file_hashes[str(original)] = expected
             sync_directory(originals)
             sync_directory(serial.parent)
             capture_bytes(
@@ -782,6 +865,7 @@ echo $! > /home/runner/runner.pid
             seed.rename(original)
             if file_digest(original) != expected:
                 raise RuntimeError("Retained seed changed; cleanup blocked")
+            retained_file_hashes[str(original)] = expected
             sync_directory(originals)
             sync_directory(seed.parent)
             capture_bytes(
@@ -801,6 +885,7 @@ echo $! > /home/runner/runner.pid
             key.rename(original_key)
             if file_digest(original_key) != expected:
                 raise RuntimeError("Retained ephemeral key changed; cleanup blocked")
+            retained_file_hashes[str(original_key)] = expected
             sync_directory(directory)
             capture_bytes(
                 directory,
@@ -809,4 +894,20 @@ echo $! > /home/runner/runner.pid
                     {"original": str(original_key), "sha256": expected}
                 ).encode(),
             )
+        helper("seal-retained", identity=resource["id"])
+        for retained_path, expected_sha256 in retained_file_hashes.items():
+            if file_digest(Path(retained_path)) != expected_sha256:
+                raise RuntimeError("Retained file changed during immutable sealing")
+        for dependency in retained_dependencies:
+            original = Path(dependency["overlay_path"])
+            if not ImageMaintenance.immutable_file(original, 0):
+                raise RuntimeError("Retained overlay immutable custody is unverified")
+            dependency["overlay_identity"] = list(_image_stamp(original.lstat()))
+        self.state.update(
+            resource,
+            resource.get("phase", "cleaning"),
+            retention_custody_verified=True,
+            image_retained_dependencies_v1=retained_dependencies,
+            image_overlay_expected=False,
+        )
         # No claim of cleanup until service, files and registrations are gone.

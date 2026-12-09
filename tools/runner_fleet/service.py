@@ -183,8 +183,10 @@ def preflight(cfg, directory):
                 if state.active():
                     raise RuntimeError("Drain and stop manager before fresh preflight")
                 backend = Backend(state)
+                image_reference = backend.expected_image_reference()
                 resource = state.reserve(
-                    {"repository": "runspindle-platform", "id": -1}
+                    {"repository": "runspindle-platform", "id": -1},
+                    details=image_reference,
                 )
                 try:
                     backend.create(resource)

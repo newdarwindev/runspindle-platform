@@ -76,6 +76,13 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     cfg = config()
+    if args.host == "strix" and args.command in {
+        "manage", "install", "preflight", "drain", "resume", "uninstall", "qualify"
+    }:
+        from runner_fleet.image_maintenance import require_production_policy
+        from runner_fleet.state import State
+        require_production_policy()
+        State.REQUIRE_IMAGE_MAINTENANCE = True
     if args.command == "image-status":
         lifecycle = importlib.import_module("runner_fleet.lifecycle")
 

@@ -6,12 +6,14 @@ supplied paths, shell fragments, QEMU flags or service names cross this boundary
 """
 
 import fcntl
+import grp
 import json
 import os
 import pwd
 import re
 import stat
 import subprocess
+import struct
 import sys
 from pathlib import Path
 from typing import Any
@@ -19,6 +21,7 @@ from typing import Any
 # This file is installed and executed as a standalone root-owned helper.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.runner_fleet.memory import PROFILES  # noqa: E402
+from tools.runner_fleet.image_maintenance import ImageMaintenance  # noqa: E402
 
 ROOT = Path("/var/lib/runspindle-fleet")
 CODE = Path("/opt/runspindle-fleet")
@@ -318,6 +321,84 @@ def stop(slot: int, identity: str) -> None:
     os.chown(directory, operator.pw_uid, pwd.getpwnam(f"runspindle-vm{slot}").pw_gid)
 
 
+def seal_retained(identity: str) -> None:
+    """Move completed retained guest artifacts into root immutable custody."""
+    if not re.fullmatch("[0-9a-f]{32}", identity):
+        raise RuntimeError("Invalid retained resource identity")
+    parent = ROOT / "retained"
+    archive = parent / identity
+    parent_info = parent.lstat()
+    archive_info = archive.lstat()
+    if (
+        not stat.S_ISDIR(parent_info.st_mode)
+        or parent_info.st_uid != 0
+        or stat.S_IMODE(parent_info.st_mode) != 0o711
+        or not stat.S_ISDIR(archive_info.st_mode)
+        or archive_info.st_uid not in (0, pwd.getpwnam("standard").pw_uid)
+        or archive.is_symlink()
+        or {"system.posix_acl_access", "system.posix_acl_default"}
+        & set(os.listxattr(parent))
+        or {"system.posix_acl_access", "system.posix_acl_default"}
+        & set(os.listxattr(archive))
+    ):
+        raise RuntimeError("Retained guest archive custody is unsafe")
+    files: list[Path] = []
+    fleet_gid = grp.getgrnam("runspindle-fleet").gr_gid
+    # The archive parent is root-owned and not writable by the service user.
+    # Transfer the child directory first so untrusted same-UID processes lose
+    # entry mutation rights before the root helper inventories its contents.
+    os.chown(archive, 0, fleet_gid)
+    os.chmod(archive, 0o700)
+    for child in archive.iterdir():
+        if child.is_symlink() or child.is_dir():
+            raise RuntimeError("Unexpected object in retained guest archive")
+        if not child.name in {"serial.log"} and not re.fullmatch(
+            r"(?:original-overlay-[0-9a-f]{32}\.qcow2|"
+            r"serial-original-[0-9a-f]{32}\.log|"
+            r"seed-original-[0-9a-f]{32}\.iso)",
+            child.name,
+        ):
+            raise RuntimeError("Unknown retained guest archive file")
+        info = child.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or {"system.posix_acl_access", "system.posix_acl_default"}
+            & set(os.listxattr(child))
+        ):
+            raise RuntimeError("Retained guest archive file is not unique")
+        files.append(child)
+    for path in files:
+        os.chown(path, 0, fleet_gid)
+        os.chmod(path, 0o400)
+        descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        try:
+            flags = struct.unpack("I", fcntl.ioctl(descriptor, 0x80086601, struct.pack("I", 0)))[0]
+            fcntl.ioctl(
+                descriptor,
+                0x40086602,
+                struct.pack("I", flags | 0x00000010),
+            )
+            final = os.fstat(descriptor)
+            checked = struct.unpack(
+                "I", fcntl.ioctl(descriptor, 0x80086601, struct.pack("I", 0))
+            )[0]
+            if (
+                final.st_uid != 0
+                or stat.S_IMODE(final.st_mode) != 0o400
+                or final.st_nlink != 1
+                or checked & 0x00000010 == 0
+            ):
+                raise RuntimeError("Retained guest file immutability was not applied")
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    os.chown(archive, 0, fleet_gid)
+    os.chmod(archive, 0o500)
+    sync_directory(archive)
+    sync_directory(parent)
+
+
 def teardown() -> None:
     for slot in range(2):
         if observe(slot).get("ActiveState") in ("active", "activating", "deactivating"):
@@ -348,6 +429,13 @@ def main() -> None:
     if os.geteuid() != 0:
         raise SystemExit("Requires root-owned installation")
     command = sys.argv[1]
+    if command == "seal-retained" and len(sys.argv) == 3:
+        with ImageMaintenance.production().locked(
+            exclusive=False, participant="host_helper"
+        ):
+            seal_retained(sys.argv[2])
+        print(json.dumps({"status": "sealed"}))
+        return
     if command == "teardown" and len(sys.argv) == 2:
         teardown()
         print(
@@ -375,10 +463,13 @@ def main() -> None:
     ):
         raise SystemExit("Unsupported fixed-scope operation")
     slot = int(sys.argv[2])
-    if command == "start":
-        start(slot, sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else "full")
-    elif command == "stop":
-        stop(slot, sys.argv[3])
+    with ImageMaintenance.production().locked(
+        exclusive=False, participant="host_helper"
+    ):
+        if command == "start":
+            start(slot, sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else "full")
+        elif command == "stop":
+            stop(slot, sys.argv[3])
     print(json.dumps(observe(slot)))
 
 

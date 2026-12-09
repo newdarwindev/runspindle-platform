@@ -10,6 +10,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
+from .image_maintenance import ImageMaintenance, ImageMaintenanceError
+
 
 class SchemaRejected(ValueError):
     """Durable capacity is unknown; do not repair or allocate from this store."""
@@ -51,9 +53,18 @@ def _validate_schema(db: sqlite3.Connection) -> None:
 
 
 class State:
+    REQUIRE_IMAGE_MAINTENANCE = False
+
     def __init__(self, directory: Any) -> None:
         os.umask(0o077)
         self.directory = Path(directory)
+        self.image_maintenance_mode = "shared"
+        self.image_maintenance = (
+            ImageMaintenance.production()
+            if self.REQUIRE_IMAGE_MAINTENANCE
+            or self.directory == Path.home() / ".local/state/runspindle-fleet"
+            else None
+        )
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.directory.chmod(0o700)
         path = self.directory / "fleet.sqlite"
@@ -93,24 +104,50 @@ class State:
 
     @contextmanager
     def lock(self) -> Iterator[None]:
-        with (self.directory / "manager.lock").open("a") as stream:
-            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            try:
+        maintenance = self.image_maintenance
+
+        @contextmanager
+        def state_lock() -> Iterator[None]:
+            with (self.directory / "manager.lock").open("a") as stream:
+                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    yield
+                finally:
+                    fcntl.flock(stream, fcntl.LOCK_UN)
+
+        if maintenance is None:
+            with state_lock():
                 yield
-            finally:
-                fcntl.flock(stream, fcntl.LOCK_UN)
+        else:
+            # Global order: custody lock, manager lock, SQLite transaction.
+            with maintenance.locked(exclusive=False, participant="state"):
+                with state_lock():
+                    yield
 
     @contextmanager
     def transaction(self) -> Iterator[None]:
-        self.db.execute("BEGIN IMMEDIATE")
-        try:
-            _validate_schema(self.db)
-            yield
-            _validate_schema(self.db)
-            self.db.commit()
-        except BaseException:
-            self.db.rollback()
-            raise
+        @contextmanager
+        def transaction_body() -> Iterator[None]:
+            self.db.execute("BEGIN IMMEDIATE")
+            try:
+                _validate_schema(self.db)
+                yield
+                _validate_schema(self.db)
+                self.db.commit()
+            except BaseException:
+                self.db.rollback()
+                raise
+
+        if self.image_maintenance is None:
+            with transaction_body():
+                yield
+        else:
+            with self.image_maintenance.locked(
+                exclusive=self.image_maintenance_mode == "exclusive",
+                participant="state",
+            ):
+                with transaction_body():
+                    yield
 
     def get(self, key: Any, default: Any = None) -> Any:
         _validate_schema(self.db)
@@ -134,6 +171,13 @@ class State:
             )
         ]
 
+    def all_resources(self) -> list[dict[str, Any]]:
+        _validate_schema(self.db)
+        return [
+            dict(row) | {"details": json.loads(row["details"])}
+            for row in self.db.execute("SELECT * FROM resources ORDER BY created")
+        ]
+
     def reserve(
         self,
         job: dict[str, Any],
@@ -151,7 +195,32 @@ class State:
             or binding.get("host") != "macbook"
         ):
             raise ValueError("One-slot reservation requires a Mac host binding")
+        image_path = (details or {}).get("image_path")
+        image_sha = (details or {}).get("image_sha256")
+        if (image_path is None) != (image_sha is None):
+            raise SchemaRejected("incomplete durable image reference")
+        if image_sha is not None and (binding or {}).get("host") == "macbook":
+            raise SchemaRejected("Mac resource cannot reference a Strix image")
         with self.transaction():
+            # Capture identity only after acquiring the global custody lock.
+            # This makes the durable reference atomic with respect to publish
+            # and prune (exclusive custody lock).
+            image_reference = None
+            if image_path is not None:
+                try:
+                    image_file = Path(image_path)
+                    if self.image_maintenance is not None and (
+                        image_file.parent != self.image_maintenance.trusted_root / "images"
+                        or image_file.resolve(strict=True) != image_file
+                    ):
+                        raise ImageMaintenanceError(
+                            "production guest image is outside the sealed image directory"
+                        )
+                    image_reference = ImageMaintenance.image_reference(
+                        image_file, image_sha
+                    )
+                except (ImageMaintenanceError, TypeError, ValueError) as error:
+                    raise SchemaRejected("invalid durable image reference") from error
             occupied = self.active()
             if len(occupied) >= capacity:
                 raise RuntimeError("Capacity exhausted, including uncertain resources")
@@ -180,6 +249,8 @@ class State:
                     }
                 }
             )
+            if image_reference is not None:
+                record_details["image_reference_v1"] = image_reference
             self.db.execute(
                 "INSERT INTO resources VALUES(?,?,?,?,?,?,?,?,?)",
                 (
@@ -213,6 +284,24 @@ class State:
                 "SELECT details FROM resources WHERE id=?", (resource["id"],)
             ).fetchone()
             merged = json.loads(row[0]) | details
+            reference = merged.get("image_reference_v1")
+            if reference is not None:
+                if phase == "uncertain":
+                    reference = reference | {"state": "uncertain"}
+                if phase == "destroyed":
+                    dependencies = merged.get("image_retained_dependencies_v1")
+                    if (
+                        merged.get("retention_custody_verified") is not True
+                        or not isinstance(dependencies, list)
+                    ):
+                        raise SchemaRejected(
+                            "destroyed image guest lacks verified retention custody"
+                        )
+                    reference = reference | {
+                        "state": "retained" if dependencies else "released"
+                    }
+                    merged["image_reference_audit"] = True
+                merged["image_reference_v1"] = reference
             self.db.execute(
                 "UPDATE resources SET phase=?,updated=?,details=? WHERE id=?",
                 (phase, time.time(), json.dumps(merged), resource["id"]),

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, patch
@@ -81,11 +82,15 @@ class RetentionTests(unittest.TestCase):
         retained.mkdir()
         snapshot = retained / "standalone.qcow2"
         snapshot.write_bytes(disk.read_bytes())
-        original = (original_directory or retained) / "original-overlay.qcow2"
+        original = (original_directory or retained) / (
+            f"original-overlay-{uuid.uuid4().hex}.qcow2"
+        )
         disk.rename(original)
         result = {
             "standalone": str(snapshot),
             "original": str(original),
+            "original_overlay": str(original),
+            "original_overlay_sha256": hashlib.sha256(original.read_bytes()).hexdigest(),
             "observed_backing_image": str(base),
             "observed_backing_image_sha256": expected_base,
         }
@@ -147,7 +152,11 @@ class RetentionTests(unittest.TestCase):
             serial = slot / "serial.log"
             original_inode = serial.stat().st_ino
             (directory / "serial.log").write_bytes(b"earlier prefix")
-            with patch.object(backend, "ROOT", root), patch.object(backend, "helper"):
+            with (
+                patch.object(backend, "ROOT", root),
+                patch.object(backend, "helper"),
+                patch.object(backend.ImageMaintenance, "immutable_file", return_value=True),
+            ):
                 machine.destroy(resource)
             self.assertEqual((directory / "serial.log").read_bytes(), b"earlier prefix")
             originals = list(
@@ -191,6 +200,7 @@ class RetentionTests(unittest.TestCase):
             with (
                 patch.object(backend, "ROOT", root),
                 patch.object(backend, "helper"),
+                patch.object(backend.ImageMaintenance, "immutable_file", return_value=True),
                 patch.object(
                     backend,
                     "snapshot_guest_disk",
@@ -264,6 +274,7 @@ class RetentionTests(unittest.TestCase):
             with (
                 patch.object(backend, "ROOT", root),
                 patch.object(backend, "helper"),
+                patch.object(backend.ImageMaintenance, "immutable_file", return_value=True),
                 patch.object(
                     Path, "rename", side_effect=OSError(errno.EXDEV, "cross-device")
                 ),
@@ -313,6 +324,7 @@ class RetentionTests(unittest.TestCase):
             with (
                 patch.object(backend, "ROOT", root),
                 patch.object(backend, "helper"),
+                patch.object(backend.ImageMaintenance, "immutable_file", return_value=True),
                 patch.object(
                     machine,
                     "ssh",
@@ -486,6 +498,7 @@ class QcowRetentionTests(unittest.TestCase):
             with (
                 patch.object(backend, "ROOT", fleet),
                 patch.object(backend, "helper"),
+                patch.object(backend.ImageMaintenance, "immutable_file", return_value=True),
                 patch.object(Path, "rename", bind_boundary),
             ):
                 machine.destroy(resource)

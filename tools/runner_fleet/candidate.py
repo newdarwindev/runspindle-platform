@@ -19,6 +19,7 @@ from . import model as _model
 from . import state as _state
 from .backend import ROOT, Backend, digest, execute, helper, image_binding
 from .identity import binding
+from .image_maintenance import require_production_policy
 from .manager import Manager, require_runner_claim, runner_claims
 from .memory import profile
 from .model import ROOT as SOURCE
@@ -245,6 +246,8 @@ class QueueManager(Manager):
                     "candidate_campaign": self.backend.campaign_id,
                     "candidate_sha256": self.backend.plan["image_sha256"],
                     "memory_profile": memory_profile or profile(job),
+                    "image_path": self.backend.plan["image_path"],
+                    "image_sha256": self.backend.plan["image_sha256"],
                 },
             ),
         )
@@ -637,6 +640,8 @@ def main() -> int:
     args = parser.parse_args()
     p = validate_plan(json.loads(args.plan.read_text()), config())
     if args.execute:
+        require_production_policy()
+        State.REQUIRE_IMAGE_MAINTENANCE = True
         print(
             "WARNING: THIS CAMPAIGN REGISTERS EPHEMERAL RUNNERS THAT CAN CLAIM "
             f"ANY MATCHING QUEUED JOB IN THE {len(p['repositories'])} CONFIGURED REPOSITORIES. IT MAY "

@@ -23,6 +23,12 @@ class ManagerTests(unittest.TestCase):
     def manager(self, directory: str) -> tuple[Manager, Mock]:
         backend = Mock()
         backend.directory.return_value = Path(directory)
+        image = Path(directory) / "fixture-image.qcow2"
+        image.write_bytes(b"offline fixture image")
+        backend.expected_image_reference.return_value = {
+            "image_path": str(image),
+            "image_sha256": "e" * 64,
+        }
         manager = cast(Callable[..., Manager], Manager)(config(), directory, backend)
         return manager, backend
 

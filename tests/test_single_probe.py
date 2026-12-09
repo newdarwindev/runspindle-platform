@@ -74,6 +74,10 @@ class Tests(unittest.TestCase):
     def test_one_guest_no_registration_and_owned_cleanup(self) -> None:
         for fail in (None, "create", "observe", "destroy", "sigterm"):
             with self.subTest(fail=fail), tempfile.TemporaryDirectory() as tmp:
+                probe_intended = intended()
+                fixture_image = Path(tmp) / "fixture-image.qcow2"
+                fixture_image.write_bytes(b"offline image bytes")
+                probe_intended["image"] = str(fixture_image)
                 state = State(Path(tmp))
                 self.addCleanup(state.db.close)
                 original = Path(tmp) / "candidate.json"
@@ -103,6 +107,12 @@ class Tests(unittest.TestCase):
 
                     def destroy(self, r: dict[str, Any]) -> None:
                         calls.append("destroy")
+                        self.state.update(
+                            r,
+                            "cleaning",
+                            retention_custody_verified=True,
+                            image_retained_dependencies_v1=[],
+                        )
                         if fail == "destroy":
                             raise RuntimeError("failed stop")
 
@@ -120,7 +130,7 @@ class Tests(unittest.TestCase):
                 ):
                     previous = signal.signal(signal.SIGTERM, probe.terminated)
                     try:
-                        result = probe.run(intended(), state)
+                        result = probe.run(probe_intended, state)
                     finally:
                         signal.signal(signal.SIGTERM, previous)
                 self.assertEqual(calls.count("create"), 1)
@@ -154,6 +164,12 @@ class Tests(unittest.TestCase):
             self.addCleanup(state.db.close)
             resource = state.reserve({"repository": "runspindle-platform", "id": -1})
             backend = Mock()
+            backend.destroy.side_effect = lambda resource: state.update(
+                resource,
+                "cleaning",
+                retention_custody_verified=True,
+                image_retained_dependencies_v1=[],
+            )
             report: dict[str, Any] = {"status": "passed"}
             with (
                 patch.object(
@@ -201,6 +217,8 @@ class Tests(unittest.TestCase):
             self.addCleanup(state.db.close)
             directory = Path(tmp) / ("single-probe-" + "a" * 32)
             directory.mkdir(mode=0o700)
+            image = Path(tmp) / "fixture-image.qcow2"
+            image.write_bytes(b"offline fixture")
             (directory / "candidate.json").write_text(
                 json.dumps(intended()["manifest"])
             )
@@ -210,10 +228,17 @@ class Tests(unittest.TestCase):
                     "unregistered_probe": True,
                     "probe_directory": directory.name,
                     "probe_image": intended()["image"],
+                    "image_path": str(image),
                     "image_sha256": "a" * 64,
                 },
             )
             backend = Mock()
+            backend.destroy.side_effect = lambda resource: state.update(
+                resource,
+                "cleaning",
+                retention_custody_verified=True,
+                image_retained_dependencies_v1=[],
+            )
             with (
                 patch.object(probe, "STATE_DIRECTORY", Path(tmp)),
                 patch.object(probe, "manager_stopped"),
@@ -277,6 +302,7 @@ class Tests(unittest.TestCase):
             patch.object(sys, "argv", argv),
             patch.object(probe, "plan", return_value=intended()),
             patch.object(probe, "validate_state_directory"),
+            patch.object(probe, "require_production_policy"),
             patch.object(
                 probe, "verify_deployed_guard", side_effect=ValueError("guard mismatch")
             ),

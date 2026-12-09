@@ -24,15 +24,16 @@ from .backend import Backend, execute, helper
 from .candidate import time_budget
 from .offline_probe import digest, image_path, write
 from .state import State
+from .image_maintenance import require_production_policy
 
 STATE_DIRECTORY = Path("/home/standard/.local/state/runspindle-fleet")
 DEPLOYED_MANAGER = Path("/opt/runspindle-fleet/tools/runner_fleet/manager.py")
 DEPLOYED_HELPER = Path("/opt/runspindle-fleet/tools/runner_fleet/host_helper.py")
 EXPECTED_HELPER_SHA256 = (
-    "fd971beb7a43968a775d728939f09a671fd88f6318e20a0048611292e2967434"
+    "54009f292560c11e518df5be3de90c8b654b918afd8a7f68979ea2bd15d93fdf"
 )
 EXPECTED_MANAGER_SHA256 = (
-    "b1876227d5c7850f5e1183862a95d89138e2797155c831e2ba6953c21350d45f"
+    "5abb4585c17b49d0bf4d1f8c4abf5785d4dd7f8fcda8f2d0e5f8ede8f1cf7986"
 )
 
 FIELDS = (
@@ -331,6 +332,7 @@ def run(intended: dict[str, Any], state: State) -> dict[str, Any]:
                 "unregistered_probe": True,
                 "probe_directory": directory.name,
                 "probe_image": intended["image"],
+                "image_path": intended["image"],
                 "image_sha256": intended["bindings"]["image_sha256"],
             },
         )
@@ -388,6 +390,9 @@ def main() -> int:
             )
         )
         return 0
+    if args.execute:
+        require_production_policy()
+        State.REQUIRE_IMAGE_MAINTENANCE = True
     validate_state_directory(args.state_dir)
     verify_deployed_guard()
     verify_host_lifetime_policy()

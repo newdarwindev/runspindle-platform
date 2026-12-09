@@ -79,6 +79,7 @@ class PrivateCandidateTests(unittest.TestCase):
             patch.object(build, "require_build_capacity"),
             patch.object(build, "require_build_runtime"),
             patch.object(build, "require_build_storage"),
+            patch.object(build, "require_production_policy"),
             patch.object(build, "State") as state,
             patch.object(build, "execute") as execute,
             self.assertRaisesRegex(SystemExit, "must be active"),

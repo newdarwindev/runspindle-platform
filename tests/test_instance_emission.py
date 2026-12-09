@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import Mock, patch
 
 from tools.runner_fleet import backend
+from tools.runner_fleet.image_maintenance import ImageMaintenance
 
 # The pre-existing lifecycle API exchanges dynamic resource/state records.
 # Keep that boundary explicit while checking its real serialized output below.
@@ -38,7 +39,15 @@ class InstanceEmissionTests(unittest.TestCase):
             (image.parent / "qualified.json").write_text(json.dumps(manifest))
             (root / "slots/0").mkdir(parents=True)
             state = Mock(directory=root / "state")
-            resource = {"id": "synthetic-resource", "slot": 0}
+            resource = {
+                "id": "synthetic-resource",
+                "slot": 0,
+                "details": {
+                    "image_reference_v1": ImageMaintenance.image_reference(
+                        image, manifest["sha256"]
+                    )
+                },
+            }
             machine = Backend(state, image)
             (machine.directory(resource) / "key.pub").write_text("synthetic-key")
             original_stat = Path.stat
@@ -55,7 +64,15 @@ class InstanceEmissionTests(unittest.TestCase):
             with (
                 patch.object(backend, "ROOT", root),
                 patch.object(backend, "helper", return_value={}) as helper,
-                patch.object(backend, "execute") as execute,
+                patch.object(
+                    backend,
+                    "execute",
+                    side_effect=lambda argv, **kwargs: (
+                        Path(argv[-2]).write_bytes(b"tiny overlay")
+                        if argv and argv[0] == "qemu-img"
+                        else None
+                    ),
+                ) as execute,
                 patch.object(Path, "stat", sealed_stat),
             ):
                 if missing or wrong_digest:

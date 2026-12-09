@@ -399,10 +399,15 @@ class Manager:
     def reserve_job(
         self, job: dict[str, Any], memory_profile: str | None = None
     ) -> dict[str, Any]:
+        image_reference = self.backend.expected_image_reference()
         return cast(
             dict[str, Any],
             self.state.reserve(
-                job, details={"memory_profile": memory_profile or profile(job)}
+                job,
+                details={
+                    "memory_profile": memory_profile or profile(job),
+                    **image_reference,
+                },
             ),
         )
 

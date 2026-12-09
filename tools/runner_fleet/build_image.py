@@ -5,6 +5,7 @@ import argparse
 import grp
 import json
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -23,6 +24,7 @@ from tools.runner_fleet.cached_staging import prepare_inputs
 from tools.runner_fleet.identity import binding
 from tools.runner_fleet.input_cache import InputCache
 from tools.runner_fleet.retention import capture_bytes, capture_file
+from tools.runner_fleet.image_maintenance import ImageMaintenance, require_production_policy
 
 # Existing process/state helpers exchange dynamic JSON records. Their boundary
 # remains explicit; new staged closure and identity validation stay fully typed.
@@ -91,7 +93,7 @@ def verify_image_parent(directory: Path) -> None:
         raise RuntimeError("Root-owned image parent without writable aliases required")
 
 
-def publish_private_candidate(temporary: Path, candidate: Path, group: int) -> None:
+def _publish_private_candidate(temporary: Path, candidate: Path, group: int) -> None:
     verify_private_candidate(temporary, group)
     original = temporary.stat()
     if original.st_dev != candidate.parent.stat().st_dev:
@@ -120,6 +122,29 @@ def publish_private_candidate(temporary: Path, candidate: Path, group: int) -> N
         original.st_ino,
     ):
         raise RuntimeError("Private candidate install uncertain; artifacts retained")
+
+
+def publish_private_candidate(temporary: Path, candidate: Path, group: int) -> None:
+    if candidate.parent == ROOT / "images":
+        with ImageMaintenance.production().locked(
+            exclusive=True, participant="build_image"
+        ):
+            _publish_private_candidate(temporary, candidate, group)
+        return
+    _publish_private_candidate(temporary, candidate, group)
+
+
+def prune_candidate(state: Any, candidate: Path, expected_sha256: str) -> None:
+    """Remove one private candidate only under exclusive lock and no references."""
+    candidate = Path(candidate)
+    if (
+        candidate.parent != ROOT / "images"
+        or not re.fullmatch(r"candidate-[0-9a-f]{12}\.qcow2", candidate.name)
+        or not re.fullmatch(r"[0-9a-f]{64}", expected_sha256)
+    ):
+        raise RuntimeError("Unsupported candidate prune target")
+    maintenance = ImageMaintenance.production()
+    maintenance.prune_image(state, candidate, expected_sha256)
 
 
 def require_build_capacity(root: Path, reserve_gib: int) -> dict[str, int]:
@@ -202,6 +227,8 @@ def main(argv: list[str] | None = None) -> None:
         help="Shared digest cache; requires 30 GiB free reserve, never evicts",
     )
     args = parser.parse_args([] if argv is None else argv)
+    require_production_policy()
+    State.REQUIRE_IMAGE_MAINTENANCE = True
     cfg = config()
     require_build_capacity(ROOT, cfg["hosts"]["strix"]["minimum_disk_gib"])
     require_build_runtime(
@@ -215,6 +242,7 @@ def main(argv: list[str] | None = None) -> None:
     verify_image_parent(ROOT)
     verify_image_parent(ROOT / "images")
     state = State(state_directory)
+    state.image_maintenance_mode = "exclusive"
     pins = json.loads((SOURCE / "fleet/image-inputs.json").read_text())
     source_sha = subprocess.check_output(
         ["git", "-C", str(SOURCE), "rev-parse", "HEAD"], text=True
@@ -258,7 +286,13 @@ def main(argv: list[str] | None = None) -> None:
             raise SystemExit(
                 "Existing sealed pinned Ubuntu base required; no file replaced"
             )
-        resource = state.reserve({"repository": "runspindle-platform", "id": -2})
+        resource = state.reserve(
+            {"repository": "runspindle-platform", "id": -2},
+            details={
+                "image_path": str(base),
+                "image_sha256": pins["ubuntu"]["sha256"],
+            },
+        )
         backend = Backend(state, base, preparation_source_sha=source_sha)
         try:
             backend.create(resource, prepare=True)
