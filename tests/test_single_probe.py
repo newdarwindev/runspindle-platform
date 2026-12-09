@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import signal
@@ -293,7 +294,12 @@ class Tests(unittest.TestCase):
             with patch.object(probe, "DEPLOYED_HELPER", path):
                 with self.assertRaises(ValueError):
                     probe.verify_host_lifetime_policy()
-                path.write_bytes(
-                    Path(probe.__file__).with_name("host_helper.py").read_bytes()
+                audited_bytes = (
+                    Path(__file__).parent / "fixtures" / "host-helper-ed132338.fixture"
+                ).read_bytes()
+                self.assertEqual(
+                    hashlib.sha256(audited_bytes).hexdigest(),
+                    probe.EXPECTED_HELPER_SHA256,
                 )
+                path.write_bytes(audited_bytes)
                 probe.verify_host_lifetime_policy()

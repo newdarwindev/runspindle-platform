@@ -25,6 +25,7 @@ class RootImageBindingTest(unittest.TestCase):
         self.pins = dict(strix_pilot.ROOT_VALIDATION_IMAGE_PINS)
         self.manifest = {
             "sha256": self.pins["sha256"],
+            "candidate_path": str(strix_pilot.ROOT_VALIDATION_IMAGE),
             "source_sha": self.pins["source_sha"],
             "controller_sha256": self.pins["controller_sha256"],
             "recipe_sha256": self.pins["recipe_sha256"],
@@ -229,6 +230,7 @@ class RootImageBindingTest(unittest.TestCase):
         missing_manifest_field=None,
         verifier="test",
         replace_after_verify=False,
+        coordination=True,
     ):
         """Run the real dispatcher with only host/GitHub boundaries mocked."""
         image_bytes = expected_bytes if image_bytes is None else image_bytes
@@ -239,12 +241,14 @@ class RootImageBindingTest(unittest.TestCase):
         captured = {}
         outcome = None
         production_verify = fleet_backend.VerifiedImageReceipt.verify
+        maintenance_gate = strix_pilot.require_root_image_maintenance_coordination
         direct_helper = __import__("tools.runner_fleet.host_helper", fromlist=["verify_network"])
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            image = root / "fixture.qcow2"
+            image = root / f"sha256-{pins['sha256']}.qcow2"
             self._sealed_fixture(image, image_bytes)
+            manifest["candidate_path"] = str(image)
             state_dir = root / "state"
             state_dir.mkdir()
             (state_dir / "resources").mkdir()
@@ -328,9 +332,10 @@ class RootImageBindingTest(unittest.TestCase):
             single_probe.IsolatedMetadata = lambda state, path: object()
             single_probe.STATE_DIRECTORY = state_dir
             single_probe.manager_stopped = lambda: None
+            single_probe.verify_deployed_guard = lambda: events.append("deployed-guard")
+            single_probe.verify_host_lifetime_policy = lambda: events.append("host-lifetime")
             single_probe.validate_state_directory = lambda path: None
             single_probe.verify_guest_lifetime = lambda slot: None
-            single_probe.verify_host_lifetime_policy = lambda: None
             state_module = ModuleType("runner_fleet.state")
             state_module.State = FakeState
 
@@ -396,7 +401,10 @@ class RootImageBindingTest(unittest.TestCase):
                     (strix_pilot, "api", api),
                     (strix_pilot, "queued_jobs", lambda *a, **kw: (attempt, [job])),
                     (strix_pilot, "ROOT_VALIDATION_IMAGE_PINS", pins),
+                    (strix_pilot, "ROOT_VALIDATION_IMAGE", image),
                     (strix_pilot, "pinned_job_image", lambda route: (image, pins["sha256"], "root-image.json")),
+                    (strix_pilot, "read_root_trusted_manifest", lambda path: json.dumps(manifest).encode()),
+                    (strix_pilot, "verify_root_ordinary_trio", lambda: events.append("ordinary-trio")),
                     (strix_pilot, "guest_disk_plan", lambda *a, **kw: (24, 0)),
                     (strix_pilot, "admission_budget", lambda *a, **kw: (budget, 0)),
                     (strix_pilot, "verify_owned_runners", lambda *a, **kw: None),
@@ -407,6 +415,7 @@ class RootImageBindingTest(unittest.TestCase):
                     (fleet_backend, "helper", installed_helper),
                     (fleet_backend, "Backend", FakeMachine),
                     (fleet_backend.VerifiedImageReceipt, "verify", verify_spy),
+                    (strix_pilot, "require_root_image_maintenance_coordination", lambda: events.append("interlock") if coordination else maintenance_gate()),
                     (direct_helper, "verify_network", lambda: None),
                     (direct_helper, "run", lambda *a, **kw: None),
                 )
@@ -433,8 +442,9 @@ class RootImageBindingTest(unittest.TestCase):
         content = b"synthetic disposable qcow2 fixture"
         pins, _, manifest, _ = self._fixture_contract(content)
         with tempfile.TemporaryDirectory() as directory:
-            image = Path(directory) / "fixture.qcow2"
+            image = Path(directory) / f"sha256-{pins['sha256']}.qcow2"
             self._sealed_fixture(image, content)
+            manifest["candidate_path"] = str(image)
             verify = lambda path, sha: fleet_backend.VerifiedImageReceipt._verify_for_test(
                 path,
                 sha,
@@ -460,6 +470,7 @@ class RootImageBindingTest(unittest.TestCase):
                     "ROOT_VALIDATION_IMAGE_PINS",
                     pins,
                 ),
+                mock.patch.object(strix_pilot, "ROOT_VALIDATION_IMAGE", image),
                 mock.patch.object(
                     fleet_backend.VerifiedImageReceipt,
                     "verify",
@@ -493,7 +504,19 @@ class RootImageBindingTest(unittest.TestCase):
     def test_actual_dispatcher_preflight_order_and_fail_closed_paths(self):
         content = b"synthetic disposable qcow2 fixture"
         events, outcome, captured = self._run_root_dispatch(content)
-        self.assertEqual(events, ["policy", "image-verify", "reserve", "create"])
+        self.assertEqual(
+            events,
+            [
+                "ordinary-trio",
+                "deployed-guard",
+                "host-lifetime",
+                "policy",
+                "image-verify",
+                "interlock",
+                "reserve",
+                "create",
+            ],
+        )
         self.assertEqual(outcome, 2)
         self.assertIn("image_receipt", captured["create_kwargs"])
 
@@ -509,12 +532,143 @@ class RootImageBindingTest(unittest.TestCase):
                 self.assertNotIn("reserve", events)
                 self.assertNotIn("create", events)
 
+    def test_actual_dispatcher_stops_before_reservation_without_shared_interlock(self):
+        events, outcome, _ = self._run_root_dispatch(
+            b"synthetic disposable qcow2 fixture", coordination=False
+        )
+        self.assertIsInstance(outcome, RoutingError)
+        self.assertIn("maintenance and retained-overlay coordination", str(outcome))
+        self.assertEqual(events[-2:], ["policy", "image-verify"])
+        self.assertNotIn("reserve", events)
+        self.assertNotIn("create", events)
+
+    def test_root_route_uses_only_full_digest_image_and_trusted_manifest(self):
+        image, image_sha, manifest = strix_pilot.pinned_job_image(self.route)
+        self.assertEqual(image, strix_pilot.ROOT_VALIDATION_IMAGE)
+        self.assertEqual(image_sha, self.pins["sha256"])
+        self.assertEqual(manifest, strix_pilot.ROOT_VALIDATION_MANIFEST)
+        self.assertIn(image_sha, image.name)
+        self.assertNotEqual(image, strix_pilot.VALIDATION_IMAGE)
+        self.assertNotEqual(image, strix_pilot.IMAGE)
+        wrong_root_workflow = Route(
+            self.route.repository, 1456485871, self.route.workflow_id + 1, "a" * 40
+        )
+        with self.assertRaisesRegex(RoutingError, "unsupported Root workflow"):
+            strix_pilot.pinned_job_image(wrong_root_workflow)
+
+    def test_non_root_routes_keep_existing_image_selection(self):
+        platform = Route(
+            strix_pilot.PLATFORM_REPOSITORY,
+            1456482803,
+            strix_pilot.PLATFORM_VALIDATION_WORKFLOW,
+            "a" * 40,
+        )
+        tether = Route(
+            "newdarwindev/runspindle-tether",
+            1456484851,
+            strix_pilot.VALIDATION_WORKFLOWS["newdarwindev/runspindle-tether"],
+            "a" * 40,
+        )
+        self.assertEqual(
+            strix_pilot.pinned_job_image(platform),
+            (
+                strix_pilot.PLATFORM_VALIDATION_IMAGE,
+                strix_pilot.PLATFORM_VALIDATION_IMAGE_SHA,
+                strix_pilot.PLATFORM_VALIDATION_MANIFEST,
+            ),
+        )
+        self.assertEqual(
+            strix_pilot.pinned_job_image(tether),
+            (
+                strix_pilot.VALIDATION_IMAGE,
+                strix_pilot.VALIDATION_IMAGE_SHA,
+                strix_pilot.VALIDATION_MANIFEST,
+            ),
+        )
+
+    def test_root_ordinary_profile_rejects_expanded_smoke_and_batch_routes(self):
+        accepted = dict(
+            lane="direct", smoke=None, batch=None, expanded=False,
+            prepared=False, compact=False,
+        )
+        strix_pilot.require_root_ordinary_profile(self.route, **accepted)
+        for key, value in (
+            ("smoke", object()),
+            ("batch", "batch-id"),
+            ("expanded", True),
+            ("prepared", True),
+            ("compact", True),
+            ("lane", "cleanup"),
+        ):
+            with self.subTest(key=key):
+                rejected = accepted | {key: value}
+                with self.assertRaisesRegex(RoutingError, "exact ordinary direct profile"):
+                    strix_pilot.require_root_ordinary_profile(self.route, **rejected)
+
+    def test_ordinary_trio_accepts_exact_reviewed_tuple_and_rejects_pair_or_trio_drift(self):
+        expected = dict(strix_pilot.ROOT_REVIEWED_ORDINARY_TRIO_SHA256)
+        strix_pilot._verify_root_ordinary_trio_hashes(expected)
+        pair = dict(expected)
+        pair["tools/fleet.py"] = "0" * 64
+        with self.assertRaisesRegex(RoutingError, "support trio differs"):
+            strix_pilot._verify_root_ordinary_trio_hashes(pair)
+        trio = dict(expected)
+        del trio["tools/runner_fleet/manager.py"]
+        with self.assertRaisesRegex(RoutingError, "support trio differs"):
+            strix_pilot._verify_root_ordinary_trio_hashes(trio)
+
+    def test_stale_root_pin_and_shared_fallback_path_are_rejected(self):
+        content = b"synthetic disposable qcow2 fixture"
+        pins, _, manifest, read_api = self._fixture_contract(content)
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / f"sha256-{pins['sha256']}.qcow2"
+            self._sealed_fixture(image, content)
+            manifest["candidate_path"] = str(image)
+            with mock.patch.object(strix_pilot, "ROOT_VALIDATION_IMAGE", image):
+                with self.assertRaisesRegex(RoutingError, "full-digest image selection"):
+                    strix_pilot.preflight_root_image(
+                        read_api,
+                        self.route,
+                        {"head_sha": "b" * 40, "name": self.job_name},
+                        manifest,
+                        image,
+                        "0" * 64,
+                    )
+                with self.assertRaisesRegex(RoutingError, "full-digest image selection"):
+                    strix_pilot.preflight_root_image(
+                        read_api,
+                        self.route,
+                        {"head_sha": "b" * 40, "name": self.job_name},
+                        manifest,
+                        strix_pilot.VALIDATION_IMAGE,
+                        pins["sha256"],
+                    )
+
+    def test_root_manifest_requires_root_owned_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "root.manifest.json"
+            path.write_text("{}")
+            path.chmod(0o400)
+            with (
+                mock.patch.object(strix_pilot, "ROOT_VALIDATION_MANIFEST", path),
+                mock.patch.object(
+                    fleet_backend.VerifiedImageReceipt,
+                    "_check_path_security",
+                    lambda path: None,
+                ),
+            ):
+                with self.assertRaisesRegex(RoutingError, "manifest is not sealed"):
+                    strix_pilot.read_root_trusted_manifest(path)
+
     def test_actual_dispatcher_rejects_nonroot_owned_image_in_production(self):
         content = b"synthetic disposable qcow2 fixture"
         events, outcome, _ = self._run_root_dispatch(content, verifier="production")
         self.assertIsInstance(outcome, RoutingError)
         self.assertIn("Image is not a nonempty", str(outcome))
-        self.assertEqual(events, ["policy", "image-verify"])
+        self.assertEqual(
+            events,
+            ["ordinary-trio", "deployed-guard", "host-lifetime", "policy", "image-verify"],
+        )
 
     def test_production_path_chain_rejects_untrusted_parent(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -548,9 +702,13 @@ class RootImageBindingTest(unittest.TestCase):
         manifest.pop("quality_closure_sha256")
         state, machine = mock.Mock(), mock.Mock()
         with tempfile.TemporaryDirectory() as directory:
-            image = Path(directory) / "fixture.qcow2"
+            image = Path(directory) / f"sha256-{pins['sha256']}.qcow2"
             self._sealed_fixture(image, content)
-            with mock.patch.object(strix_pilot, "ROOT_VALIDATION_IMAGE_PINS", pins):
+            manifest["candidate_path"] = str(image)
+            with (
+                mock.patch.object(strix_pilot, "ROOT_VALIDATION_IMAGE_PINS", pins),
+                mock.patch.object(strix_pilot, "ROOT_VALIDATION_IMAGE", image),
+            ):
                 with self.assertRaisesRegex(RoutingError, "selected image manifest differs"):
                     receipt = strix_pilot.preflight_root_image(
                         read_api,
@@ -572,10 +730,12 @@ class RootImageBindingTest(unittest.TestCase):
         state, machine = mock.Mock(), mock.Mock()
         for name, content in (("empty", b""), ("corrupt", wrong)):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
-                image = Path(directory) / "fixture.qcow2"
+                image = Path(directory) / f"sha256-{pins['sha256']}.qcow2"
                 self._sealed_fixture(image, content)
+                manifest["candidate_path"] = str(image)
                 with (
                     mock.patch.object(strix_pilot, "ROOT_VALIDATION_IMAGE_PINS", pins),
+                    mock.patch.object(strix_pilot, "ROOT_VALIDATION_IMAGE", image),
                     mock.patch.object(
                         fleet_backend.VerifiedImageReceipt,
                         "verify",
@@ -605,11 +765,13 @@ class RootImageBindingTest(unittest.TestCase):
         resource = {"id": "synthetic", "slot": 0, "details": {"image_sha256": pins["sha256"]}}
         state.reserve.return_value = resource
         with tempfile.TemporaryDirectory() as directory:
-            image = Path(directory) / "fixture.qcow2"
+            image = Path(directory) / f"sha256-{pins['sha256']}.qcow2"
             replacement = Path(directory) / "replacement.qcow2"
             self._sealed_fixture(image, content)
+            manifest["candidate_path"] = str(image)
             with (
                 mock.patch.object(strix_pilot, "ROOT_VALIDATION_IMAGE_PINS", pins),
+                mock.patch.object(strix_pilot, "ROOT_VALIDATION_IMAGE", image),
                 mock.patch.object(
                     fleet_backend.VerifiedImageReceipt,
                     "verify",

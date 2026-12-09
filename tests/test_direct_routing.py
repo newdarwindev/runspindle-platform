@@ -27,9 +27,9 @@ class PinnedJobImageTest(unittest.TestCase):
         self.assertEqual(
             strix_pilot.pinned_job_image(root),
             (
-                strix_pilot.VALIDATION_IMAGE,
-                strix_pilot.VALIDATION_IMAGE_SHA,
-                strix_pilot.VALIDATION_MANIFEST,
+                strix_pilot.ROOT_VALIDATION_IMAGE,
+                strix_pilot.ROOT_VALIDATION_IMAGE_PINS["sha256"],
+                strix_pilot.ROOT_VALIDATION_MANIFEST,
             ),
         )
         other_root_workflow = Route(
@@ -38,10 +38,8 @@ class PinnedJobImageTest(unittest.TestCase):
             417698596,
             "a" * 40,
         )
-        self.assertEqual(
-            strix_pilot.pinned_job_image(other_root_workflow),
-            (strix_pilot.IMAGE, strix_pilot.IMAGE_SHA, strix_pilot.MANIFEST),
-        )
+        with self.assertRaisesRegex(RoutingError, "unsupported Root workflow"):
+            strix_pilot.pinned_job_image(other_root_workflow)
 
     def test_statusline_uses_its_verified_candidate_only_for_its_pinned_workflow(self):
         route = Route(
