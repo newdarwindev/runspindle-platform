@@ -256,6 +256,9 @@ VALIDATION_IMAGE_SHA = "a5db32338fd6721c53e5b5078d82220c4186181a25da28b6aee72678
 VALIDATION_MANIFEST = "candidate-45811b5b28f5-direct-validation.json"
 ROOT_REPOSITORY = "newdarwindev/runspindle"
 ROOT_VALIDATION_WORKFLOW = 417698597
+# Policy expectations only; every closure must also be present in the selected
+# sealed manifest before Root can reserve a guest. Producer receipts are not a
+# substitute for that independent installed-image binding.
 ROOT_VALIDATION_IMAGE_PINS = {
     "sha256": VALIDATION_IMAGE_SHA,
     "controller_sha256": "0fef20a99b8a7c21c9f0cf6d3ebfcd87bfe76d481d167db83c23ef3322ac89d0",
@@ -1456,6 +1459,46 @@ def require_root_boot_binding(read_api, route, job, manifest, image_sha):
         raise RoutingError(why) from None
 
 
+def preflight_root_image(read_api, route, job, manifest, image, image_sha):
+    """Verify exact-head policy and sealed bytes before Root consumes capacity."""
+    if (
+        route is None
+        or route.repository != ROOT_REPOSITORY
+        or route.workflow_id != ROOT_VALIDATION_WORKFLOW
+    ):
+        return None
+    require_root_boot_binding(read_api, route, job, manifest, image_sha)
+    try:
+        return fleet_backend.VerifiedImageReceipt.verify(image, image_sha)
+    except (OSError, ValueError) as error:
+        raise RoutingError(f"Root sealed image preflight failed: {error}") from error
+
+
+def reserve_direct_job(state, job, details, reservation, image_receipt=None):
+    """Recheck a Root image path identity immediately before consuming capacity."""
+    if image_receipt is not None:
+        image_receipt.check_identity()
+    return state.reserve(job, details=details, **reservation)
+
+
+def create_direct_guest(machine, resource, *, image_receipt=None, verified_image=None):
+    """Carry the pre-reservation Root image receipt into the boot backend."""
+    if image_receipt is not None:
+        image_receipt.check_identity()
+        return machine.create(
+            resource,
+            network_mode="verify",
+            image_receipt=image_receipt,
+        )
+    if verified_image is not None:
+        return machine.create(
+            resource,
+            network_mode="verify",
+            verified_image=verified_image,
+        )
+    return machine.create(resource, network_mode="verify")
+
+
 def require_checkout_smoke_lane(route, branch, smoke):
     """Reserve checkout-smoke refs exclusively for the exact one-use lane."""
     platform = (route is not None and route.repository == PLATFORM_REPOSITORY
@@ -1725,6 +1768,7 @@ def run(args):
                     raise RoutingError("prepared Demo backing identity differs")
                 image, image_sha, manifest = DEMO_LAYER, DEMO_LAYER_SHA, DEMO_LAYER_MANIFEST
             manifest_bytes = (STATE_DIRECTORY / manifest).read_bytes()
+            root_image_receipt = None
             if smoke:
                 smoke.verify_manifest(json.loads(manifest_bytes), hashlib.sha256(manifest_bytes).hexdigest())
             if not smoke and route is not None and route.repository == PLATFORM_REPOSITORY and route.workflow_id == PLATFORM_VALIDATION_WORKFLOW:
@@ -1735,16 +1779,23 @@ def run(args):
                 and route.repository == ROOT_REPOSITORY
                 and route.workflow_id == ROOT_VALIDATION_WORKFLOW
             ):
-                require_root_boot_binding(api, route, job, json.loads(manifest_bytes), image_sha)
+                root_image_receipt = preflight_root_image(
+                    api,
+                    route,
+                    job,
+                    json.loads(manifest_bytes),
+                    image,
+                    image_sha,
+                )
             reservation = {"capacity": 4 if mixed else 3, "eligible_slots": (slot,)} if expanded and batch else {}
-            resource = state.reserve(job | {"repository": repo.removeprefix("newdarwindev/")}, details={
+            resource = reserve_direct_job(state, job | {"repository": repo.removeprefix("newdarwindev/")}, {
                 "isolated_direct_pilot": True, "image_sha256": image_sha, "run_id": args.run_id,
                 "direct_batch": batch, "memory_limit_bytes": memory_limit,
                 **({"exact_smoke": vars(smoke)} if smoke else {}),
                 "workflow_id": route.workflow_id if route else None,
                 **({"guest_disk_gib": guest_disk_gib} if current_disk_extra else {}),
                 **({"guest_disk_gib": CORE_SEED_DISK_GIB} if core_seed else {}),
-            }, **reservation)
+            }, reservation, root_image_receipt)
             slot, identity, name = resource["slot"], resource["id"], resource["runner_name"]
             if compact:
                 compact_identity = identity
@@ -1791,10 +1842,12 @@ def run(args):
                 checkpoint = now
             try:
                 proof = getattr(args, "verified_image", None)
-                if image == IMAGE and proof is not None:
-                    machine.create(resource, network_mode="verify", verified_image=proof)
-                else:
-                    machine.create(resource, network_mode="verify")
+                create_direct_guest(
+                    machine,
+                    resource,
+                    image_receipt=root_image_receipt,
+                    verified_image=proof if image == IMAGE else None,
+                )
                 verify_guest_lifetime(slot)
                 if batch or smoke:
                     parallel_memory_group(slot, memory_limit)

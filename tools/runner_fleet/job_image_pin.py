@@ -8,6 +8,11 @@ MANIFEST_TO_PIN = {
     "recipe_sha256": "recipe_sha256",
     "tool_closure_sha256": "tool_closure_sha256",
 }
+ROOT_MANIFEST_TO_PIN = MANIFEST_TO_PIN | {
+    "quality_closure_sha256": "quality_closure_sha256",
+    "rust_closure_sha256": "rust_closure_sha256",
+    "builder_archive_sha256": "builder_archive_sha256",
+}
 
 ROOT_PARTITIONS = frozenset(
     {
@@ -101,8 +106,10 @@ def verify_root_job_image(policy, job_name, expected_pins, manifest, image_sha):
             raise ValueError("invalid Root validation image pin: " + key)
     if pins != expected_pins:
         raise ValueError("Root validation image policy differs from selected image")
-    for key in MANIFEST_TO_PIN:
+    for key in ROOT_MANIFEST_TO_PIN:
         if manifest.get(key) != pins[key]:
-            raise ValueError("selected image manifest differs from Root validation policy")
+            raise ValueError(
+                "selected image manifest differs from Root validation policy: " + key
+            )
     if image_sha != pins["sha256"] or manifest.get("sha256") != image_sha:
         raise ValueError("selected image digest differs from Root validation policy")

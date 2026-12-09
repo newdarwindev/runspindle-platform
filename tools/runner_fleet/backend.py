@@ -8,11 +8,13 @@ import re
 import resource as process_resource
 import shlex
 import socket
+import stat
 import subprocess
 import tempfile
 import time
 import uuid
 from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
@@ -27,6 +29,123 @@ from .retention import (
 ROOT = Path("/var/lib/runspindle-fleet")
 HELPER = "/opt/runspindle-fleet/tools/runner_fleet/host_helper.py"
 GUEST_DISK_GIB = 24
+
+
+@dataclass(frozen=True)
+class VerifiedImageReceipt:
+    """Content and inode identity verified before an image-backed reservation."""
+
+    path: Path
+    sha256: str
+    identity: tuple[int, int, int, int, int, int, int, int]
+
+    @staticmethod
+    def _stamp(info: os.stat_result) -> tuple[int, int, int, int, int, int, int, int]:
+        return (
+            info.st_dev,
+            info.st_ino,
+            info.st_size,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+            info.st_uid,
+            info.st_mode,
+            info.st_nlink,
+        )
+
+    @staticmethod
+    def _check_info(info: os.stat_result, owner_uid: int) -> None:
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_size <= 0
+            or info.st_uid != owner_uid
+            or info.st_mode & 0o222
+            or info.st_nlink != 1
+        ):
+            raise ValueError("Image is not a nonempty, singly-linked, sealed regular file")
+
+    @staticmethod
+    def _hash_fd(fd: int) -> str:
+        value = hashlib.sha256()
+        os.lseek(fd, 0, os.SEEK_SET)
+        while chunk := os.read(fd, 4 * 1024 * 1024):
+            value.update(chunk)
+        return value.hexdigest()
+
+    @classmethod
+    def verify(
+        cls,
+        path: str | os.PathLike[str],
+        expected_sha256: str,
+        *,
+        owner_uid: int | None = None,
+    ) -> "VerifiedImageReceipt":
+        image = Path(path)
+        owner_uid = os.geteuid() if owner_uid is None else owner_uid
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
+            raise ValueError("Invalid expected image digest")
+        flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(image, flags)
+        try:
+            before = os.fstat(fd)
+            cls._check_info(before, owner_uid)
+            digest = cls._hash_fd(fd)
+            after = os.fstat(fd)
+            named = image.lstat()
+            if cls._stamp(before) != cls._stamp(after) or cls._stamp(after) != cls._stamp(named):
+                raise ValueError("Image changed during verification")
+            if digest != expected_sha256:
+                raise ValueError("Image digest differs from selected pin")
+            return cls(image, digest, cls._stamp(after))
+        finally:
+            os.close(fd)
+
+    def check_identity(self, path: str | os.PathLike[str] | None = None) -> None:
+        image = Path(path) if path is not None else self.path
+        try:
+            info = image.lstat()
+        except OSError as exc:
+            raise ValueError("Verified image path disappeared") from exc
+        self._check_info(info, self.identity[5])
+        if image != self.path or self._stamp(info) != self.identity:
+            raise ValueError("Verified image file identity changed")
+
+    def check_current(self, path: str | os.PathLike[str] | None = None) -> str:
+        image = Path(path) if path is not None else self.path
+        self.check_identity(image)
+        flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+        fd = os.open(image, flags)
+        try:
+            before = os.fstat(fd)
+            self._check_info(before, self.identity[5])
+            if self._stamp(before) != self.identity:
+                raise ValueError("Verified image file identity changed")
+            digest = self._hash_fd(fd)
+            after = os.fstat(fd)
+            named = image.lstat()
+            if (
+                self._stamp(before) != self._stamp(after)
+                or self._stamp(after) != self._stamp(named)
+                or self._stamp(after) != self.identity
+                or digest != self.sha256
+            ):
+                raise ValueError("Verified image changed before boot")
+            return digest
+        finally:
+            os.close(fd)
+
+
+def _discard_unstarted_artifact(path: Path, expected_identity: tuple[int, ...]) -> None:
+    """Remove only a regular file created by this not-yet-started guest attempt."""
+    info = path.lstat()
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or info.st_nlink != 1
+        or VerifiedImageReceipt._stamp(info) != expected_identity
+    ):
+        raise RuntimeError("Unstarted guest artifact identity changed")
+    path.unlink()
+    sync_directory(path.parent)
 
 
 def resource_guest_disk_gib(resource):
@@ -313,7 +432,7 @@ class Backend:
         if result.returncode:
             raise RuntimeError("verified preparation transfer failed")
 
-    def create(self, resource, prepare=False, *, network_mode="provision"):
+    def create(self, resource, prepare=False, *, network_mode="provision", image_receipt=None):
         if network_mode not in ("provision", "verify"):
             raise ValueError("Unsupported network lifecycle")
         if prepare and (
@@ -323,9 +442,16 @@ class Backend:
             raise RuntimeError(
                 "Preparation requires frozen source revision before effects"
             )
+        if image_receipt is not None:
+            if not isinstance(image_receipt, VerifiedImageReceipt):
+                raise RuntimeError("Unsupported pre-reservation image receipt")
+            image_sha = image_receipt.check_current(self.image)
+            if resource.get("details", {}).get("image_sha256") != image_sha:
+                raise RuntimeError("Reserved image identity differs from verified receipt")
+        else:
+            image_sha = digest(self.image)
         directory = self.directory(resource)
         slot = self.slot(resource)
-        image_sha = digest(self.image)
         instance = {
             "resource": resource["id"],
             "slot": resource["slot"],
@@ -336,7 +462,8 @@ class Backend:
         if not prepare:
             if (
                 self.image.is_symlink()
-                or self.image.stat().st_uid != 0
+                or self.image.stat().st_uid
+                != (image_receipt.identity[5] if image_receipt is not None else 0)
                 or self.image.stat().st_mode & 0o222
             ):
                 raise RuntimeError("Unsealed guest image refused")
@@ -375,6 +502,8 @@ class Backend:
         )
         if (slot / "disk.qcow2").exists() or (slot / "seed.iso").exists():
             raise RuntimeError("Slot contains unreconciled files")
+        if image_receipt is not None:
+            image_receipt.check_identity(self.image)
         execute(
             [
                 "qemu-img",
@@ -389,6 +518,8 @@ class Backend:
                 f"{resource_guest_disk_gib(resource)}G",
             ]
         )
+        disk_path = slot / "disk.qcow2"
+        disk_identity = VerifiedImageReceipt._stamp(disk_path.lstat())
         proxy = f"http://10.231.{resource['slot']}.1:3128"
         cloud = {
             "hostname": "disposable-" + resource["id"][:12],
@@ -478,6 +609,17 @@ class Backend:
                 str(directory / "meta-data"),
             ]
         )
+        seed_path = slot / "seed.iso"
+        if image_receipt is not None:
+            seed_identity = VerifiedImageReceipt._stamp(seed_path.lstat())
+            try:
+                image_receipt.check_identity(self.image)
+            except (OSError, ValueError) as error:
+                _discard_unstarted_artifact(seed_path, seed_identity)
+                _discard_unstarted_artifact(disk_path, disk_identity)
+                raise RuntimeError(
+                    "Verified image changed before guest start"
+                ) from error
         helper("start", resource["slot"], resource["id"])
 
     def ready(self, resource):
