@@ -33,7 +33,10 @@ from tools.runner_fleet.direct_routing import enroll_job, queued_jobs
 from tools.runner_fleet.ephemeral_registration import LABEL, configure, start_listener
 from tools.runner_fleet.preparation_hold import PreparationDeferral, PreparationHold
 from tools.runner_fleet.github_jobs import DEMO, DIRECT_REPOSITORIES, LAB, NEXT, Route, RoutingError, inventory
-from tools.runner_fleet.job_image_pin import verify_platform_job_image
+from tools.runner_fleet.job_image_pin import (
+    verify_platform_job_image,
+    verify_root_job_image,
+)
 
 SUPPORT = Path("/home/standard/Projects/runspindle-platform-candidate-da937-20261205")
 LIGHT_SUPPORT = Path("/home/standard/Projects/runspindle-platform-strix-three-slot-support-20261120")
@@ -251,6 +254,18 @@ MANIFEST = "candidate-f18238907480ae37564ec6d0be7d62aba590c055.json"
 VALIDATION_IMAGE = Path("/var/lib/runspindle-fleet/images/candidate-45811b5b28f5.qcow2")
 VALIDATION_IMAGE_SHA = "a5db32338fd6721c53e5b5078d82220c4186181a25da28b6aee726787f632cd0"
 VALIDATION_MANIFEST = "candidate-45811b5b28f5-direct-validation.json"
+ROOT_REPOSITORY = "newdarwindev/runspindle"
+ROOT_VALIDATION_WORKFLOW = 417698597
+ROOT_VALIDATION_IMAGE_PINS = {
+    "sha256": VALIDATION_IMAGE_SHA,
+    "controller_sha256": "0fef20a99b8a7c21c9f0cf6d3ebfcd87bfe76d481d167db83c23ef3322ac89d0",
+    "recipe_sha256": "0fa21327ff73e2aade11eceea18dfc5bd54d9a14f78a5d4a50c74316081555d4",
+    "tool_closure_sha256": "809d24f076692a9ae1309dcae2386689fdaa83b1bf495bf996c9077f438783ea",
+    "quality_closure_sha256": "3b919750776dc130a3ae18d1026583c206a7166bc7c3877674e4ff3b69016a89",
+    "rust_closure_sha256": "d2ddeab3255cd69d082502259083d0a3fa9cf72b53601af90046e4d40cd90eff",
+    "builder_archive_sha256": "9e872bae015df2787ef50be0a1fcd5d96b0f3f2a2f5b11414ef388f1dd61527c",
+    "source_sha": "45811b5b28f5e2777d3caec22f3af2a423520dba",
+}
 STATUSLINE_IMAGE = Path("/var/lib/runspindle-fleet/images/candidate-a8e34d47c637.qcow2")
 STATUSLINE_IMAGE_SHA = "7aee2fa14bb8c5546dc42a80197858fa787f585c8920ec76404ca245b0be66a9"
 STATUSLINE_MANIFEST = "candidate-a8e34d47c637.json"
@@ -261,6 +276,7 @@ PLATFORM_REPOSITORY = "newdarwindev/runspindle-platform"
 PLATFORM_VALIDATION_WORKFLOW = 417676339
 STATUSLINE_REPOSITORY = "newdarwindev/custom-estimated-thread-cost"
 VALIDATION_WORKFLOWS = {
+    ROOT_REPOSITORY: ROOT_VALIDATION_WORKFLOW,
     PLATFORM_REPOSITORY: PLATFORM_VALIDATION_WORKFLOW,
     "newdarwindev/runspindle-browser": 417698606,
     "newdarwindev/runspindle-refinery": 417698596,
@@ -1390,6 +1406,56 @@ def require_platform_boot_binding(read_api, route, job, manifest, image_sha):
         raise RoutingError(why) from None
 
 
+def require_root_boot_binding(read_api, route, job, manifest, image_sha):
+    if (
+        route is None
+        or route.repository != ROOT_REPOSITORY
+        or route.workflow_id != ROOT_VALIDATION_WORKFLOW
+    ):
+        return
+    head = job.get("head_sha")
+    if not isinstance(head, str) or not re.fullmatch(r"[a-f0-9]{40}", head):
+        raise RoutingError("Root job is missing an exact head SHA")
+    row = read_api(
+        "GET",
+        f"/repos/{ROOT_REPOSITORY}/contents/validation-partitions.json?ref={head}",
+    )
+    try:
+        if (
+            row.get("type") != "file"
+            or row.get("encoding") != "base64"
+            or row.get("path") != "validation-partitions.json"
+        ):
+            raise ValueError("expected exact Root validation policy")
+        content = base64.b64decode("".join(row["content"].split()), validate=True)
+        if not 0 < len(content) <= 65536 or row.get("size") != len(content):
+            raise ValueError("invalid Root validation policy length")
+        blob = hashlib.sha1(
+            f"blob {len(content)}\0".encode() + content,
+            usedforsecurity=False,
+        ).hexdigest()
+        if blob != row.get("sha"):
+            raise ValueError("Root validation policy blob does not match")
+        verify_root_job_image(
+            json.loads(content),
+            job.get("name"),
+            ROOT_VALIDATION_IMAGE_PINS,
+            manifest,
+            image_sha,
+        )
+    except (ValueError, TypeError, KeyError, AttributeError) as exc:
+        why = (
+            str(exc)
+            if str(exc).startswith((
+                "Root validation image policy differs",
+                "selected image manifest differs",
+                "selected image digest differs",
+            ))
+            else "unverified Root validation image contract"
+        )
+        raise RoutingError(why) from None
+
+
 def require_checkout_smoke_lane(route, branch, smoke):
     """Reserve checkout-smoke refs exclusively for the exact one-use lane."""
     platform = (route is not None and route.repository == PLATFORM_REPOSITORY
@@ -1663,6 +1729,13 @@ def run(args):
                 smoke.verify_manifest(json.loads(manifest_bytes), hashlib.sha256(manifest_bytes).hexdigest())
             if not smoke and route is not None and route.repository == PLATFORM_REPOSITORY and route.workflow_id == PLATFORM_VALIDATION_WORKFLOW:
                 require_platform_boot_binding(api, route, job, json.loads(manifest_bytes), image_sha)
+            if (
+                not smoke
+                and route is not None
+                and route.repository == ROOT_REPOSITORY
+                and route.workflow_id == ROOT_VALIDATION_WORKFLOW
+            ):
+                require_root_boot_binding(api, route, job, json.loads(manifest_bytes), image_sha)
             reservation = {"capacity": 4 if mixed else 3, "eligible_slots": (slot,)} if expanded and batch else {}
             resource = state.reserve(job | {"repository": repo.removeprefix("newdarwindev/")}, details={
                 "isolated_direct_pilot": True, "image_sha256": image_sha, "run_id": args.run_id,

@@ -9,6 +9,34 @@ MANIFEST_TO_PIN = {
     "tool_closure_sha256": "tool_closure_sha256",
 }
 
+ROOT_PARTITIONS = frozenset(
+    {
+        "quality",
+        "component",
+        "rust",
+        "mutation_1",
+        "mutation_2",
+        "mutation_3",
+        "mutation_4",
+    }
+)
+ROOT_JOB_NAMES = frozenset(
+    {f"validation / {name}" for name in ("quality", "component", "rust", "mutation_1")}
+    | {"validation / strix-linux-x64"}
+)
+ROOT_IMAGE_PINS = frozenset(
+    {
+        "sha256",
+        "controller_sha256",
+        "recipe_sha256",
+        "tool_closure_sha256",
+        "quality_closure_sha256",
+        "rust_closure_sha256",
+        "builder_archive_sha256",
+        "source_sha",
+    }
+)
+
 
 def verify_platform_job_image(policy, job_name, manifest, image_sha):
     """Require exact partition contract plus equality of all immutable pins.
@@ -42,3 +70,39 @@ def verify_platform_job_image(policy, job_name, manifest, image_sha):
             raise ValueError("Platform pre-boot image binding differs: " + ", ".join(different))
     except (KeyError, TypeError, AttributeError) as exc:
         raise ValueError("incomplete Platform validation image contract") from exc
+
+
+def verify_root_job_image(policy, job_name, expected_pins, manifest, image_sha):
+    """Require Root's exact validation policy to select this sealed image."""
+    if job_name not in ROOT_JOB_NAMES:
+        raise ValueError("unsupported Root validation job")
+    if (
+        not isinstance(policy, dict)
+        or set(policy) != {"schema_version", "image", "partitions"}
+        or type(policy.get("schema_version")) is not int
+        or policy.get("schema_version") != 1
+        or not isinstance(policy.get("partitions"), dict)
+        or set(policy["partitions"]) != ROOT_PARTITIONS
+        or any(
+            not isinstance(value, list)
+            or any(not isinstance(item, str) for item in value)
+            for value in policy["partitions"].values()
+        )
+    ):
+        raise ValueError("invalid Root validation image policy")
+    if not isinstance(expected_pins, dict) or set(expected_pins) != ROOT_IMAGE_PINS:
+        raise ValueError("incomplete selected validation image pins")
+    pins = policy.get("image")
+    if not isinstance(pins, dict) or set(pins) != ROOT_IMAGE_PINS:
+        raise ValueError("incomplete Root validation image pins")
+    for key, value in pins.items():
+        pattern = r"[a-f0-9]{40}" if key == "source_sha" else r"[a-f0-9]{64}"
+        if not isinstance(value, str) or not re.fullmatch(pattern, value):
+            raise ValueError("invalid Root validation image pin: " + key)
+    if pins != expected_pins:
+        raise ValueError("Root validation image policy differs from selected image")
+    for key in MANIFEST_TO_PIN:
+        if manifest.get(key) != pins[key]:
+            raise ValueError("selected image manifest differs from Root validation policy")
+    if image_sha != pins["sha256"] or manifest.get("sha256") != image_sha:
+        raise ValueError("selected image digest differs from Root validation policy")

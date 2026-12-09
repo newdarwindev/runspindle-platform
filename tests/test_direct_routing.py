@@ -17,6 +17,32 @@ from tools.runner_fleet.github_jobs import CONSOLE, CONSOLE_LANES, LAB, NEXT, At
 
 
 class PinnedJobImageTest(unittest.TestCase):
+    def test_root_validation_uses_its_sealed_policy_image_only_for_workflow_417698597(self):
+        root = Route(
+            "newdarwindev/runspindle",
+            1456485871,
+            417698597,
+            "a" * 40,
+        )
+        self.assertEqual(
+            strix_pilot.pinned_job_image(root),
+            (
+                strix_pilot.VALIDATION_IMAGE,
+                strix_pilot.VALIDATION_IMAGE_SHA,
+                strix_pilot.VALIDATION_MANIFEST,
+            ),
+        )
+        other_root_workflow = Route(
+            "newdarwindev/runspindle",
+            1456485871,
+            417698596,
+            "a" * 40,
+        )
+        self.assertEqual(
+            strix_pilot.pinned_job_image(other_root_workflow),
+            (strix_pilot.IMAGE, strix_pilot.IMAGE_SHA, strix_pilot.MANIFEST),
+        )
+
     def test_statusline_uses_its_verified_candidate_only_for_its_pinned_workflow(self):
         route = Route(
             github_jobs.STATUSLINE,
