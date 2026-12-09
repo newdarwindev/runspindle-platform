@@ -1,6 +1,7 @@
 """Disposable QEMU lifecycle. All external mutations follow a durable reservation."""
 
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -9,6 +10,7 @@ import resource as process_resource
 import shlex
 import socket
 import stat
+import struct
 import subprocess
 import tempfile
 import time
@@ -33,11 +35,20 @@ GUEST_DISK_GIB = 24
 
 @dataclass(frozen=True)
 class VerifiedImageReceipt:
-    """Content and inode identity verified before an image-backed reservation."""
+    """Content/inode proof for a sealed Root image.
+
+    This detects replacements at dispatcher/backend boundaries. It cannot stop
+    another privileged publisher from renaming the path between the final check
+    and QEMU opening it. Deployment must use a unique immutable image path and
+    hold the publisher maintenance interlock through verified guest teardown
+    and release of every retained overlay reference. The direct-admission and
+    manager locks do not serialize every image writer.
+    """
 
     path: Path
     sha256: str
     identity: tuple[int, int, int, int, int, int, int, int]
+    test_only: bool = False
 
     @staticmethod
     def _stamp(info: os.stat_result) -> tuple[int, int, int, int, int, int, int, int]:
@@ -64,6 +75,46 @@ class VerifiedImageReceipt:
             raise ValueError("Image is not a nonempty, singly-linked, sealed regular file")
 
     @staticmethod
+    def _check_acl(path: Path, attribute: str, owner_uid: int, owner_gid: int) -> None:
+        try:
+            raw = os.getxattr(path, attribute, follow_symlinks=False)
+        except OSError as error:
+            if error.errno in (errno.ENODATA, getattr(errno, "ENOATTR", errno.ENODATA)):
+                return
+            if error.errno in (errno.ENOTSUP, errno.EOPNOTSUPP):
+                return
+            raise ValueError("Unable to verify image path ACL") from error
+        if len(raw) < 4 or struct.unpack_from("<I", raw)[0] != 2 or (len(raw) - 4) % 8:
+            raise ValueError("Malformed image path ACL")
+        entries = [struct.unpack_from("<HHI", raw, offset) for offset in range(4, len(raw), 8)]
+        mask = next((perm for tag, perm, _ in entries if tag == 0x10), 0x7)
+        for tag, perm, identifier in entries:
+            if tag == 0x02 and identifier != owner_uid and perm & mask & 0x2:
+                raise ValueError("Image path ACL grants untrusted user write access")
+            if tag == 0x08 and identifier != 0 and perm & mask & 0x2:
+                raise ValueError("Image path ACL grants untrusted group write access")
+            if tag == 0x04 and owner_gid != 0 and perm & mask & 0x2:
+                raise ValueError("Image path ACL grants untrusted group write access")
+            if tag == 0x20 and perm & 0x2:
+                raise ValueError("Image path ACL grants other write access")
+            if tag not in (0x01, 0x02, 0x04, 0x08, 0x10, 0x20):
+                raise ValueError("Unknown image path ACL entry")
+
+    @classmethod
+    def _check_path_security(cls, image: Path) -> None:
+        for path in reversed(image.parents):
+            info = path.lstat()
+            if (
+                not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != 0
+                or info.st_mode & 0o022
+            ):
+                raise ValueError("Image parent chain is not root-owned and sealed")
+            cls._check_acl(path, "system.posix_acl_access", 0, info.st_gid)
+            cls._check_acl(path, "system.posix_acl_default", 0, info.st_gid)
+        cls._check_acl(image, "system.posix_acl_access", 0, 0)
+
+    @staticmethod
     def _hash_fd(fd: int) -> str:
         value = hashlib.sha256()
         os.lseek(fd, 0, os.SEEK_SET)
@@ -76,11 +127,32 @@ class VerifiedImageReceipt:
         cls,
         path: str | os.PathLike[str],
         expected_sha256: str,
+    ) -> "VerifiedImageReceipt":
+        return cls._verify(path, expected_sha256, owner_uid=0, test_only=False)
+
+    @classmethod
+    def _verify_for_test(
+        cls,
+        path: str | os.PathLike[str],
+        expected_sha256: str,
         *,
-        owner_uid: int | None = None,
+        owner_uid: int,
+    ) -> "VerifiedImageReceipt":
+        """Trusted unit-test seam; production dispatch always requires UID 0."""
+        return cls._verify(path, expected_sha256, owner_uid=owner_uid, test_only=True)
+
+    @classmethod
+    def _verify(
+        cls,
+        path: str | os.PathLike[str],
+        expected_sha256: str,
+        *,
+        owner_uid: int,
+        test_only: bool,
     ) -> "VerifiedImageReceipt":
         image = Path(path)
-        owner_uid = os.geteuid() if owner_uid is None else owner_uid
+        if not test_only:
+            cls._check_path_security(image)
         if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
             raise ValueError("Invalid expected image digest")
         flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -95,18 +167,24 @@ class VerifiedImageReceipt:
                 raise ValueError("Image changed during verification")
             if digest != expected_sha256:
                 raise ValueError("Image digest differs from selected pin")
-            return cls(image, digest, cls._stamp(after))
+            return cls(image, digest, cls._stamp(after), test_only)
         finally:
             os.close(fd)
 
     def check_identity(self, path: str | os.PathLike[str] | None = None) -> None:
         image = Path(path) if path is not None else self.path
+        if image != self.path:
+            raise ValueError("Verified image path changed")
+        if not self.test_only:
+            if self.identity[5] != 0:
+                raise ValueError("Production image receipt is not root-owned")
+            self._check_path_security(image)
         try:
             info = image.lstat()
         except OSError as exc:
             raise ValueError("Verified image path disappeared") from exc
         self._check_info(info, self.identity[5])
-        if image != self.path or self._stamp(info) != self.identity:
+        if self._stamp(info) != self.identity:
             raise ValueError("Verified image file identity changed")
 
     def check_current(self, path: str | os.PathLike[str] | None = None) -> str:
@@ -445,6 +523,8 @@ class Backend:
         if image_receipt is not None:
             if not isinstance(image_receipt, VerifiedImageReceipt):
                 raise RuntimeError("Unsupported pre-reservation image receipt")
+            if image_receipt.test_only or image_receipt.identity[5] != 0:
+                raise RuntimeError("Production guest boot requires a UID-0 image receipt")
             image_sha = image_receipt.check_current(self.image)
             if resource.get("details", {}).get("image_sha256") != image_sha:
                 raise RuntimeError("Reserved image identity differs from verified receipt")
@@ -519,7 +599,11 @@ class Backend:
             ]
         )
         disk_path = slot / "disk.qcow2"
-        disk_identity = VerifiedImageReceipt._stamp(disk_path.lstat())
+        disk_identity = (
+            VerifiedImageReceipt._stamp(disk_path.lstat())
+            if image_receipt is not None
+            else None
+        )
         proxy = f"http://10.231.{resource['slot']}.1:3128"
         cloud = {
             "hostname": "disposable-" + resource["id"][:12],

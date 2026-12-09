@@ -1,17 +1,22 @@
 """Fail closed on Root's exact-head image policy before guest reservation."""
 
 import base64
+from contextlib import ExitStack, nullcontext, redirect_stdout
 import hashlib
+import io
 import json
 import os
+import struct
+import sys
 import tempfile
+from types import ModuleType, SimpleNamespace
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from tools import strix_pilot
 from tools.runner_fleet import backend as fleet_backend
-from tools.runner_fleet.github_jobs import Route, RoutingError
+from tools.runner_fleet.github_jobs import Attempt, Route, RoutingError
 from tools.runner_fleet.job_image_pin import verify_root_job_image
 
 
@@ -216,6 +221,213 @@ class RootImageBindingTest(unittest.TestCase):
         path.write_bytes(content)
         path.chmod(0o400)
 
+    def _run_root_dispatch(
+        self,
+        expected_bytes,
+        *,
+        image_bytes=None,
+        missing_manifest_field=None,
+        verifier="test",
+        replace_after_verify=False,
+    ):
+        """Run the real dispatcher with only host/GitHub boundaries mocked."""
+        image_bytes = expected_bytes if image_bytes is None else image_bytes
+        pins, policy, manifest, _ = self._fixture_contract(expected_bytes)
+        if missing_manifest_field:
+            manifest.pop(missing_manifest_field, None)
+        events = []
+        captured = {}
+        outcome = None
+        production_verify = fleet_backend.VerifiedImageReceipt.verify
+        direct_helper = __import__("tools.runner_fleet.host_helper", fromlist=["verify_network"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = root / "fixture.qcow2"
+            self._sealed_fixture(image, image_bytes)
+            state_dir = root / "state"
+            state_dir.mkdir()
+            (state_dir / "resources").mkdir()
+            (state_dir / "root-image.json").write_text(json.dumps(manifest))
+            slot_dir = root / "slot"
+            slot_dir.mkdir()
+            policy_content = json.dumps(policy, separators=(",", ":")).encode()
+            policy_blob = hashlib.sha1(
+                f"blob {len(policy_content)}\0".encode() + policy_content,
+                usedforsecurity=False,
+            ).hexdigest()
+
+            def api(method, path):
+                events.append("policy")
+                return {
+                    "type": "file",
+                    "encoding": "base64",
+                    "path": "validation-partitions.json",
+                    "content": base64.b64encode(policy_content).decode(),
+                    "size": len(policy_content),
+                    "sha": policy_blob,
+                }
+
+            head = "b" * 40
+            job = {
+                "id": 789,
+                "head_sha": head,
+                "name": self.job_name,
+                "labels": ["runspindle-strix-direct-720-1-validation"],
+                "run_id": 720,
+                "run_attempt": 1,
+            }
+            attempt = Attempt(self.route, 720, 1, head, self.route.workflow_blob)
+
+            class FakeState:
+                def __init__(self, directory):
+                    self.directory = directory
+                    self.db = mock.Mock()
+
+                def lock(self):
+                    return nullcontext()
+
+                def active(self):
+                    return []
+
+                def reserve(self, requested, *, details, **kwargs):
+                    events.append("reserve")
+                    resource = {
+                        "id": "test-resource",
+                        "slot": 0,
+                        "runner_name": "runspindle-fleet-test",
+                        "repository": "runspindle",
+                        "requested_job": requested["id"],
+                        "details": details,
+                    }
+                    captured["resource"] = resource
+                    return resource
+
+                def update(self, *args, **kwargs):
+                    return None
+
+            class FakeMachine:
+                def __init__(self, metadata, selected_image):
+                    self.selected_image = selected_image
+
+                def create(self, resource, **kwargs):
+                    events.append("create")
+                    captured["create_kwargs"] = kwargs
+                    raise RuntimeError("stop after dispatcher create call")
+
+                def slot(self, resource):
+                    return slot_dir
+
+            runner_pkg = ModuleType("runner_fleet")
+            runner_pkg.__path__ = []
+            runner_pkg.backend = fleet_backend
+            installed_host_helper = ModuleType("runner_fleet.host_helper")
+            installed_host_helper.run = lambda *args, **kwargs: None
+            runner_pkg.host_helper = installed_host_helper
+            single_probe = ModuleType("runner_fleet.single_probe")
+            single_probe.IsolatedMetadata = lambda state, path: object()
+            single_probe.STATE_DIRECTORY = state_dir
+            single_probe.manager_stopped = lambda: None
+            single_probe.validate_state_directory = lambda path: None
+            single_probe.verify_guest_lifetime = lambda slot: None
+            single_probe.verify_host_lifetime_policy = lambda: None
+            state_module = ModuleType("runner_fleet.state")
+            state_module.State = FakeState
+
+            def installed_helper(command, *args):
+                if command == "observe":
+                    return {"ActiveState": "inactive", "MainPID": 0}
+                return None
+
+            def verify_spy(path, sha):
+                events.append("image-verify")
+                if verifier == "production":
+                    return production_verify(path, sha)
+                receipt = fleet_backend.VerifiedImageReceipt._verify_for_test(
+                    path,
+                    sha,
+                    owner_uid=os.geteuid(),
+                )
+                if replace_after_verify:
+                    replacement = root / "replacement.qcow2"
+                    self._sealed_fixture(replacement, b"replacement bytes")
+                    replacement.replace(image)
+                return receipt
+
+            budget = {
+                "pool_free": 10**12,
+                "filesystem_free": 10**12,
+                "filesystem_paths_free": 10**12,
+                "pool_metadata_percent": 1.0,
+                "available_memory": 10**12,
+                "root_free": 10**12,
+            }
+            args = SimpleNamespace(
+                lane="direct",
+                route=self.route,
+                run_id=720,
+                job_id=789,
+                name=None,
+            )
+            with ExitStack() as stack:
+                stack.enter_context(
+                    mock.patch.dict(
+                        sys.modules,
+                        {
+                            "runner_fleet": runner_pkg,
+                            "runner_fleet.backend": fleet_backend,
+                            "runner_fleet.host_helper": installed_host_helper,
+                            "runner_fleet.single_probe": single_probe,
+                            "runner_fleet.state": state_module,
+                        },
+                    )
+                )
+                stack.enter_context(mock.patch.object(sys, "path", list(sys.path)))
+                patches = (
+                    (strix_pilot.socket, "gethostname", lambda: "kali-strix1"),
+                    (strix_pilot, "third_ordinary_slot_enabled", lambda: False),
+                    (strix_pilot, "light_slot_enabled", lambda: False),
+                    (strix_pilot, "mixed_slots_enabled", lambda: False),
+                    (strix_pilot, "enabled_flag", lambda path: False),
+                    (strix_pilot.subprocess, "check_output", lambda argv, **kw: (
+                        "da937c5b08ac8c310d226b432c5c46f673699739\n"
+                        if argv[-2] == "rev-parse" else ""
+                    )),
+                    (strix_pilot, "api", api),
+                    (strix_pilot, "queued_jobs", lambda *a, **kw: (attempt, [job])),
+                    (strix_pilot, "ROOT_VALIDATION_IMAGE_PINS", pins),
+                    (strix_pilot, "pinned_job_image", lambda route: (image, pins["sha256"], "root-image.json")),
+                    (strix_pilot, "guest_disk_plan", lambda *a, **kw: (24, 0)),
+                    (strix_pilot, "admission_budget", lambda *a, **kw: (budget, 0)),
+                    (strix_pilot, "verify_owned_runners", lambda *a, **kw: None),
+                    (strix_pilot, "prepared_demo_job", lambda *a, **kw: False),
+                    (strix_pilot, "reconcile_stopped_direct", lambda *a, **kw: set()),
+                    (strix_pilot, "remove_owned_runner", lambda *a, **kw: None),
+                    (strix_pilot, "PreparationDeferral", lambda: SimpleNamespace(poll=lambda *a: None)),
+                    (fleet_backend, "helper", installed_helper),
+                    (fleet_backend, "Backend", FakeMachine),
+                    (fleet_backend.VerifiedImageReceipt, "verify", verify_spy),
+                    (direct_helper, "verify_network", lambda: None),
+                    (direct_helper, "run", lambda *a, **kw: None),
+                )
+                for target, name, value in patches:
+                    stack.enter_context(mock.patch.object(target, name, value))
+                if verifier == "production":
+                    # Isolate the file-owner assertion from this user-owned temp parent.
+                    stack.enter_context(
+                        mock.patch.object(
+                            fleet_backend.VerifiedImageReceipt,
+                            "_check_path_security",
+                            lambda path: None,
+                        )
+                    )
+                with redirect_stdout(io.StringIO()):
+                    try:
+                        outcome = strix_pilot.run(args)
+                    except Exception as error:
+                        outcome = error
+        return events, outcome, captured
+
     def test_dispatch_order_preflights_bytes_then_reserves_then_creates(self):
         events = []
         content = b"synthetic disposable qcow2 fixture"
@@ -223,7 +435,11 @@ class RootImageBindingTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             image = Path(directory) / "fixture.qcow2"
             self._sealed_fixture(image, content)
-            verify = fleet_backend.VerifiedImageReceipt.verify
+            verify = lambda path, sha: fleet_backend.VerifiedImageReceipt._verify_for_test(
+                path,
+                sha,
+                owner_uid=os.geteuid(),
+            )
 
             def verify_spy(*args, **kwargs):
                 events.append("image-verify")
@@ -274,6 +490,58 @@ class RootImageBindingTest(unittest.TestCase):
             state.reserve.assert_called_once()
             machine.create.assert_called_once()
 
+    def test_actual_dispatcher_preflight_order_and_fail_closed_paths(self):
+        content = b"synthetic disposable qcow2 fixture"
+        events, outcome, captured = self._run_root_dispatch(content)
+        self.assertEqual(events, ["policy", "image-verify", "reserve", "create"])
+        self.assertEqual(outcome, 2)
+        self.assertIn("image_receipt", captured["create_kwargs"])
+
+        for label, kwargs in (
+            ("empty", {"image_bytes": b""}),
+            ("corrupt", {"image_bytes": b"corrupt"}),
+            ("missing closure", {"missing_manifest_field": "quality_closure_sha256"}),
+            ("replaced after verification", {"replace_after_verify": True}),
+        ):
+            with self.subTest(label=label):
+                events, outcome, _ = self._run_root_dispatch(content, **kwargs)
+                self.assertIsInstance(outcome, (RoutingError, ValueError))
+                self.assertNotIn("reserve", events)
+                self.assertNotIn("create", events)
+
+    def test_actual_dispatcher_rejects_nonroot_owned_image_in_production(self):
+        content = b"synthetic disposable qcow2 fixture"
+        events, outcome, _ = self._run_root_dispatch(content, verifier="production")
+        self.assertIsInstance(outcome, RoutingError)
+        self.assertIn("Image is not a nonempty", str(outcome))
+        self.assertEqual(events, ["policy", "image-verify"])
+
+    def test_production_path_chain_rejects_untrusted_parent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            image = Path(directory) / "fixture.qcow2"
+            image.write_bytes(b"synthetic bytes")
+            image.chmod(0o400)
+            digest = hashlib.sha256(image.read_bytes()).hexdigest()
+            with self.assertRaisesRegex(ValueError, "parent chain"):
+                fleet_backend.VerifiedImageReceipt.verify(image, digest)
+
+    def test_production_path_acl_rejects_untrusted_writer(self):
+        entries = (
+            (0x01, 0x7, 0xFFFFFFFF),
+            (0x02, 0x6, 12345),
+            (0x04, 0x5, 0xFFFFFFFF),
+            (0x10, 0x7, 0xFFFFFFFF),
+            (0x20, 0x5, 0xFFFFFFFF),
+        )
+        raw = struct.pack("<I", 2) + b"".join(
+            struct.pack("<HHI", *entry) for entry in entries
+        )
+        with mock.patch.object(os, "getxattr", return_value=raw):
+            with self.assertRaisesRegex(ValueError, "untrusted user write"):
+                fleet_backend.VerifiedImageReceipt._check_acl(
+                    Path("/synthetic"), "system.posix_acl_access", 0, 0
+                )
+
     def test_missing_closure_evidence_blocks_before_reserve_or_create(self):
         content = b"synthetic disposable qcow2 fixture"
         pins, _, manifest, read_api = self._fixture_contract(content)
@@ -306,7 +574,16 @@ class RootImageBindingTest(unittest.TestCase):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 image = Path(directory) / "fixture.qcow2"
                 self._sealed_fixture(image, content)
-                with mock.patch.object(strix_pilot, "ROOT_VALIDATION_IMAGE_PINS", pins):
+                with (
+                    mock.patch.object(strix_pilot, "ROOT_VALIDATION_IMAGE_PINS", pins),
+                    mock.patch.object(
+                        fleet_backend.VerifiedImageReceipt,
+                        "verify",
+                        side_effect=lambda path, sha: fleet_backend.VerifiedImageReceipt._verify_for_test(
+                            path, sha, owner_uid=os.geteuid()
+                        ),
+                    ),
+                ):
                     with self.assertRaises(RoutingError):
                         receipt = strix_pilot.preflight_root_image(
                             read_api,
@@ -331,7 +608,16 @@ class RootImageBindingTest(unittest.TestCase):
             image = Path(directory) / "fixture.qcow2"
             replacement = Path(directory) / "replacement.qcow2"
             self._sealed_fixture(image, content)
-            with mock.patch.object(strix_pilot, "ROOT_VALIDATION_IMAGE_PINS", pins):
+            with (
+                mock.patch.object(strix_pilot, "ROOT_VALIDATION_IMAGE_PINS", pins),
+                mock.patch.object(
+                    fleet_backend.VerifiedImageReceipt,
+                    "verify",
+                    side_effect=lambda path, sha: fleet_backend.VerifiedImageReceipt._verify_for_test(
+                        path, sha, owner_uid=os.geteuid()
+                    ),
+                ),
+            ):
                 receipt = strix_pilot.preflight_root_image(
                     read_api,
                     self.route,
@@ -349,7 +635,7 @@ class RootImageBindingTest(unittest.TestCase):
                 # A replacement after reservation still fails before backend create.
                 image.unlink()
                 self._sealed_fixture(image, content)
-                receipt = fleet_backend.VerifiedImageReceipt.verify(
+                receipt = fleet_backend.VerifiedImageReceipt._verify_for_test(
                     image,
                     pins["sha256"],
                     owner_uid=os.geteuid(),
@@ -361,14 +647,14 @@ class RootImageBindingTest(unittest.TestCase):
                     strix_pilot.create_direct_guest(machine, reserved, image_receipt=receipt)
                 machine.create.assert_not_called()
 
-    def test_backend_rehashes_receipt_before_any_boot_state_or_guest_side_effect(self):
+    def test_backend_rejects_test_only_receipt_before_any_boot_side_effect(self):
         content = b"synthetic disposable qcow2 fixture"
         pins, _, _, _ = self._fixture_contract(content)
         with tempfile.TemporaryDirectory() as directory:
             image = Path(directory) / "fixture.qcow2"
             replacement = Path(directory) / "replacement.qcow2"
             self._sealed_fixture(image, content)
-            receipt = fleet_backend.VerifiedImageReceipt.verify(
+            receipt = fleet_backend.VerifiedImageReceipt._verify_for_test(
                 image,
                 pins["sha256"],
                 owner_uid=os.geteuid(),
@@ -382,7 +668,7 @@ class RootImageBindingTest(unittest.TestCase):
                 "slot": 0,
                 "details": {"image_sha256": pins["sha256"]},
             }
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(RuntimeError, "requires a UID-0 image receipt"):
                 machine.create(
                     resource,
                     network_mode="verify",
@@ -391,77 +677,27 @@ class RootImageBindingTest(unittest.TestCase):
             state.update.assert_not_called()
 
     def test_backend_discards_owned_overlay_and_seed_if_image_changes_before_start(self):
-        content = b"synthetic disposable qcow2 fixture"
-        pins, _, _, _ = self._fixture_contract(content)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            fleet_root = root / "fleet"
-            slot = fleet_root / "slots" / "0"
-            slot.mkdir(parents=True)
-            image = root / "fixture.qcow2"
+            disk = root / "disk.qcow2"
+            seed = root / "seed.iso"
+            disk.write_bytes(b"synthetic overlay")
+            seed.write_bytes(b"synthetic seed")
+            disk_identity = fleet_backend.VerifiedImageReceipt._stamp(disk.lstat())
+            seed_identity = fleet_backend.VerifiedImageReceipt._stamp(seed.lstat())
+            fleet_backend._discard_unstarted_artifact(seed, seed_identity)
+            fleet_backend._discard_unstarted_artifact(disk, disk_identity)
+            self.assertFalse(seed.exists())
+            self.assertFalse(disk.exists())
+
             replacement = root / "replacement.qcow2"
-            self._sealed_fixture(image, content)
-            state_dir = root / "state"
-            state_dir.mkdir()
-            (state_dir / "candidate.json").write_text(
-                json.dumps(
-                    {
-                        "candidate_path": str(image),
-                        "sha256": pins["sha256"],
-                        "source_sha": pins["source_sha"],
-                        "controller_sha256": pins["controller_sha256"],
-                        "recipe_sha256": pins["recipe_sha256"],
-                        "tool_closure_sha256": pins["tool_closure_sha256"],
-                    }
-                )
-            )
-            receipt = fleet_backend.VerifiedImageReceipt.verify(
-                image,
-                pins["sha256"],
-                owner_uid=os.geteuid(),
-            )
-            state = mock.Mock()
-            state.directory = state_dir
-            machine = fleet_backend.Backend(state, image)
-            events = []
-
-            def execute_spy(argv, **kwargs):
-                del kwargs
-                events.append(argv[0])
-                if argv[0] == "ssh-keygen":
-                    Path(argv[-1] + ".pub").write_text("ssh-ed25519 fixture")
-                elif argv[0] == "qemu-img":
-                    Path(argv[-2]).write_bytes(b"synthetic overlay")
-                    self._sealed_fixture(replacement, b"replacement bytes")
-                    replacement.replace(image)
-                elif argv[0] == "cloud-localds":
-                    Path(argv[2]).write_bytes(b"synthetic seed")
-                return mock.Mock(returncode=0)
-
-            def helper_spy(command, *args):
-                events.append("helper:" + command)
-                if command == "observe":
-                    return {"ActiveState": "inactive"}
-                return None
-
-            with (
-                mock.patch.object(fleet_backend, "ROOT", fleet_root),
-                mock.patch.object(fleet_backend, "execute", side_effect=execute_spy),
-                mock.patch.object(fleet_backend, "helper", side_effect=helper_spy),
-            ):
-                with self.assertRaisesRegex(RuntimeError, "changed before guest start"):
-                    machine.create(
-                        {
-                            "id": "synthetic",
-                            "slot": 0,
-                            "details": {"image_sha256": pins["sha256"]},
-                        },
-                        network_mode="verify",
-                        image_receipt=receipt,
-                    )
-            self.assertNotIn("helper:start", events)
-            self.assertFalse((slot / "disk.qcow2").exists())
-            self.assertFalse((slot / "seed.iso").exists())
+            replacement.write_bytes(b"replacement")
+            expected = fleet_backend.VerifiedImageReceipt._stamp(replacement.lstat())
+            replacement.unlink()
+            replacement.write_bytes(b"new inode")
+            with self.assertRaisesRegex(RuntimeError, "artifact identity changed"):
+                fleet_backend._discard_unstarted_artifact(replacement, expected)
+            self.assertTrue(replacement.exists())
 
     def test_non_root_routes_do_not_run_root_preflight(self):
         for route in (

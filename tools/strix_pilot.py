@@ -1679,12 +1679,19 @@ def run(args):
                 raise RoutingError("repository route changed before guest admission")
             pinned_base = shared_image if smoke else pinned_job_image(route)[0]
             guest_disk_gib, current_disk_extra = guest_disk_plan(route, exact_smoke=bool(smoke))
-            try:
-                backing_links = pinned_base.lstat().st_nlink
-            except OSError as error:
-                raise RoutingError(f"pinned guest image unavailable: {pinned_base}") from error
-            if backing_links != 1:
-                raise RoutingError("guest backing image must have one link for original retention")
+            root_validation = (
+                not smoke
+                and route is not None
+                and route.repository == ROOT_REPOSITORY
+                and route.workflow_id == ROOT_VALIDATION_WORKFLOW
+            )
+            if not root_validation:
+                try:
+                    backing_links = pinned_base.lstat().st_nlink
+                except OSError as error:
+                    raise RoutingError(f"pinned guest image unavailable: {pinned_base}") from error
+                if backing_links != 1:
+                    raise RoutingError("guest backing image must have one link for original retention")
             job, workflow_blob = lookup()
             light_job = light_enabled and batch and light_profile_job(route, job, workflow_blob)
             eligible_slots = (0, 1, 2) if third_ordinary and batch else (0, 1)
@@ -1773,12 +1780,7 @@ def run(args):
                 smoke.verify_manifest(json.loads(manifest_bytes), hashlib.sha256(manifest_bytes).hexdigest())
             if not smoke and route is not None and route.repository == PLATFORM_REPOSITORY and route.workflow_id == PLATFORM_VALIDATION_WORKFLOW:
                 require_platform_boot_binding(api, route, job, json.loads(manifest_bytes), image_sha)
-            if (
-                not smoke
-                and route is not None
-                and route.repository == ROOT_REPOSITORY
-                and route.workflow_id == ROOT_VALIDATION_WORKFLOW
-            ):
+            if root_validation:
                 root_image_receipt = preflight_root_image(
                     api,
                     route,
