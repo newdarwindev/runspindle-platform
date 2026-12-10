@@ -31,6 +31,8 @@ ARCHIVE_CHECKER = OPT / "tools/runner_fleet/ordinary_archive_receipt.py"
 ARCHIVE_WIRE_SHA = "54b82fca4d8ef7832a715e51ebbec9e9626802f600b400ec5f82c5f6279cee0f"
 ARCHIVE_CHECKER_SHA = "04c324416e087b1439ede79d4ab514f7587a0101d8cb51358e7de8fccbce218f"
 V1_COPY = EVIDENCE / "v1-attested-strix_pilot.py"
+EMPTY_PACKAGE = EVIDENCE / "worker/tools/strix_ordinary/__init__.py"
+EMPTY_PACKAGE_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 V1_DISPATCHER_SHA = "00fcee5f52657a0b6f04a91089f2b7e93c751c5cd59fe3e98f3050ca7acc2e1c"
 HEX = re.compile(r"[0-9a-f]{64}")
 
@@ -81,7 +83,9 @@ def read_pin(path, expected, *, owner=0, trust_root=Path("/"), immutable=False):
             flags = struct.unpack("I", fcntl.ioctl(stream.fileno(), 0x80086601, struct.pack("I", 0)))[0]
             need(not info.st_mode & 0o222 and flags & 0x10, "missing immutable seal")
         payload = stream.read(4_194_305)
-        need(0 < len(payload) <= 4_194_304 and sha(payload) == expected, "file pin differs")
+        empty_package = path == EMPTY_PACKAGE and expected == EMPTY_PACKAGE_SHA256
+        need((bool(payload) or empty_package) and len(payload) <= 4_194_304
+             and sha(payload) == expected, "file pin differs")
         fields = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
         need(fields(info) == fields(os.fstat(stream.fileno())) == fields(path.lstat()), "file changed")
     return payload
@@ -110,7 +114,7 @@ def parse_plan(raw):
     )}
     need(required <= set(closure), "fixed source pins missing")
     for path, checksum in ((ARCHIVE_WIRE, ARCHIVE_WIRE_SHA), (ARCHIVE_CHECKER, ARCHIVE_CHECKER_SHA),
-                           (V1_COPY, V1_DISPATCHER_SHA)):
+                           (V1_COPY, V1_DISPATCHER_SHA), (EMPTY_PACKAGE, EMPTY_PACKAGE_SHA256)):
         need(closure.get(str(path)) == checksum, "archive or legacy evidence pin changed")
     for path, checksum in closure.items():
         p = Path(path)

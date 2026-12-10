@@ -20,7 +20,8 @@ def approved():
                 image_sha256="c"*64, source_closure=({str(m.OPT / n): "d"*64 for n in closure} |
                    {str(m.ARCHIVE_WIRE): m.ARCHIVE_WIRE_SHA,
                     str(m.ARCHIVE_CHECKER): m.ARCHIVE_CHECKER_SHA,
-                    str(m.V1_COPY): m.V1_DISPATCHER_SHA}))
+                    str(m.V1_COPY): m.V1_DISPATCHER_SHA,
+                    str(m.EMPTY_PACKAGE): m.EMPTY_PACKAGE_SHA256}))
 
 
 class BoundOneJobTests(unittest.TestCase):
@@ -99,6 +100,21 @@ class BoundOneJobTests(unittest.TestCase):
         self.assertIsNot(dispatch.seal_retained_archive, unrelated)
         unrelated_resource = {"repository": "unrelated", "details": {}}
         self.assertEqual(dispatch.seal_retained_archive(None, None, unrelated_resource), "original path")
+
+    def test_only_reviewed_empty_package_can_pass_a_source_pin(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            a = root / "__init__.py"
+            b = root / "another.py"
+            a.touch(mode=0o440)
+            b.touch(mode=0o440)
+            options = dict(owner=os.getuid(), trust_root=root)
+            with patch.object(m, "EMPTY_PACKAGE", a):
+                self.assertEqual(m.read_pin(a, m.EMPTY_PACKAGE_SHA256, **options), b"")
+                with self.assertRaisesRegex(m.Refused, "file pin differs"):
+                    m.read_pin(b, m.EMPTY_PACKAGE_SHA256, **options)
+                with self.assertRaisesRegex(m.Refused, "file pin differs"):
+                    m.read_pin(a, "f"*64, **options)
 
     def test_teardown_report_uses_exact_job_and_fails_when_uncertain(self):
         opts = dict(claim_digest="a"*64, original_digest=m.V1_RECEIPT,
