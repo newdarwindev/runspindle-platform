@@ -126,7 +126,10 @@ def _read_pinned_manifest(
         raise ImageMaintenanceError("donor manifest does not match the approved eight pins")
 
 
-def _copy_verified(source: Path, temporary: Path, expected_sha: str, owner_uid: int) -> None:
+def _copy_verified(
+    source: Path, temporary: Path, expected_sha: str, owner_uid: int, *,
+    group_gid: int | None = None,
+) -> None:
     flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
     source_fd = os.open(source, flags)
     target_fd = os.open(
@@ -164,7 +167,11 @@ def _copy_verified(source: Path, temporary: Path, expected_sha: str, owner_uid: 
             raise ImageMaintenanceError("donor changed during protected staging")
         if source_hash.hexdigest() != expected_sha or target_hash.hexdigest() != expected_sha:
             raise ImageMaintenanceError("donor or staged bytes differ from the exact image pin")
-        os.fchmod(target_fd, 0o444)
+        if group_gid is None:
+            os.fchmod(target_fd, 0o444)
+        else:
+            os.fchown(target_fd, -1, group_gid)
+            os.fchmod(target_fd, DONOR_MODE)
         os.fsync(target_fd)
     finally:
         os.close(source_fd)
@@ -225,11 +232,18 @@ def stage_image(
         temporary = Path(temp_name)
         manifest_temp: Path | None = None
         try:
-            _copy_verified(source, temporary, pins["sha256"], maintenance.owner_uid)
+            mode = 0o444 if maintenance.test_only else DONOR_MODE
+            if maintenance.test_only:
+                _copy_verified(source, temporary, pins["sha256"], maintenance.owner_uid)
+            else:
+                _copy_verified(
+                    source, temporary, pins["sha256"], maintenance.owner_uid,
+                    group_gid=maintenance.group_gid,
+                )
             maintenance.publish_new(
                 temporary, destination, pins["sha256"], participant="stage_image"
             )
-            maintenance.seal_file(destination, maintenance.owner_uid, 0o444)
+            maintenance.seal_file(destination, maintenance.owner_uid, mode)
             manifest = {"candidate_path": str(destination), **pins}
             payload = (json.dumps(manifest, sort_keys=True, separators=(",", ":")) + "\n").encode()
             fd, name = tempfile.mkstemp(prefix=".stage-manifest-", dir=images_dir)
@@ -237,7 +251,9 @@ def stage_image(
             with os.fdopen(fd, "wb") as stream:
                 stream.write(payload)
                 stream.flush()
-                os.fchmod(stream.fileno(), 0o444)
+                if not maintenance.test_only:
+                    os.fchown(stream.fileno(), -1, maintenance.group_gid)
+                os.fchmod(stream.fileno(), mode)
                 os.fsync(stream.fileno())
             maintenance.publish_receipt_new(
                 manifest_temp,
@@ -245,7 +261,7 @@ def stage_image(
                 hashlib.sha256(payload).hexdigest(),
                 participant="stage_image",
             )
-            maintenance.seal_file(manifest_destination, maintenance.owner_uid, 0o444)
+            maintenance.seal_file(manifest_destination, maintenance.owner_uid, mode)
             return destination, manifest_destination
         finally:
             temporary.unlink(missing_ok=True)

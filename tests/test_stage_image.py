@@ -15,7 +15,7 @@ from unittest.mock import patch
 from tools.runner_fleet.image_maintenance import ImageMaintenance, ImageMaintenanceError
 from tools.runner_fleet.stage_image import (
     DONOR, DONOR_MANIFEST, DONOR_MODE, PINNED_DONOR_PINS, VAULT, pool_headroom_bytes,
-    stage_image, verify_production_inputs,
+    _copy_verified, stage_image, verify_production_inputs,
 )
 from tools.runner_fleet.state import State
 from tests.test_image_maintenance import _policy_file
@@ -81,6 +81,16 @@ class StageImageTests(unittest.TestCase):
             seal.return_value = False
             with self.assertRaisesRegex(ImageMaintenanceError, "lacks immutable"):
                 verify_production_inputs(DONOR, DONOR_MANIFEST, 0)
+
+    def test_fleet_copy_does_not_grant_other_users_read_access(self):
+        target = self.images / ".verified-copy"
+        target.touch(mode=0o600)
+        _copy_verified(
+            self.source, target, self.sha, os.geteuid(), group_gid=os.getegid(),
+        )
+        self.assertEqual(target.read_bytes(), self.content)
+        self.assertEqual(target.stat().st_gid, os.getegid())
+        self.assertEqual(target.stat().st_mode & 0o777, 0o440)
 
     def test_live_thin_pool_counters_require_both_data_and_metadata(self):
         def observed(data, metadata):
