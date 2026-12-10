@@ -399,7 +399,7 @@ class RootImageBindingTest(unittest.TestCase):
                     (strix_pilot, "mixed_slots_enabled", lambda: False),
                     (strix_pilot, "enabled_flag", lambda path: False),
                     (strix_pilot.subprocess, "check_output", lambda argv, **kw: (
-                        "57a1a46796ff5d56b120849157a4e811e448effb\n"
+                        f"{strix_pilot.SUPPORT_SHA}\n"
                         if argv[-2] == "rev-parse" else ""
                     )),
                     (strix_pilot, "api", api),
@@ -661,8 +661,23 @@ class RootImageBindingTest(unittest.TestCase):
                     )
                     image_bytes = b"small disposable sealed image fixture"
                     image_sha = hashlib.sha256(image_bytes).hexdigest()
-                    image = images / f"sha256-{image_sha}.qcow2"
-                    self._sealed_fixture(image, image_bytes)
+                    stage_module = importlib.import_module("runner_fleet.stage_image")
+                    generation = importlib.import_module("runner_fleet.ordinary_generation")
+                    donor = images / "fixture-donor.qcow2"
+                    self._sealed_fixture(donor, image_bytes)
+                    donor_manifest = images / "fixture-donor.json"
+                    pins = dict(stage_module.PINNED_DONOR_PINS, sha256=image_sha)
+                    self._sealed_fixture(donor_manifest, json.dumps({
+                        "candidate_path": str(donor), **pins,
+                    }).encode())
+                    fixture_rows = SimpleNamespace(all_resources=lambda: [])
+                    with mock.patch.object(maintenance, "seal_file", return_value=None):
+                        image, _ = stage_module.stage_image(
+                            donor, donor_manifest, state=fixture_rows,
+                            maintenance=maintenance, expected_pins=pins,
+                            ordinary_generation=True,
+                        )
+                    self.assertEqual(image, generation.paths(images, image_sha)[0])
                     events = []
 
                     class Machine:
@@ -788,7 +803,7 @@ class RootImageBindingTest(unittest.TestCase):
                     lambda path: None,
                 ),
             ):
-                with self.assertRaisesRegex(RoutingError, "manifest path is not full-digest addressed"):
+                with self.assertRaisesRegex(RoutingError, "manifest is outside the exact ordinary generation"):
                     strix_pilot.read_root_trusted_manifest(path)
 
     def test_actual_dispatcher_rejects_nonroot_owned_image_in_production(self):

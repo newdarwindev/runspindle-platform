@@ -39,7 +39,7 @@ from tools.runner_fleet.job_image_pin import (
 )
 
 SUPPORT = Path("/home/standard/Projects/runspindle-platform-image-custody-shared-20261209")
-SUPPORT_SHA = "57a1a46796ff5d56b120849157a4e811e448effb"
+SUPPORT_SHA = "ca221100fa41117f9d8e1b98b05acef885b0e7ff"
 LIGHT_SUPPORT = Path("/home/standard/Projects/runspindle-platform-strix-three-slot-support-20261120")
 LIGHT_SUPPORT_SHA = "51a31d553af6ae0b88aac4a2e393d4daf5396f07"
 MIXED_SLOT_FLAG = Path("/etc/runspindle-fleet/enable-four-mixed-slots")
@@ -276,8 +276,10 @@ ORDINARY_IMAGE_JOB_NAMES = frozenset(
         )),
     }
 )
-ROOT_VALIDATION_IMAGE = Path(
-    "/var/lib/runspindle-fleet/images/sha256-a5db32338fd6721c53e5b5078d82220c4186181a25da28b6aee726787f632cd0.qcow2"
+ORDINARY_GENERATION_NAMESPACE = "ordinary-generation-v1"
+ROOT_VALIDATION_IMAGE = (
+    ROOT / "images" / ORDINARY_GENERATION_NAMESPACE / f"sha256-{VALIDATION_IMAGE_SHA}"
+    / f"sha256-{VALIDATION_IMAGE_SHA}.qcow2"
 )
 ROOT_VALIDATION_MANIFEST = ROOT_VALIDATION_IMAGE.with_suffix(".manifest.json")
 ROOT_ORDINARY_INSTALL_ROOT = Path("/opt/runspindle-fleet")
@@ -331,8 +333,9 @@ def shared_validation_image(pins):
     image_sha = pins.get("sha256")
     if not isinstance(image_sha, str) or not re.fullmatch(r"[a-f0-9]{64}", image_sha):
         raise RoutingError("ordinary validation image digest is invalid")
-    image = ROOT / "images" / f"sha256-{image_sha}.qcow2"
-    manifest = ROOT / "images" / f"sha256-{image_sha}.manifest.json"
+    directory = ROOT / "images" / ORDINARY_GENERATION_NAMESPACE / f"sha256-{image_sha}"
+    image = directory / f"sha256-{image_sha}.qcow2"
+    manifest = directory / f"sha256-{image_sha}.manifest.json"
     if image.name != f"sha256-{image_sha}.qcow2":
         raise RoutingError("ordinary validation image identifier is invalid")
     return image, image_sha, manifest
@@ -447,10 +450,11 @@ def require_root_ordinary_profile(route, *, lane, smoke, batch, expanded, prepar
 def read_trusted_validation_manifest(path):
     """Read a root-owned, immutable manifest beside a full-digest image."""
     path = Path(path)
-    if path.parent != ROOT / "images" or not re.fullmatch(
-        r"sha256-[a-f0-9]{64}\.manifest\.json", path.name
+    match = re.fullmatch(r"sha256-([a-f0-9]{64})\.manifest\.json", path.name)
+    if match is None or path.parent != (
+        ROOT / "images" / ORDINARY_GENERATION_NAMESPACE / f"sha256-{match[1]}"
     ):
-        raise RoutingError("validation manifest path is not full-digest addressed")
+        raise RoutingError("validation manifest is outside the exact ordinary generation")
     try:
         fleet_backend.VerifiedImageReceipt._check_path_security(path)
         descriptor = os.open(
@@ -494,10 +498,11 @@ def read_root_trusted_manifest(path):
     return read_trusted_validation_manifest(path)
 
 
-def require_root_image_maintenance_coordination(state=None, image=None, image_sha=None):
-    """Require the support checkout's attested shared lock already held at admission."""
+def require_root_image_maintenance_coordination(state, image, image_sha):
+    """Require the exact write-once qualification before ordinary reservation."""
     try:
         from runner_fleet.image_maintenance import ImageMaintenance
+        from runner_fleet.ordinary_generation import verify_admission
 
         maintenance = ImageMaintenance.production()
         with maintenance.locked(
@@ -505,10 +510,7 @@ def require_root_image_maintenance_coordination(state=None, image=None, image_sh
             participant="dispatcher",
             participant_path=Path(__file__),
         ):
-            if state is not None and image is not None and image_sha is not None:
-                maintenance.verify_references(
-                    state.all_resources(), image, image_sha, forbid_target=False
-                )
+            verify_admission(maintenance, state.all_resources(), image, image_sha)
     except (ImportError, OSError, ValueError, RuntimeError) as error:
         raise RoutingError("shared image maintenance coordination is unverified") from error
 
