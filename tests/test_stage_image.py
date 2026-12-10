@@ -13,7 +13,10 @@ import unittest
 from unittest.mock import patch
 
 from tools.runner_fleet.image_maintenance import ImageMaintenance, ImageMaintenanceError
-from tools.runner_fleet.stage_image import PINNED_DONOR_PINS, stage_image
+from tools.runner_fleet.stage_image import (
+    DONOR, DONOR_MANIFEST, DONOR_MODE, PINNED_DONOR_PINS, VAULT, pool_headroom_bytes,
+    stage_image, verify_production_inputs,
+)
 from tools.runner_fleet.state import State
 from tests.test_image_maintenance import _policy_file
 
@@ -64,6 +67,33 @@ class StageImageTests(unittest.TestCase):
         self.assertEqual(json.loads(manifest.read_text()), {"candidate_path": str(image), **self.pins})
         self.assertEqual(self.source.read_bytes(), self.content)
         self.assertEqual(self.source.stat().st_ino, self.source.lstat().st_ino)
+
+    def test_production_only_accepts_the_pinned_root_owned_vault_pair(self):
+        with (
+            patch("tools.runner_fleet.stage_image._trusted_parent") as parent,
+            patch.object(ImageMaintenance, "immutable_file", return_value=True) as seal,
+        ):
+            verify_production_inputs(DONOR, DONOR_MANIFEST, 0)
+            parent.assert_called_once_with(VAULT, VAULT, 0)
+            seal.assert_called_once_with(DONOR, 0, mode=DONOR_MODE)
+            with self.assertRaisesRegex(ImageMaintenanceError, "exact protected vault pair"):
+                verify_production_inputs(self.source, DONOR_MANIFEST, 0)
+            seal.return_value = False
+            with self.assertRaisesRegex(ImageMaintenanceError, "lacks immutable"):
+                verify_production_inputs(DONOR, DONOR_MANIFEST, 0)
+
+    def test_live_thin_pool_counters_require_both_data_and_metadata(self):
+        def observed(data, metadata):
+            return json.dumps({"report": [{"lv": [{
+                "lv_size": "104857600", "data_percent": data, "metadata_percent": metadata,
+            }]}]})
+        with patch("tools.runner_fleet.stage_image.subprocess.check_output") as observe:
+            observe.return_value = observed("75", "10")
+            self.assertEqual(pool_headroom_bytes(), 26214400)
+            for meta in ("", "80", "NaN"):
+                observe.return_value = observed("75", meta)
+                with self.assertRaises(ImageMaintenanceError):
+                    pool_headroom_bytes()
 
     def test_wrong_manifest_or_corrupt_donor_never_publishes(self):
         bad = dict(self.pins)

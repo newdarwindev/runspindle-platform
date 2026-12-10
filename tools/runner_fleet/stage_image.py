@@ -17,12 +17,14 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .image_maintenance import ImageMaintenance, ImageMaintenanceError, sha256_file
+from .image_maintenance import ImageMaintenance, ImageMaintenanceError, _trusted_parent, sha256_file
 from .state import State
 
 ROOT = Path("/var/lib/runspindle-fleet")
-DONOR = ROOT / "images/candidate-45811b5b28f5.qcow2"
-DONOR_MANIFEST = ROOT / "images/candidate-45811b5b28f5.manifest.json"
+VAULT = Path("/srv/runspindle-capacity-20261115/validation-images")
+DONOR = VAULT / "candidate-45811b5b28f5.qcow2"
+DONOR_MANIFEST = VAULT / "candidate-45811b5b28f5.manifest.json"
+DONOR_MODE = 0o440
 LEDGER = Path("/home/standard/.local/state/runspindle-fleet")
 DONOR_SHA256 = "a5db32338fd6721c53e5b5078d82220c4186181a25da28b6aee726787f632cd0"
 PINNED_DONOR_PINS = {
@@ -42,14 +44,18 @@ def pool_headroom_bytes() -> int:
     result = subprocess.check_output(
         [
             "lvs", "--reportformat", "json", "--units", "b", "--nosuffix",
-            "-o", "lv_size,data_percent", "pve/data",
+            "-o", "lv_size,data_percent,metadata_percent", "pve/data",
         ],
         text=True,
     )
     row, = json.loads(result)["report"][0]["lv"]
-    used = float(row["data_percent"])
-    size = int(row["lv_size"])
-    if size <= 0 or not 0 <= used < 100:
+    try:
+        used = float(row["data_percent"])
+        metadata = float(row["metadata_percent"])
+        size = int(row["lv_size"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise ImageMaintenanceError("live thin-pool counters are missing") from error
+    if size <= 0 or not 0 <= used < 100 or not 0 <= metadata < 80:
         raise ImageMaintenanceError("thin-pool headroom observation is invalid")
     return int(size * (1 - used / 100))
 
@@ -62,6 +68,14 @@ def require_stage_headroom(images_dir: Path, source_bytes: int, *,
         raise ImageMaintenanceError("image staging would breach filesystem or thin-pool reserve")
     return {"required_bytes": required, "filesystem_free_bytes": filesystem_free,
             "thin_pool_free_bytes": thin_pool_free}
+
+
+def verify_production_inputs(source: Path, manifest: Path, owner_uid: int) -> None:
+    if (source, manifest) != (DONOR, DONOR_MANIFEST):
+        raise ImageMaintenanceError("donor inputs are not the exact protected vault pair")
+    _trusted_parent(VAULT, VAULT, owner_uid)
+    if not ImageMaintenance.immutable_file(source, owner_uid, mode=DONOR_MODE):
+        raise ImageMaintenanceError("standalone donor lacks immutable root custody")
 
 
 def _stamp(info: os.stat_result) -> tuple[int, ...]:
@@ -181,10 +195,9 @@ def stage_image(
         destination = maintenance.trusted_root / "images" / destination.name
         manifest_destination = maintenance.trusted_root / "images" / manifest_destination.name
         images_dir = destination.parent
-    if source.parent != images_dir or donor_manifest.parent != maintenance.trusted_root / "images":
-        if not maintenance.test_only:
-            raise ImageMaintenanceError("donor inputs are outside approved custody paths")
     with maintenance.locked(exclusive=True, participant="stage_image"):
+        if not maintenance.test_only:
+            verify_production_inputs(source, donor_manifest, maintenance.owner_uid)
         _read_pinned_manifest(
             donor_manifest,
             source,
@@ -192,10 +205,6 @@ def stage_image(
             owner_uid=maintenance.owner_uid,
             require_immutable=not maintenance.test_only,
         )
-        if not maintenance.test_only and not maintenance.immutable_file(
-            source, maintenance.owner_uid
-        ):
-            raise ImageMaintenanceError("standalone donor lacks immutable root custody")
         rows = state.all_resources()
         maintenance.verify_references(
             rows, destination, pins["sha256"], forbid_target=False

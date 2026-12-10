@@ -122,7 +122,7 @@ def _acl_free(path: Path) -> bool:
         raise ImageMaintenanceError("image custody metadata unavailable") from error
 
 
-def _immutable_regular(path: Path, owner_uid: int) -> bool:
+def _immutable_regular(path: Path, owner_uid: int, *, mode: int = 0o400) -> bool:
     try:
         descriptor = os.open(
             path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
@@ -137,7 +137,7 @@ def _immutable_regular(path: Path, owner_uid: int) -> bool:
             return (
                 stat.S_ISREG(before.st_mode)
                 and before.st_uid == owner_uid
-                and stat.S_IMODE(before.st_mode) == 0o400
+                and stat.S_IMODE(before.st_mode) == mode
                 and before.st_nlink == 1
                 and flags & 0x00000010 != 0
                 and _stamp(before) == _stamp(after) == _stamp(named)
@@ -212,8 +212,8 @@ class ImageMaintenance:
         self.source_root = source_root or Path(__file__).resolve().parent
 
     @staticmethod
-    def immutable_file(path: Path, owner_uid: int = 0) -> bool:
-        return _immutable_regular(Path(path), owner_uid)
+    def immutable_file(path: Path, owner_uid: int = 0, *, mode: int = 0o400) -> bool:
+        return _immutable_regular(Path(path), owner_uid, mode=mode)
 
     @staticmethod
     def seal_file(path: Path, owner_uid: int, mode: int = 0o400) -> list[int]:
