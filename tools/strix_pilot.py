@@ -1857,7 +1857,9 @@ def require_checkout_smoke_lane(route, branch, smoke):
         raise RoutingError("exact smoke ref changed")
 
 
-def run(args, *, core_transition=None):
+def run(args, *, core_transition=None, serial_claim_gate=None):
+    if serial_claim_gate is not None and core_transition is None:
+        raise RoutingError("a claim gate cannot alter the legacy worker")
     # No public CLI flag or watcher injection: only the reviewed separate
     # launcher may supply this candidate; ordinary call sites remain v1.
     if socket.gethostname().split(".")[0] != "kali-strix1":
@@ -1991,6 +1993,10 @@ def run(args, *, core_transition=None):
     try:
         batch = getattr(args, "batch", None)
         with (nullcontext() if batch else state.lock()), ExitStack() as admission:
+            if serial_claim_gate is not None:
+                if batch:
+                    raise RoutingError("a claim gate requires the original serial manager lock")
+                serial_claim_gate()  # no resource admission before authenticated root reply
             manager_stopped()
             if batch:
                 lock = admission.enter_context((STATE_DIRECTORY / "direct-admission.lock").open("a"))

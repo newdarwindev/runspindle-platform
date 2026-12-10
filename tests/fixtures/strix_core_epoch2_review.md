@@ -94,3 +94,28 @@ observations; one synthetic physical SQLite reservation; old claimed auth_2
 and unverified retention fail closed; real sealed archive check and released
 fixture row; original v1 readback and old epoch evidence preserved; no active
 selector after scratch-only withdrawal. No QEMU or GitHub API is launched.
+
+## Source-only successor: proof before claim on shared manager lock
+
+An idle database is not lock ownership. A normal watcher may acquire
+`manager.lock` for cleanup or candidate checks without leaving an active row.
+The temporary supervisor's own lock is a different inode. The previous
+production E2 marker remains spent and must never be cleared or reissued.
+
+The draft successor makes the same worker acquire and keep the original
+custody→manager lock, then pause before resource admission. Linux
+`SCM_CREDENTIALS` binds the request to the supervisor's actual reduced child;
+the supervisor checks reviewed device/inode ownership and its exact
+WRITE/FLOCK entry in `/proc/locks`. Only then does it write the durable
+no-replace marker and acknowledge over the private socket. No parent lock
+is handed to the worker, no lock is released and reacquired between proof
+and admission, and there is no retry. Channel loss before authorization or
+the wrong PID/inode leaves the marker absent. Ambiguity after a durable
+marker remains consumed and no acknowledgement means no worker admission.
+
+The source tests use real independent processes, kernel credentials and
+scratch FLOCKs (a competing lock rejects before claim; a genuine live holder
+receives one acknowledgement; nonholder and stale identity fail). This
+draft is not an installer or a renewed production authority. Its new worker
+source and reviewed manager-lock identity would require separately qualified
+protected custody and a new explicit release; it cannot replace E2.

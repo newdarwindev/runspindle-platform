@@ -26,7 +26,7 @@ if __name__ == "__main__":
     sys.path[:0] = [str(SOURCE), str(Path("/opt/runspindle-fleet/tools"))]
 
 
-from tools import strix_core_one_job as custody, strix_core_serial_route as scope
+from tools import strix_core_one_job as custody, strix_core_serial_route as scope, strix_manager_claim as gate
 from tools import strix_core_custody_launcher as startup, strix_pilot as worker
 from tools.runner_fleet.github_jobs import Route
 
@@ -36,6 +36,7 @@ ARCHIVED_EPOCH = Path("/var/lib/runspindle-fleet/images/dispatcher-transition-v2
 ACTIVE = Path("/opt/runspindle-fleet/custody-v2-epoch2/active-core-transition.json")
 SELECTOR = ARCHIVED_EPOCH.with_name("dispatcher-transition-epoch2") / "selection.json"
 OLD_CLAIM = scope.ONE_SHOT_CLAIM
+MANAGER = Path("/home/standard/.local/state/runspindle-fleet/manager.lock")
 FLOWS = Route(scope.REPOSITORY,scope.REPOSITORY_ID,scope.WORKFLOW,scope.WORKFLOW_BLOB)
 
 
@@ -47,11 +48,14 @@ def require(ok, why):
 def review(raw):
     v = json.loads(raw)
     require(type(v) is dict and raw==scope.canonical(v) and set(v)=={
-        "epoch","target","activation_sha256","selector_sha256","source_closure"}, "malformed epoch-2 plan")
+        "epoch","target","activation_sha256","selector_sha256","source_closure","manager_lock_identity"}, "malformed epoch-2 plan")
     require(type(v["epoch"]) is int and v["epoch"]==2 and v["target"]==TARGET
        and all(custody.digest(v[k]) for k in ("activation_sha256","selector_sha256")), "epoch target differs")
     require(type(v["source_closure"]) is dict and str(SCRIPT) in v["source_closure"]
        and 20<len(v["source_closure"])<=256, "incomplete measured epoch source closure")
+    mgr=v["manager_lock_identity"]
+    require(type(mgr) is list and len(mgr)==5 and all(type(i) is int and i>=0 for i in mgr),
+            "invalid independently reviewed manager lock identity")
     return v
 
 
@@ -70,6 +74,7 @@ def installation(plan_sha):
                 and "system.posix_acl_access" not in os.listxattr(p) and not p.is_symlink() and p.is_file() and not p.read_bytes(),"untrusted epoch package marker")
         else:
             custody.read_pin(p,pin)
+    require(gate.manager_identity(MANAGER)==plan["manager_lock_identity"],"manager lock identity differs")
     old=custody.read_pin(OLD_CLAIM,scope.SPENT_CLAIM_SHA)
     scope.spent_scope(old)
     require(not HELD.exists() and not HELD.is_symlink(),"epoch-2 first attempt already consumed")
@@ -121,7 +126,7 @@ def exact_observations():
     return run,rows,inventory
 
 
-def service_child(mode, plan, claim_raw):
+def service_child(mode, plan, claim_raw, root_channel=None):
     require(os.geteuid()==pwd.getpwnam("standard").pw_uid
             and grp.getgrnam("runspindle-fleet").gr_gid in os.getgroups(),"wrong legacy worker service identity")
     startup.prepare_worker_startup_imports(custody.read_pin)
@@ -153,7 +158,10 @@ def service_child(mode, plan, claim_raw):
     if mode=="observe":
         return scope.canonical({"job_id":selected})
     require(mode=="launch","unsupported child entry")
-    return worker.run(args,core_transition=state)
+    require(root_channel is not None,"serial claim channel absent")
+    plan_sha=sha256(scope.canonical(plan)).hexdigest()
+    return worker.run(args,core_transition=state,
+        serial_claim_gate=lambda: gate.check_before_admission(root_channel,plan_sha))
 
 
 def child(mode,plan,claim_raw):
@@ -169,6 +177,32 @@ def child(mode,plan,claim_raw):
             stdout=subprocess.PIPE if mode=="observe" else None)
 
 
+def launch_locked(plan, old, plan_sha):
+    """The existing worker acquires/retains the exact manager lock before claim."""
+    u=pwd.getpwnam("standard");g=grp.getgrnam("runspindle-fleet").gr_gid
+    env={"HOME":u.pw_dir,"USER":u.pw_name,"PATH":"/usr/bin:/bin","LANG":"C.UTF-8","GH_PROMPT_DISABLED":"1"}
+    parent,peer=gate.channel_pair()
+    with parent,peer:
+        argv=["/usr/bin/python3","-I","-B",str(SCRIPT),"launch",str(peer.fileno())]
+        with subprocess.Popen(argv,stdin=subprocess.PIPE,env=env,cwd="/",user=u.pw_uid,
+                              group=u.pw_gid,extra_groups=[g],pass_fds=(peer.fileno(),)) as p:
+            peer.close()
+            try:
+                p.stdin.write(scope.canonical({"plan":plan,"prior_claim":old.decode("ascii")}))
+                p.stdin.close()
+                gate.authorizes(parent,pid=p.pid,uid=u.pw_uid,gid=u.pw_gid,path=MANAGER,
+                    expected=plan["manager_lock_identity"],scope_digest=plan_sha,
+                    create_claim=lambda: mark_once(ROOT,plan_sha,TARGET))
+            finally:
+                # If missing/spoofed/no lock or child death, there is no ack.
+                # The child will refuse before reservation and release its lock.
+                parent.close()
+            code=p.wait()
+            if code:
+                raise subprocess.CalledProcessError(code,argv)
+            return code
+
+
 def supervise(plan_sha):
     require(os.geteuid()==0,"operator supervisor requires root")
     plan=installation(plan_sha)
@@ -177,10 +211,10 @@ def supervise(plan_sha):
         scope.spent_scope(old)
         observed=json.loads(child("observe",plan,old).stdout)
         require(installation(plan_sha)==plan,"approved epoch changed before attempt")
-        mark_once(ROOT,plan_sha,observed["job_id"])
-        # No discovery loop or automatic repeat. Any ambiguous exit leaves
-        # the marker in place, and cleanup requires independent readback.
-        return child("launch",plan,old).returncode
+        require(observed=={"job_id":TARGET},"observed task differs")
+        # No loop or retry: the launch child, not this observer,
+        # proves it owns the kernel lock before the one marker write.
+        return launch_locked(plan,old,plan_sha)
 
 
 def main(argv):
@@ -190,7 +224,7 @@ def main(argv):
     if len(argv)==2 and argv[0]=="run-first":
         return supervise(argv[1])
     if len(argv)==2 and argv[0] in ("observe","launch"):
-        custody.require_root_channel(int(argv[1]))
+        custody.require_root_channel(os.dup(int(argv[1])))
         raw=sys.stdin.buffer.read(1_048_576)
         request=json.loads(raw)
         require(type(request) is dict and set(request)=={"plan","prior_claim"} and raw==scope.canonical(request),
@@ -198,7 +232,8 @@ def main(argv):
         plan=review(scope.canonical(request["plan"]))
         old=request["prior_claim"].encode("ascii")
         scope.spent_scope(old)
-        value=service_child(argv[0],plan,old)
+        with socket.socket(fileno=int(argv[1])) as channel:
+            value=service_child(argv[0],plan,old,channel if argv[0]=="launch" else None)
         if argv[0]=="observe":
             sys.stdout.buffer.write(value);return 0
         return value
