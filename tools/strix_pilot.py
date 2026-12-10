@@ -29,7 +29,7 @@ from uuid import uuid4
 from tools.runner_fleet import backend as fleet_backend
 from tools.runner_fleet.exact_smoke import (Smoke, IMAGE_PATH as SMOKE_IMAGE_PATH,
     IMAGE_SHA as SMOKE_IMAGE_SHA, MANIFEST as SMOKE_MANIFEST)
-from tools.runner_fleet.direct_routing import enroll_job, queued_jobs
+from tools.runner_fleet.direct_routing import CORE_SHARD_NAMES, enroll_job, queued_jobs
 from tools.runner_fleet.ephemeral_registration import LABEL, configure, start_listener
 from tools.runner_fleet.preparation_hold import PreparationDeferral, PreparationHold
 from tools.runner_fleet.github_jobs import DEMO, DIRECT_REPOSITORIES, LAB, NEXT, Route, RoutingError, inventory
@@ -1655,11 +1655,26 @@ def require_platform_boot_binding(read_api, route, job, manifest, image_sha):
         raise RoutingError(why) from None
 
 
+def ordinary_image_contract_job(route, job_name):
+    if isinstance(job_name, str):
+        if job_name in ORDINARY_IMAGE_JOB_NAMES:
+            return job_name
+        if (
+            route.repository == "newdarwindev/runspindle-core"
+            and is_shared_validation_route(route)
+            and job_name in CORE_SHARD_NAMES
+        ):
+            # Core's approved auth jobs feed mutation_2. Reuse only its
+            # sealed image contract; leave job routing and labels untouched.
+            return "validation / mutation_2"
+    raise RoutingError("unsupported shared image validation job")
+
+
 def read_ordinary_validation_policy(read_api, route, job):
     if not is_shared_validation_route(route):
         return None
-    if job.get("name") not in ORDINARY_IMAGE_JOB_NAMES:
-        raise RoutingError("unsupported shared image validation job")
+    job_name = job.get("name")
+    contract_job = ordinary_image_contract_job(route, job_name)
     head = job.get("head_sha")
     if not isinstance(head, str) or not re.fullmatch(r"[a-f0-9]{40}", head):
         raise RoutingError("validation job is missing an exact head SHA")
@@ -1684,8 +1699,16 @@ def read_ordinary_validation_policy(read_api, route, job):
         if blob != row.get("sha"):
             raise ValueError("validation policy blob does not match")
         policy = json.loads(content)
+        if contract_job != job_name and (
+            not isinstance(policy, dict)
+            or type(policy.get("schema_version")) is not int
+            or policy["schema_version"] != 1
+            or not isinstance(policy.get("partitions"), dict)
+            or not policy["partitions"].get("mutation_2")
+        ):
+            raise ValueError("Core auth shards require the shared mutation_2 image policy")
         from tools.runner_fleet.job_image_pin import normalize_validation_image_pins
-        pins = normalize_validation_image_pins(policy, job.get("name"))
+        pins = normalize_validation_image_pins(policy, contract_job)
         return policy, pins
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise RoutingError("unverified exact-head shared image contract") from exc
@@ -1698,7 +1721,9 @@ def require_ordinary_validation_binding(read_api, route, job, manifest, image_sh
     policy, pins = selected
     from tools.runner_fleet.job_image_pin import verify_shared_validation_image
     try:
-        verify_shared_validation_image(policy, job.get("name"), manifest, image_sha)
+        verify_shared_validation_image(
+            policy, ordinary_image_contract_job(route, job.get("name")), manifest, image_sha,
+        )
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise RoutingError("exact-head validation image does not match its eight pins") from exc
     return pins
