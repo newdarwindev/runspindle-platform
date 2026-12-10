@@ -1,8 +1,6 @@
 # Draft: versioned Strix dispatcher custody transition
 
-This is the **offline contract only**. It does not modify the existing CI entrypoint,
-reservation implementation, installed helper, host policy, image, manifest, lock,
-or original immutable qualification.json. It does not establish live admission.
+This is **source-only integration**, verified with disposable data. It adds an opt-in worker path with a paired reservation implementation in the custody-support draft; no bootstrap activates either. No installed helper, host policy, image, manifest, lock, or original immutable qualification receipt changes. This does not establish live qualification.
 
 ## Problem and trust model
 
@@ -49,3 +47,7 @@ and repeat with python3 -O -B. Successful fixtures do not constitute live
 qualification or approval to change protected files.
 
 The fixture driver `python3 -B -m tests.strix_custody_v1_gate_fixture /path/to/exact-custody-support-checkout` exercises the actual v1 checks with throwaway files. It requires `ca221100fa41117f9d8e1b98b05acef885b0e7ff`, which contains the genuine protected custody and State reservation code. It validates the same bytes through both paths, verifies rejection of an alternative dispatcher and alias, and uses the genuine fixture receipt for the v2 data-only comparison. Root ownership and immutable operations are represented through the existing test-only seams. No guest is launched. Repeat under `python3 -O -B`.
+
+## Paired integration fixture
+
+Use exact custody-support commit `07b2fdd7555c593e93c5eb57c02d60aacdaef547` (base `ca221100fa41117f9d8e1b98b05acef885b0e7ff`) and run `python3 -B -m tests.strix_custody_v2_gate_fixture /path/to/paired-support`, and again with `-O`. It matches two actual code entrypoints with one disposable ledger, scope, selector and original sealed receipt. Tests prove valid exact evidence and reject missing files, changed selector, a separate otherwise valid selector between checks, wrong repository/run/attempt/workflow/head/job, an alias and an extra serial slot. Returning to v1 is explicit and verifies the original attested dispatcher only.

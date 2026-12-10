@@ -498,12 +498,18 @@ def read_root_trusted_manifest(path):
     return read_trusted_validation_manifest(path)
 
 
-def require_root_image_maintenance_coordination(state, image, image_sha):
+def require_root_image_maintenance_coordination(state, image, image_sha, job=None):
     """Require the exact write-once qualification before ordinary reservation."""
     try:
         from runner_fleet.image_maintenance import ImageMaintenance
         from runner_fleet.ordinary_generation import verify_admission
 
+        gate = getattr(state, "ordinary_custody_transition", None)
+        if gate is not None:
+            from runner_fleet.custody_transition_gate import TransitionGate
+            if type(gate) is not TransitionGate:
+                raise ValueError("unrecognized ordinary custody transition")
+            return gate.worker(state, image, image_sha, Path(__file__), job)
         maintenance = ImageMaintenance.production()
         with maintenance.locked(
             exclusive=False,
@@ -1774,10 +1780,12 @@ def preflight_root_image(read_api, route, job, manifest, image, image_sha):
     return preflight_shared_validation_image(read_api, route, job, manifest, image, image_sha, pins)
 
 
-def reserve_direct_job(state, job, details, reservation, image_receipt=None):
+def reserve_direct_job(state, job, details, reservation, image_receipt=None, custody_proof=None):
     """Recheck a Root image path identity immediately before consuming capacity."""
     if image_receipt is not None:
         image_receipt.check_identity()
+    if custody_proof is not None:
+        return state.reserve(job, details=details, custody_proof=custody_proof, **reservation)
     return state.reserve(job, details=details, **reservation)
 
 
@@ -2129,9 +2137,16 @@ def run(args):
                     shared_image_receipt.check_identity()
                 except (OSError, ValueError) as error:
                     raise RoutingError("shared sealed image preflight failed") from error
-                require_root_image_maintenance_coordination(
-                    state, image, image_sha
-                )
+                if getattr(state, "ordinary_custody_transition", None) is not None:
+                    from runner_fleet.custody_transition_gate import job_identity
+                    custody_proof = require_root_image_maintenance_coordination(
+                        state, image, image_sha, job_identity(job, args.run_id, route.workflow_id, route.repository),
+                    )
+                else:
+                    require_root_image_maintenance_coordination(state, image, image_sha)
+                    custody_proof = None
+            else:
+                custody_proof = None
             reservation = {"capacity": 4 if mixed else 3, "eligible_slots": (slot,)} if expanded and batch else {}
             resource = reserve_direct_job(state, job | {"repository": repo.removeprefix("newdarwindev/")}, {
                 "isolated_direct_pilot": True, "image_path": str(image),
@@ -2141,7 +2156,9 @@ def run(args):
                 "workflow_id": route.workflow_id if route else None,
                 **({"guest_disk_gib": guest_disk_gib} if current_disk_extra else {}),
                 **({"guest_disk_gib": CORE_SEED_DISK_GIB} if core_seed else {}),
-            }, reservation, shared_image_receipt)
+            }, reservation, shared_image_receipt, **(
+                {"custody_proof": custody_proof} if custody_proof is not None else {}
+            ))
             slot, identity, name = resource["slot"], resource["id"], resource["runner_name"]
             if compact:
                 compact_identity = identity
