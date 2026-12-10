@@ -78,6 +78,57 @@ class ManagerClaimTests(unittest.TestCase):
                 a.close()
                 os.waitpid(pid,0)
 
+    def test_exit_before_ownership_verification_refuses_without_claim(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=Path(folder)/"manager.lock";path.touch()
+            pid=None
+            a,b=gate.channel_pair()
+            with a,b:
+                pid=os.fork()
+                if pid==0:
+                    a.close()
+                    with path.open("ab") as lock:
+                        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                        b.sendall(gate.raw({"gate":"held-manager-lock","plan_sha256":"a"*64}))
+                    b.close()
+                    os._exit(0)
+                b.close()
+                os.waitpid(pid,0)  # verified exit; the earlier packet can still be buffered
+                with self.assertRaisesRegex(gate.Refused,"kernel does not show"):
+                    gate.authorizes(a,pid=pid,uid=os.getuid(),gid=os.getgid(),path=path,
+                        expected=gate.manager_identity(path),scope_digest="a"*64,timeout=5,
+                        create_claim=lambda:self.fail("dead worker consumed claim"))
+
+    def test_death_after_kernel_check_before_ack_is_ambiguous_and_spent(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root=Path(folder); path=root/"manager.lock";path.touch()
+            marker=root/"claim"
+            a,b=gate.channel_pair()
+            read,write=os.pipe()
+            with a,b:
+                pid=os.fork()
+                if pid==0:
+                    a.close();os.close(write)
+                    with path.open("ab") as lock:
+                        fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+                        b.sendall(gate.raw({"gate":"held-manager-lock","plan_sha256":"a"*64}))
+                        os.read(read,1) # deliberately die after supervisor checked kernel
+                    b.close()
+                    os._exit(0)
+                b.close();os.close(read)
+                def durable_marker():
+                    os.write(write,b"x")
+                    os.close(write)
+                    os.waitpid(pid,0)
+                    with marker.open("xb") as out:
+                        out.write(b"permanently spent")
+                    return "b"*64
+                with self.assertRaises(BrokenPipeError):
+                    gate.authorizes(a,pid=pid,uid=os.getuid(),gid=os.getgid(),path=path,
+                                    expected=gate.manager_identity(path),scope_digest="a"*64,
+                                    create_claim=durable_marker,timeout=5)
+            self.assertEqual(marker.read_bytes(),b"permanently spent")
+
     def test_stale_named_lock_or_process_not_equivalent(self):
         with tempfile.TemporaryDirectory() as folder:
             p=Path(folder)/"manager.lock";p.touch()

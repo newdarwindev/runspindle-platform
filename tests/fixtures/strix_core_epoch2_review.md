@@ -109,9 +109,13 @@ the supervisor checks reviewed device/inode ownership and its exact
 WRITE/FLOCK entry in `/proc/locks`. Only then does it write the durable
 no-replace marker and acknowledge over the private socket. No parent lock
 is handed to the worker, no lock is released and reacquired between proof
-and admission, and there is no retry. Channel loss before authorization or
-the wrong PID/inode leaves the marker absent. Ambiguity after a durable
-marker remains consumed and no acknowledgement means no worker admission.
+and admission, and there is no retry. A child exit visible before kernel ownership verification, contention, or
+the wrong PID/inode leaves the marker absent. There is no atomic operation
+spanning the kernel observation, process death and durable file creation.
+If the child dies after the supervisor verifies ownership but before the
+marker or acknowledgement, the supervisor may still write the marker. If
+it does, preserve it as spent even if no worker received the acknowledgement.
+Without acknowledgement the worker must not admit a guest.
 
 The source tests use real independent processes, kernel credentials and
 scratch FLOCKs (a competing lock rejects before claim; a genuine live holder
