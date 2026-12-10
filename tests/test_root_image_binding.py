@@ -399,7 +399,7 @@ class RootImageBindingTest(unittest.TestCase):
                     (strix_pilot, "mixed_slots_enabled", lambda: False),
                     (strix_pilot, "enabled_flag", lambda path: False),
                     (strix_pilot.subprocess, "check_output", lambda argv, **kw: (
-                        "80307dc686b2a9773547e77b882b17cfc584cc49\n"
+                        "1d162bb7dc6bba9536122deddd0d56bfb4ec0190\n"
                         if argv[-2] == "rev-parse" else ""
                     )),
                     (strix_pilot, "api", api),
