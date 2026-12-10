@@ -1,0 +1,22 @@
+{
+  "schema_version": 1,
+  "policy": "Augment only the existing repository and workflow tuples. Do not substitute pin, signing, runner, or isolation policy.",
+  "revisions": [
+    {
+      "repository": "newdarwindev/runspindle-core",
+      "workflow_id": 417698608,
+      "workflow_path": ".github/workflows/validation.yml",
+      "reviewed_head": "8fd353625fb7724ae0aadd4b6ff16a36b4b3c898",
+      "additional_workflow_blob": "744358f5cf2653f7bb39d38323b9331271967e7d",
+      "review_summary": "Post-success coverage summary only; required gates and runner selectors unchanged."
+    },
+    {
+      "repository": "newdarwindev/runspindle-host",
+      "workflow_id": 417698603,
+      "workflow_path": ".github/workflows/validation.yml",
+      "reviewed_head": "ae31618e7cddb6a72d933c2a3236b4b2d63cbe0b",
+      "additional_workflow_blob": "244fc947a89a5fe03e04bc1a761842647da24148",
+      "review_summary": "Four mutation partitions in two jobs; all four individual receipts still needed by the aggregate."
+    }
+  ]
+}
