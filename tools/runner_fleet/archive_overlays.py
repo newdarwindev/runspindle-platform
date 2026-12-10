@@ -29,7 +29,7 @@ else:  # Installed at /usr/local/libexec and launched with Python isolated mode.
     from tools.runner_fleet.state import State
 
 ROOT = Path("/var/lib/runspindle-fleet")
-LEDGER = Path.home() / ".local/state/runspindle-fleet"
+LEDGER = Path("/home/standard/.local/state/runspindle-fleet")
 RECEIPTS = Path("/srv/builds/strix-overlay-retention")
 ADAPTER = Path("/usr/local/libexec/runspindle-strix-archive-overlays.py")
 LEGACY = Path(
@@ -39,6 +39,7 @@ SERVICE = "runspindle-strix-overlay-retention.service"
 LEGACY_SHA256 = "1da0eda10e97de31663a26ee9c432e0833cf507e8c96aaa66973d8131441fb41"
 DONOR = ROOT / "images/candidate-45811b5b28f5.qcow2"
 DONOR_SHA256 = "a5db32338fd6721c53e5b5078d82220c4186181a25da28b6aee726787f632cd0"
+STAGED_ROOT = ROOT / "images" / f"sha256-{DONOR_SHA256}.qcow2"
 ALTERNATE = ROOT / "images/demo-prepared-e7782d0f0083.qcow2"
 ALTERNATE_SHA256 = "e7782d0f00834394fd7ce16b003657c7b5193a66049bb2a6b2d9fc104fe28b1a"
 RECEIPT_FIELDS = {
@@ -150,7 +151,9 @@ class ArchiveAdapter:
         self.receipt_root = Path(receipt_root)
         self.legacy = Path(legacy)
         self.decompress = decompress
-        self.allowed_backings = allowed_backings or ((DONOR, DONOR_SHA256), (ALTERNATE, ALTERNATE_SHA256))
+        self.allowed_backings = allowed_backings if allowed_backings is not None else (
+            (DONOR, DONOR_SHA256), (STAGED_ROOT, DONOR_SHA256), (ALTERNATE, ALTERNATE_SHA256)
+        )
         self.legacy_executor = legacy_executor
         self.legacy_sha256 = legacy_sha256
 
@@ -299,11 +302,33 @@ class ArchiveAdapter:
         if self.legacy_executor is not None:
             self.legacy_executor(self)
             return
-        module = runpy.run_path(str(self.legacy))
-        module["ROOT"] = self.root
-        module["LEDGER"] = self.state.directory / "fleet.sqlite"
-        module["RECEIPTS"] = self.receipt_root
-        original_archive = module["archive_overlay"]
+        loaded = runpy.run_path(str(self.legacy))
+        main = loaded["main"]
+        # run_path returns a copy; the legacy functions resolve names in
+        # their defining namespace, not the mapping returned by run_path.
+        namespace = main.__globals__
+        original_archive = namespace["archive_overlay"]
+        original_backings = namespace.get("backing_images")
+        if original_archive is not loaded["archive_overlay"] or original_archive.__globals__ is not namespace:
+            raise ImageMaintenanceError("legacy writer does not share the verified entrypoint namespace")
+        namespace.update(
+            FLEET=self.root,
+            LEDGER=self.state.directory / "fleet.sqlite",
+            RECEIPTS=self.receipt_root,
+        )
+
+        def protected_backings(binding):
+            if (
+                isinstance(binding, dict)
+                and (binding.get("base_path"), binding.get("base_sha256")) == (str(STAGED_ROOT), DONOR_SHA256)
+                and (STAGED_ROOT, DONOR_SHA256) in self.allowed_backings
+                and "base_ancestor" not in binding
+            ):
+                return (binding,)
+            return original_backings(binding)
+
+        if original_backings is not None:
+            namespace["backing_images"] = protected_backings
 
         # The installed writer unlinks the source immediately after writing its
         # receipt. Defer only that retained overlay unlink until the adapter has
@@ -322,9 +347,7 @@ class ArchiveAdapter:
                     return
                 super().unlink(missing_ok=missing_ok)
 
-        module["Path"] = DeferredPath
-        module["main"].__globals__["Path"] = DeferredPath
-        module["archive_overlay"].__globals__["Path"] = DeferredPath
+        namespace["Path"] = DeferredPath
 
         def protected_archive(path, info, binding, output_budget, _requested_path):
             identity = path.parents[1].name
@@ -337,11 +360,11 @@ class ArchiveAdapter:
                 raise RuntimeError("Build-volume archive headroom is below the retained reserve")
             return original_archive(path, info, binding, output_budget, target)
 
-        module["archive_overlay"] = protected_archive
+        namespace["archive_overlay"] = protected_archive
         old_argv = sys.argv
         try:
             sys.argv = [str(self.legacy), "--apply"]
-            module["main"]()
+            main()
         finally:
             sys.argv = old_argv
         # The caller immediately reconciles receipts under this same exclusive

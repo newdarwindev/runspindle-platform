@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -151,6 +152,59 @@ class ArchiveOverlayTests(unittest.TestCase):
         self.assertTrue(original.exists(), "legacy unlink must wait for durable receipt reconciliation")
         self.assertEqual(adapter._deferred_legacy_unlinks, (original,))
         state.db.close()
+
+    def test_unit_ledger_is_independent_of_root_home(self):
+        command = (
+            "from tools.runner_fleet.archive_overlays import verify_unit_text; "
+            f"verify_unit_text({UNIT_TEXT!r})"
+        )
+        subprocess.run(
+            [sys.executable, "-B", "-c", command],
+            env={**os.environ, "HOME": "/root"},
+            check=True,
+        )
+
+    def test_real_legacy_namespace_enforces_stage_binding_and_no_overwrite(self):
+        state, resource, _base, _base_sha, original, _overlay_sha, _dependency = self._fixture_retained_resource()
+        legacy = self.root / "legacy-writer.py"
+        staged = self.root / "images" / "exact-sha256.qcow2"
+        candidate = {"base_path": str(staged), "base_sha256": "1" * 64}
+        requested = original.with_suffix(".qcow2.zst")
+        canonical = self.receipts / f"{resource['id']}.qcow2.zst"
+        legacy.write_text(
+            "from pathlib import Path\n"
+            "def backing_images(binding): return ()\n"
+            "def archive_overlay(path, info, binding, budget, archive):\n"
+            "    archive.write_bytes(b'archive')\n"
+            "    path.unlink()\n"
+            "def main():\n"
+            f"    if LEDGER != Path({str(state.directory / 'fleet.sqlite')!r}): raise RuntimeError('LEDGER was not bound')\n"
+            f"    if RECEIPTS != Path({str(self.receipts)!r}): raise RuntimeError('RECEIPTS was not bound')\n"
+            f"    if FLEET != Path({str(self.root)!r}): raise RuntimeError('FLEET was not bound')\n"
+            f"    binding = {candidate!r}\n"
+            "    if backing_images(binding) != (binding,): raise RuntimeError('staged backing not accepted')\n"
+            "    if backing_images({**binding, 'base_ancestor': {}}): raise RuntimeError('staged backing with ancestor was accepted')\n"
+            f"    archive_overlay(Path({str(original)!r}), None, binding, 1024, Path({str(requested)!r}))\n"
+        )
+        adapter = ArchiveAdapter(
+            state, self.maintenance, root=self.root, receipt_root=self.receipts,
+            legacy=legacy, allowed_backings=((staged, "1" * 64),),
+        )
+        try:
+            with (
+                patch("tools.runner_fleet.archive_overlays.STAGED_ROOT", staged),
+                patch("tools.runner_fleet.archive_overlays.DONOR_SHA256", "1" * 64),
+            ):
+                adapter._execute_legacy()
+                self.assertEqual(canonical.read_bytes(), b"archive")
+                self.assertFalse(requested.exists())
+                self.assertTrue(original.exists())
+                with self.assertRaises(FileExistsError):
+                    adapter._execute_legacy()
+                self.assertEqual(canonical.read_bytes(), b"archive")
+                self.assertTrue(original.exists())
+        finally:
+            state.db.close()
 
     def test_wrong_archive_bytes_or_wrong_source_inode_leave_original_and_state(self):
         state, resource, base, base_sha, original, overlay_sha, _ = self._fixture_retained_resource()
