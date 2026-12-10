@@ -1,6 +1,7 @@
 """Rehearse real v1 custody alongside distinct digest-pinned v2 source."""
 import importlib
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -70,7 +71,12 @@ class CoexistenceTests(unittest.TestCase):
         self.retained = {p: p.read_bytes() for p in (self.image, manifest, receipt, f.m.policy_path)}
         legacy = json.loads(self.retained[receipt])
         self.worker = self.v2 / "dispatcher.py"
-        self.worker.write_bytes(f.worker.read_bytes())
+        worker_root = os.getenv("STRIX_CORE_WORKER_REHEARSAL")
+        self.worker.write_bytes(
+            (Path(worker_root) / "tools/strix_pilot.py").read_bytes() if worker_root else f.worker.read_bytes()
+        )
+        if worker_root:
+            f.cohort["workflow_id"] = 417698608
         modules = {}
         for name in source.MODULES:
             file = self.v2 / (name + ".py")
@@ -144,6 +150,17 @@ class CoexistenceTests(unittest.TestCase):
         self.assertEqual(self.f.state.all_resources(), [])
         row = s.reserve(raw, details=details, custody_proof=proof)
         self.assertEqual(row["details"]["image_reference_v1"]["sha256"], self.image_sha)
+        self.assertEqual({p: p.read_bytes() for p in self.retained}, self.retained)
+
+    @unittest.skipUnless(os.getenv("STRIX_CORE_WORKER_REHEARSAL"), "separate worker checkout required")
+    def test_actual_serial_launch_adapter_into_real_state(self):
+        self.assertFalse(self.f.state.all_resources())
+        payload = {"fixture_root": str(self.f.root), "pin": self.pin, "scope": self.f.cohort,
+                   "image": str(self.image), "sha": self.image_sha}
+        mode = ["-O"] if not __debug__ else []
+        subprocess.run([sys.executable, *mode, "-B", "-m", "tests.strix_custody_serial_launcher_fixture"],
+            input=json.dumps(payload), text=True, check=True, cwd=os.environ["STRIX_CORE_WORKER_REHEARSAL"])
+        self.assertEqual(len(self.f.state.all_resources()), 1)
         self.assertEqual({p: p.read_bytes() for p in self.retained}, self.retained)
 
     def test_wrong_activation_dispatcher_or_v2_bytes_never_open(self):
