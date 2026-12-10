@@ -14,7 +14,7 @@ def approved():
                  ("strix_pilot.py", "strix_core_custody_launcher.py")),
                *("tools/runner_fleet/" + n for n in ("custody_coexistence.py", "custody_transition_issuer.py")),
                *("custody-v2/" + n for n in ("custody_transition.py", "custody_transition_gate.py", "state.py")),
-                "core-auth2-one-job/strix_core_one_job.py"]
+                "core-auth2-one-job/strix_core_one_job.py", "core-auth2-one-job/review-2/strix_core_one_job.py"]
     return dict(version=1, scope=dict(m.SCOPE), repository_id=90,
                 issuer_request_sha256="f"*64, activation_sha256="a"*64, selector_sha256="b"*64,
                 image_sha256="c"*64, source_closure=({str(m.OPT / n): "d"*64 for n in closure} |
@@ -115,6 +115,35 @@ class BoundOneJobTests(unittest.TestCase):
                     m.read_pin(b, m.EMPTY_PACKAGE_SHA256, **options)
                 with self.assertRaisesRegex(m.Refused, "file pin differs"):
                     m.read_pin(a, "f"*64, **options)
+
+    def test_versioned_plan_and_worker_never_use_previous_binary(self):
+        self.assertEqual(m.REVIEW, m.EVIDENCE / "review-2")
+        self.assertEqual(m.PLAN_PATH, m.REVIEW / "plan.json")
+        self.assertEqual(m.SUPERVISOR, m.REVIEW / "strix_core_one_job.py")
+        data = approved()
+        old = m.EVIDENCE / "strix_core_one_job.py"
+        claims = data["source_closure"]
+        with self.assertRaisesRegex(m.Refused, "fixed source pins missing"):
+            m.parse_plan(m.canon(data | {"source_closure": {p: h for p, h in claims.items()
+                                                            if p != str(m.SUPERVISOR)}}))
+        self.assertIn(str(old), claims)
+
+    def test_privilege_dropped_exec_uses_review2_path_and_one_inherited_fd(self):
+        expected = ["/usr/bin/python3", "-I", "-B", str(m.SUPERVISOR), "launch"]
+        def run(argv, **kw):
+            import socket
+            self.assertEqual(argv[:5], expected)
+            self.assertEqual(kw["pass_fds"], (int(argv[5]),))
+            self.assertEqual((kw["user"], kw["group"], kw["extra_groups"]), (1000,1000,[975]))
+            self.assertEqual(kw["cwd"], "/")
+            self.assertNotIn("PYTHONPATH", kw["env"])
+            with socket.socket(fileno=os.dup(kw["pass_fds"][0])) as peer:
+                self.assertTrue(peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+            return SimpleNamespace(returncode=0)
+        with patch("pwd.getpwnam", return_value=SimpleNamespace(pw_dir="/home/standard",
+                   pw_name="standard",pw_uid=1000,pw_gid=1000)), patch("grp.getgrnam",
+                   return_value=SimpleNamespace(gr_gid=975)), patch("subprocess.run",side_effect=run):
+            self.assertEqual(m._service("launch", approved()).returncode, 0)
 
     def test_teardown_report_uses_exact_job_and_fails_when_uncertain(self):
         opts = dict(claim_digest="a"*64, original_digest=m.V1_RECEIPT,

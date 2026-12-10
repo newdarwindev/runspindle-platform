@@ -24,6 +24,11 @@ SCOPE = {
 }
 OPT = Path("/opt/runspindle-fleet")
 EVIDENCE = OPT / "core-auth2-one-job"
+# The corrected launcher must never replace the first installed wrapper or
+# plan. Retain the same one-use lock and claim authority under EVIDENCE.
+REVIEW = EVIDENCE / "review-2"
+SUPERVISOR = REVIEW / "strix_core_one_job.py"
+PLAN_PATH = REVIEW / "plan.json"
 IMAGES = Path("/var/lib/runspindle-fleet/images")
 V1_RECEIPT = "1370a0c2cb06b8f7457171eb627362c0f17cbe16ba6de0268e8d345ff6944792"
 ARCHIVE_WIRE = EVIDENCE / "ordinary-sealed-archive-wire-20261210.py"
@@ -111,6 +116,7 @@ def parse_plan(raw):
         "tools/runner_fleet/custody_transition_issuer.py",
         "custody-v2/custody_transition.py", "custody-v2/custody_transition_gate.py",
         "custody-v2/state.py", "core-auth2-one-job/strix_core_one_job.py",
+        "core-auth2-one-job/review-2/strix_core_one_job.py",
     )}
     need(required <= set(closure), "fixed source pins missing")
     for path, checksum in ((ARCHIVE_WIRE, ARCHIVE_WIRE_SHA), (ARCHIVE_CHECKER, ARCHIVE_CHECKER_SHA),
@@ -123,13 +129,17 @@ def parse_plan(raw):
     return plan
 
 
-def inspect_installation(plan_digest):
+def inspect_installation(plan_digest, *, withdrawn=False):
     """Read-only preflight; the production issuer/gates recheck actual seals."""
-    plan = parse_plan(read_pin(EVIDENCE / "plan.json", plan_digest, immutable=True))
+    plan = parse_plan(read_pin(PLAN_PATH, plan_digest, immutable=True))
     for path, checksum in plan["source_closure"].items():
         read_pin(Path(path), checksum, immutable=Path(path) in (ARCHIVE_WIRE, V1_COPY))
-    activation = json.loads(read_pin(OPT / "custody-v2/active-core-transition.json",
-                                     plan["activation_sha256"], immutable=True))
+    active = OPT / "custody-v2/active-core-transition.json"
+    acl_path = active
+    if withdrawn:
+        need(not os.path.lexists(active), "an active selection already exists")
+        acl_path = EVIDENCE / ("activation-withdrawn-sha256-" + plan["activation_sha256"] + ".json")
+    activation = json.loads(read_pin(acl_path, plan["activation_sha256"], immutable=True))
     selector = json.loads(read_pin(IMAGES / "dispatcher-transition-v2/selection.json",
                                    plan["selector_sha256"], immutable=True))
     need(activation.get("selector_sha256") == plan["selector_sha256"], "unrelated activation")
@@ -239,7 +249,7 @@ def _service(mode, plan):
                    "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "GH_PROMPT_DISABLED": "1"}
     parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     with parent, child:
-        argv = ["/usr/bin/python3", "-I", "-B", str(EVIDENCE / "strix_core_one_job.py"),
+        argv = ["/usr/bin/python3", "-I", "-B", str(SUPERVISOR),
                 mode, str(child.fileno())]
         return subprocess.run(argv, input=canon(plan), env=environment, cwd="/",
             user=account.pw_uid, group=account.pw_gid, extra_groups=[fleet], check=True,
@@ -319,15 +329,16 @@ def _service_entry(mode, root_fd):
 
 if __name__ == "__main__":
     import sys
-    if len(sys.argv) == 3 and sys.argv[1] in ("inspect", "run"):
+    if len(sys.argv) == 3 and sys.argv[1] in ("inspect", "inspect-withdrawn", "run"):
         need(os.geteuid() == 0 and digest(sys.argv[2]), "root and exact approval digest required")
-        if sys.argv[1] == "inspect":
-            inspect_installation(sys.argv[2])
+        need(Path(__file__) == SUPERVISOR, "not the versioned installed supervisor")
+        if sys.argv[1] in ("inspect", "inspect-withdrawn"):
+            inspect_installation(sys.argv[2], withdrawn=sys.argv[1] == "inspect-withdrawn")
             print("one-job installation pins verified; no writes")
         else:
             sys.exit(installed_supervisor(sys.argv[2]))
     elif len(sys.argv) == 3 and sys.argv[1] in ("observe", "launch"):
-        need(Path(__file__) == EVIDENCE / "strix_core_one_job.py", "not the fixed installed wrapper")
+        need(Path(__file__) == SUPERVISOR, "not the fixed installed wrapper")
         sys.exit(_service_entry(sys.argv[1], int(sys.argv[2])))
     else:
-        raise SystemExit("expected inspect APPROVAL_SHA256 or run APPROVAL_SHA256")
+        raise SystemExit("expected inspect[-withdrawn] APPROVAL_SHA256 or run APPROVAL_SHA256")
