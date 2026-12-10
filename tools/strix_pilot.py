@@ -39,7 +39,7 @@ from tools.runner_fleet.job_image_pin import (
 )
 
 SUPPORT = Path("/home/standard/Projects/runspindle-platform-image-custody-shared-20261209")
-SUPPORT_SHA = "2453d0da02c357dd817f682fdf22a734f3b5f9c6"
+SUPPORT_SHA = "57a1a46796ff5d56b120849157a4e811e448effb"
 LIGHT_SUPPORT = Path("/home/standard/Projects/runspindle-platform-strix-three-slot-support-20261120")
 LIGHT_SUPPORT_SHA = "51a31d553af6ae0b88aac4a2e393d4daf5396f07"
 MIXED_SLOT_FLAG = Path("/etc/runspindle-fleet/enable-four-mixed-slots")
