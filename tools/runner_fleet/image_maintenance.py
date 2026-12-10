@@ -522,6 +522,18 @@ class ImageMaintenance:
             details = resource.get("details")
             if not isinstance(details, dict):
                 raise ImageMaintenanceError("resource reference state is malformed")
+            if (
+                forbid_target
+                and resource.get("phase") != "destroyed"
+                and resource.get("repository") == "runspindle-platform"
+                and resource.get("requested_job") == -2
+            ):
+                requested = details.get("requested_source")
+                source = requested.get("head_sha") if isinstance(requested, dict) else None
+                if not isinstance(source, str) or not re.fullmatch(r"[0-9a-f]{40}", source):
+                    raise ImageMaintenanceError("active preparation source is unknown")
+                if target == str(self.lock_path.parent / f"candidate-{source[:12]}.qcow2"):
+                    raise ImageMaintenanceError("image is reserved by an active preparation")
             ref = details.get("image_reference_v1")
             if resource.get("phase") != "destroyed" and not isinstance(ref, dict):
                 if details.get("host") == "macbook":
@@ -617,6 +629,7 @@ class ImageMaintenance:
                         ):
                             raise ImageMaintenanceError("retained disk identity receipt is malformed")
                         if path_key in ("overlay_path", "archive_path", "receipt_path") and not self.test_only:
+                            trusted_root: Path | None
                             if path_key == "overlay_path":
                                 trusted_root = self.trusted_root
                             else:

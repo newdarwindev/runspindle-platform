@@ -12,6 +12,8 @@ import stat
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -379,6 +381,33 @@ def current_reservation(state: Any, resource: dict[str, Any]) -> dict[str, Any]:
     return current
 
 
+def require_sole_preparation(
+    state: Any, resource: dict[str, Any], source: str
+) -> dict[str, Any]:
+    rows = state.active()
+    if len(rows) != 1:
+        raise RuntimeError("Preparation no longer owns the drained fleet")
+    current: dict[str, Any] = rows[0]
+    if (
+        current["id"] != resource["id"]
+        or current["slot"] != resource["slot"]
+        or current["repository"] != "runspindle-platform"
+        or current["requested_job"] != -2
+        or current["details"]["requested_source"]["head_sha"] != source
+    ):
+        raise RuntimeError("Preparation reservation or requested source changed")
+    return current
+
+
+@contextmanager
+def preparation_phase(
+    state: Any, resource: dict[str, Any], source: str, *, publishing: bool = False
+) -> Iterator[dict[str, Any]]:
+    """Take the shared or exclusive custody lock before the state lock."""
+    with state.lock(exclusive_image_maintenance=publishing):
+        yield require_sole_preparation(state, resource, source)
+
+
 def require_build_storage(root: Path, state_directory: Path) -> dict[str, int]:
     if not root.is_mount() or not state_directory.is_mount():
         raise SystemExit("Approved dedicated fleet and state mounts are required")
@@ -428,7 +457,6 @@ def main(argv: list[str] | None = None) -> None:
     verify_image_parent(ROOT)
     verify_image_parent(ROOT / "images")
     state = State(state_directory)
-    state.image_maintenance_mode = "exclusive"
     pins = json.loads((SOURCE / "fleet/image-inputs.json").read_text())
     source_sha = subprocess.check_output(
         ["git", "-C", str(SOURCE), "rev-parse", "HEAD"], text=True
@@ -473,7 +501,7 @@ def main(argv: list[str] | None = None) -> None:
                 "Existing sealed pinned Ubuntu base required; no file replaced"
             )
         resource = state.reserve(
-            {"repository": "runspindle-platform", "id": -2},
+            {"repository": "runspindle-platform", "id": -2, "head_sha": source_sha},
             details={
                 "image_path": str(base),
                 "image_sha256": pins["ubuntu"]["sha256"],
@@ -595,6 +623,27 @@ def main(argv: list[str] | None = None) -> None:
                 ]
             )
             execute(["sudo", "-n", "chmod", "0440", str(temporary_candidate)])
+            verify_private_candidate(temporary_candidate, fleet_group)
+            private_sha = digest(temporary_candidate)
+            private_stamp = _backend._image_stamp(temporary_candidate.lstat())
+        except BaseException as error:
+            state.update(resource, "uncertain", error=str(error))
+            raise
+
+    try:
+        # Never upgrade a shared flock or call root helpers while holding EX.
+        # The exact source-bound preparation reservation protects the base and
+        # intended candidate during the two lock transitions.
+        with preparation_phase(
+            state, resource, source_sha, publishing=True
+        ) as resource:
+            verify_build_source(source_sha, source_binding)
+            verify_private_candidate(temporary_candidate, fleet_group)
+            if (
+                _backend._image_stamp(temporary_candidate.lstat()) != private_stamp
+                or digest(temporary_candidate) != private_sha
+            ):
+                raise RuntimeError("Private candidate changed before publication")
             publish_private_candidate(temporary_candidate, candidate, fleet_group)
             manifest = {
                 "sha256": digest(candidate),
@@ -605,6 +654,10 @@ def main(argv: list[str] | None = None) -> None:
                 "source_sha": source_sha,
                 **source_binding,
             }
+            if manifest["sha256"] != private_sha:
+                raise RuntimeError(
+                    "Published candidate differs from verified private bytes"
+                )
             verify_build_source(source_sha, source_binding)
             path = state.directory / "candidate.json"
             if path.exists() or path.is_symlink():
@@ -615,7 +668,15 @@ def main(argv: list[str] | None = None) -> None:
                 json.dumps(manifest, indent=2).encode(),
             )
             path.write_text(json.dumps(manifest, indent=2))
-            resource = current_reservation(state, resource)
+        with preparation_phase(state, resource, source_sha) as resource:
+            verify_private_candidate(candidate, fleet_group)
+            if (
+                digest(candidate) != private_sha
+                or json.loads(manifest_receipt.read_text()) != manifest
+            ):
+                raise RuntimeError(
+                    "Published candidate or receipt changed before teardown"
+                )
             retention = finish_preparation_guest(
                 state,
                 backend,
@@ -647,9 +708,18 @@ def main(argv: list[str] | None = None) -> None:
                     }
                 )
             )
-        except BaseException as error:
-            state.update(resource, "uncertain", error=str(error))
-            raise
+    except BaseException as error:
+        try:
+            with state.lock():
+                resource = current_reservation(state, resource)
+                state.update(resource, "uncertain", error=str(error))
+        except Exception as reconciliation:
+            # The still-active reservation and source stay protected. Do not
+            # mask the original fault or write without the mandatory locks.
+            error.add_note(
+                f"Preparation reconciliation incomplete: {type(reconciliation).__name__}"
+            )
+        raise
 
 
 if __name__ == "__main__":

@@ -8,8 +8,9 @@ import multiprocessing
 import os
 from pathlib import Path
 import tempfile
-import time
+import subprocess
 import unittest
+from unittest.mock import patch
 
 from tools.runner_fleet.image_maintenance import (
     ImageMaintenance,
@@ -17,12 +18,12 @@ from tools.runner_fleet.image_maintenance import (
     EXTERNAL_PARTICIPANTS,
     LOCK_BYTES_PREFIX,
     PROTOCOL,
-    SOURCE_PARTICIPANTS,
     VERSION,
     _stamp,
     source_fingerprints,
 )
 from tools.runner_fleet.state import State
+from tools.runner_fleet import build_image
 
 
 def _policy_file(root: Path, dispatcher: Path) -> ImageMaintenance:
@@ -60,7 +61,6 @@ def _policy_file(root: Path, dispatcher: Path) -> ImageMaintenance:
 
 
 def _reserve_worker(root, state_dir, image, sha, ready, release, outcome):
-    dispatcher = Path(__file__).resolve()
     lock = ImageMaintenance.for_test(
         Path(root), owner_uid=os.geteuid(), group_gid=os.getegid()
     )
@@ -112,6 +112,14 @@ def _prune_worker(root, state_dir, image, sha, attempting, done, result):
         state.db.close()
 
 
+def _helper_reader_worker(root, ready):
+    lock = ImageMaintenance.for_test(
+        Path(root), owner_uid=os.geteuid(), group_gid=os.getegid()
+    )
+    with lock.locked(exclusive=False, participant="host_helper"):
+        ready.set()
+
+
 def _publish_worker(root, temporary, destination, sha, attempting, done, result):
     lock = ImageMaintenance.for_test(
         Path(root), owner_uid=os.geteuid(), group_gid=os.getegid()
@@ -142,6 +150,92 @@ class ImageMaintenanceTests(unittest.TestCase):
         path.write_bytes(content)
         path.chmod(0o440)
         return path, hashlib.sha256(content).hexdigest()
+
+    def test_preparation_transitions_block_writer_and_do_not_deadlock_helper(self):
+        context = multiprocessing.get_context("spawn")
+        state_dir = self.root / "state"
+        state = State(state_dir)
+        self.addCleanup(state.db.close)
+        state.image_maintenance = self.lock
+        base, base_sha = self.fixture_image("ubuntu-base.qcow2")
+        source = "b" * 40
+        temporary, candidate_sha = self.fixture_image("prep-standalone.qcow2")
+        candidate = self.root / "images" / f"candidate-{source[:12]}.qcow2"
+        ready = context.Event()
+        helper = context.Process(target=_helper_reader_worker, args=(self.root, ready))
+        with state.lock():
+            resource = state.reserve(
+                {"repository": "runspindle-platform", "id": -2, "head_sha": source},
+                details={"image_path": str(base), "image_sha256": base_sha},
+            )
+            helper.start()
+            try:
+                self.assertTrue(
+                    ready.wait(5), "root helper's shared custody must not block"
+                )
+            finally:
+                helper.join(5)
+                if helper.is_alive():
+                    helper.terminate()
+                    helper.join()
+            self.assertEqual(helper.exitcode, 0)
+
+        with self.assertRaisesRegex(ImageMaintenanceError, "active preparation"):
+            self.lock.prune_image(state, candidate, candidate_sha)
+
+        attempting, done = context.Event(), context.Event()
+        result = context.Queue()
+        writer = context.Process(
+            target=_prune_worker,
+            args=(
+                self.root,
+                state_dir,
+                candidate,
+                candidate_sha,
+                attempting,
+                done,
+                result,
+            ),
+        )
+        try:
+            with build_image.preparation_phase(state, resource, source, publishing=True) as current:
+                writer.start()
+                self.assertTrue(
+                    attempting.wait(5), "competing writer did not reach lock"
+                )
+                self.assertFalse(
+                    done.wait(0.2), "competing writer crossed exclusive lock"
+                )
+                def local_move(argv):
+                    self.assertEqual(argv[:3], ["sudo", "-n", "mv"])
+                    return subprocess.run(argv[2:], check=True, capture_output=True, text=True)
+
+                with (
+                    patch.object(build_image, "ROOT", self.root),
+                    patch.object(build_image.ImageMaintenance, "production", return_value=self.lock),
+                    patch.object(build_image, "verify_private_candidate"),
+                    patch.object(build_image, "execute", side_effect=local_move),
+                ):
+                    build_image.publish_private_candidate(temporary, candidate, os.getegid())
+                state.update(current, "isolated", candidate_publication_verified=True)
+            self.assertTrue(
+                done.wait(5), "competing writer did not finish after phase ended"
+            )
+            self.assertIn("active preparation", result.get(timeout=2))
+        finally:
+            if writer.pid is not None:
+                writer.join(5)
+                if writer.is_alive():
+                    writer.terminate()
+                    writer.join()
+            result.close()
+
+        with self.assertRaisesRegex(RuntimeError, "source changed"):
+            with build_image.preparation_phase(state, resource, "a" * 40):
+                self.fail("unexpected source crossed the preparation gate")
+        with build_image.preparation_phase(state, resource, source) as current:
+            self.assertTrue(current["details"]["candidate_publication_verified"])
+        self.assertEqual(candidate.read_bytes(), b"small sealed fixture")
 
     def test_lock_accepts_attested_identity_and_rejects_alias_and_symlink(self):
         with self.lock.locked(exclusive=False, participant="state"):

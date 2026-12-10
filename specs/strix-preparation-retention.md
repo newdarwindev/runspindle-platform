@@ -23,3 +23,14 @@ unlinked. Faults retain the overlay and do not produce a verified teardown.
 No existing archives or image pins are affected. Qualification requires the
 installed whole-build path to run successfully; synthetic tests do not
 authorize deployment or prove live capacity.
+
+## Custody phases
+
+Guest preparation and teardown hold the shared custody lock before the
+manager and SQLite locks so the separate start, stop and sealing helper can
+also acquire its shared lock. Publication alone holds exclusive custody; it
+never upgrades a shared lock or calls the helper under exclusive custody.
+Between phases the active exact-source preparation reservation protects the
+base and intended candidate from pruning. A changed reservation, source or
+candidate fails closed. Publication remains write-once; a failed handoff
+leaves the private staging and existing evidence in place for reconciliation.

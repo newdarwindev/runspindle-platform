@@ -821,7 +821,7 @@ echo $! > /home/runner/runner.pid
             raise RuntimeError("Linked guest disk retained; cleanup blocked")
         if skip_prepared and _image_stamp(disk.lstat()) != prepared_disk_stamp:
             raise RuntimeError("Preparation overlay changed; guest retained")
-        retained_dependencies = []
+        retained_dependencies: list[dict[str, Any]] = []
         retained_file_hashes: dict[str, str] = {}
         preparation_serial_copy: tuple[Path, str] | None = None
         if disk.exists() and not skip_prepared:
@@ -856,7 +856,7 @@ echo $! > /home/runner/runner.pid
                     maximum_size=GUEST_DISK_GIB * 1024**3,
                     original_directory=ROOT / "retained" / resource["id"],
                 )
-                original = Path(receipt["original_overlay"])
+                original = Path(cast(str, receipt["original_overlay"]))
                 original_info = original.lstat()
                 if not stat.S_ISREG(original_info.st_mode) or original.is_symlink():
                     raise RuntimeError("Retained guest overlay identity is uncertain")
@@ -869,12 +869,16 @@ echo $! > /home/runner/runner.pid
                         "backing_sha256": receipt["observed_backing_image_sha256"],
                         "backing_identity": list(
                             _image_stamp(
-                                Path(receipt["observed_backing_image"]).lstat()
+                                Path(
+                                    cast(str, receipt["observed_backing_image"])
+                                ).lstat()
                             )
                         ),
                     }
                 )
-                retained_file_hashes[str(original)] = receipt["original_overlay_sha256"]
+                retained_file_hashes[str(original)] = cast(
+                    str, receipt["original_overlay_sha256"]
+                )
         serial = self.slot(resource) / "serial.log"
         if serial.is_symlink():
             raise RuntimeError("Linked serial log retained; cleanup blocked")
