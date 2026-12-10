@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from tools import strix_core_one_job as m
 
@@ -15,7 +17,10 @@ def approved():
                 "core-auth2-one-job/strix_core_one_job.py"]
     return dict(version=1, scope=dict(m.SCOPE), repository_id=90,
                 issuer_request_sha256="f"*64, activation_sha256="a"*64, selector_sha256="b"*64,
-                image_sha256="c"*64, source_closure={str(m.OPT / n): "d"*64 for n in closure})
+                image_sha256="c"*64, source_closure=({str(m.OPT / n): "d"*64 for n in closure} |
+                   {str(m.ARCHIVE_WIRE): m.ARCHIVE_WIRE_SHA,
+                    str(m.ARCHIVE_CHECKER): m.ARCHIVE_CHECKER_SHA,
+                    str(m.V1_COPY): m.V1_DISPATCHER_SHA}))
 
 
 class BoundOneJobTests(unittest.TestCase):
@@ -27,6 +32,9 @@ class BoundOneJobTests(unittest.TestCase):
                 m.parse_plan(m.canon(data | {"scope": dict(m.SCOPE) | {k: None}}))
         with self.assertRaisesRegex(m.Refused, "closure"):
             m.parse_plan(m.canon(data | {"source_closure": {}}))
+        with self.assertRaisesRegex(m.Refused, "archive or legacy evidence pin changed"):
+            changed = data["source_closure"] | {str(m.ARCHIVE_WIRE): "0"*64}
+            m.parse_plan(m.canon(data | {"source_closure": changed}))
 
     def test_state_drift_never_reaches_worker(self):
         scope = m.SCOPE
@@ -69,6 +77,28 @@ class BoundOneJobTests(unittest.TestCase):
             link = root/"alias"; link.symlink_to(file)
             with self.assertRaisesRegex(m.Refused, "invalid"):
                 m.read_pin(link, m.sha(raw), **options)
+
+    @unittest.skipUnless(os.getenv("CORE_ARCHIVE_WIRE_FIXTURE"), "exact archive wire sample required")
+    def test_exact_archive_wire_is_wired_before_reservation(self):
+        path = Path(os.environ["CORE_ARCHIVE_WIRE_FIXTURE"])
+        raw = path.read_bytes()
+        self.assertEqual(m.sha(raw), m.ARCHIVE_WIRE_SHA)
+        def read_named(file, pin, **kwargs):
+            if file == m.ARCHIVE_CHECKER and pin == m.ARCHIVE_CHECKER_SHA:
+                return b"not executed in this test"
+            if file == m.ARCHIVE_WIRE and pin == m.ARCHIVE_WIRE_SHA and kwargs["immutable"]:
+                return raw
+            self.fail("unexpected wire source or pin")
+        def unrelated(*args, **kwargs):
+            return "original path"
+        dispatch = SimpleNamespace(dispose_stopped_payload=unrelated, seal_retained_archive=unrelated,
+                                   ORDINARY_IMAGE_WORKFLOWS={})
+        with patch.object(m, "read_pin", side_effect=read_named):
+            m.prepare_archive_wire(dispatch)
+        self.assertIsNot(dispatch.dispose_stopped_payload, unrelated)
+        self.assertIsNot(dispatch.seal_retained_archive, unrelated)
+        unrelated_resource = {"repository": "unrelated", "details": {}}
+        self.assertEqual(dispatch.seal_retained_archive(None, None, unrelated_resource), "original path")
 
     def test_teardown_report_uses_exact_job_and_fails_when_uncertain(self):
         opts = dict(claim_digest="a"*64, original_digest=m.V1_RECEIPT,

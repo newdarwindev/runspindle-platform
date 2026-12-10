@@ -26,6 +26,12 @@ OPT = Path("/opt/runspindle-fleet")
 EVIDENCE = OPT / "core-auth2-one-job"
 IMAGES = Path("/var/lib/runspindle-fleet/images")
 V1_RECEIPT = "1370a0c2cb06b8f7457171eb627362c0f17cbe16ba6de0268e8d345ff6944792"
+ARCHIVE_WIRE = EVIDENCE / "ordinary-sealed-archive-wire-20261210.py"
+ARCHIVE_CHECKER = OPT / "tools/runner_fleet/ordinary_archive_receipt.py"
+ARCHIVE_WIRE_SHA = "54b82fca4d8ef7832a715e51ebbec9e9626802f600b400ec5f82c5f6279cee0f"
+ARCHIVE_CHECKER_SHA = "04c324416e087b1439ede79d4ab514f7587a0101d8cb51358e7de8fccbce218f"
+V1_COPY = EVIDENCE / "v1-attested-strix_pilot.py"
+V1_DISPATCHER_SHA = "00fcee5f52657a0b6f04a91089f2b7e93c751c5cd59fe3e98f3050ca7acc2e1c"
 HEX = re.compile(r"[0-9a-f]{64}")
 
 
@@ -103,6 +109,9 @@ def parse_plan(raw):
         "custody-v2/state.py", "core-auth2-one-job/strix_core_one_job.py",
     )}
     need(required <= set(closure), "fixed source pins missing")
+    for path, checksum in ((ARCHIVE_WIRE, ARCHIVE_WIRE_SHA), (ARCHIVE_CHECKER, ARCHIVE_CHECKER_SHA),
+                           (V1_COPY, V1_DISPATCHER_SHA)):
+        need(closure.get(str(path)) == checksum, "archive or legacy evidence pin changed")
     for path, checksum in closure.items():
         p = Path(path)
         need(p.is_absolute() and p.is_relative_to(OPT) and ".." not in p.parts
@@ -114,7 +123,7 @@ def inspect_installation(plan_digest):
     """Read-only preflight; the production issuer/gates recheck actual seals."""
     plan = parse_plan(read_pin(EVIDENCE / "plan.json", plan_digest, immutable=True))
     for path, checksum in plan["source_closure"].items():
-        read_pin(Path(path), checksum)
+        read_pin(Path(path), checksum, immutable=Path(path) in (ARCHIVE_WIRE, V1_COPY))
     activation = json.loads(read_pin(OPT / "custody-v2/active-core-transition.json",
                                      plan["activation_sha256"], immutable=True))
     selector = json.loads(read_pin(IMAGES / "dispatcher-transition-v2/selection.json",
@@ -244,6 +253,31 @@ def installed_supervisor(plan_digest):
     return one_reviewed_attempt(plan_digest, read_live, launch)
 
 
+def prepare_archive_wire(dispatch, *, wire=ARCHIVE_WIRE, checker=ARCHIVE_CHECKER):
+    """Load the exact reviewed existing teardown coordinator before admission."""
+    # Paths are injected only by the explicitly separate unit fixture.
+    read_pin(checker, ARCHIVE_CHECKER_SHA)
+    source = read_pin(wire, ARCHIVE_WIRE_SHA, immutable=True)
+    ns = {"__name__": "_auth2_reviewed_archive_wire"}
+    exec(compile(source, str(wire), "exec", dont_inherit=True), ns)
+    need(ns.get("CHECKER") == checker, "archive wire checker path changed")
+    old_dispose = dispatch.dispose_stopped_payload
+    old_seal = dispatch.seal_retained_archive
+    ns["wire"](dispatch, lambda resource: ns["privileged_receipt"](resource, ARCHIVE_CHECKER_SHA))
+    need(dispatch.dispose_stopped_payload is not old_dispose
+         and dispatch.seal_retained_archive is not old_seal, "archive wire was not installed")
+
+
+def check_archive_authorization():
+    import subprocess
+    # sudo -l is a permission check, not an invocation of the privileged
+    # checker. Refuse a worker that could only fail after reserving a guest.
+    result = subprocess.run(["/usr/bin/sudo", "-n", "-l", "/usr/bin/python3", "-I",
+                             str(ARCHIVE_CHECKER), "0" * 32],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+    need(result.returncode == 0, "archive checker not authorized for exact service identity")
+
+
 def _service_entry(mode, root_fd):
     require_root_channel(root_fd)
     import grp
@@ -258,6 +292,8 @@ def _service_entry(mode, root_fd):
     from tools import strix_pilot
     from tools.runner_fleet.github_jobs import Route
     route = Route(SCOPE["repository"], plan["repository_id"], SCOPE["workflow_id"], SCOPE["workflow_blob"])
+    prepare_archive_wire(strix_pilot)
+    check_archive_authorization()
     if mode == "observe":
         attempt, jobs = strix_pilot.queued_jobs(
             strix_pilot.api, route, SCOPE["run_id"], actor_ids={strix_pilot.OWNER},
