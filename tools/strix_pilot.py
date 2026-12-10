@@ -498,18 +498,52 @@ def read_root_trusted_manifest(path):
     return read_trusted_validation_manifest(path)
 
 
+def custody_gate_module(gate):
+    package = type(gate).__module__
+    if package not in (
+        "runner_fleet.custody_transition_gate",
+        "_runspindle_reviewed_custody_v2.custody_transition_gate",
+    ):
+        raise RoutingError("unrecognized custody verifier namespace")
+    module = sys.modules.get(package)
+    if module is None or type(gate) is not getattr(module, "TransitionGate", None):
+        raise RoutingError("unrecognized ordinary custody transition")
+    return module
+
+
+def require_serial_core_transition(args, route, *, smoke, expanded, prepared, compact):
+    if not (
+        args.lane == "direct" and route is not None
+        and route.repository == "newdarwindev/runspindle-core"
+        and is_shared_validation_route(route)
+        and type(args.run_id) is int and args.run_id > 0
+        and type(args.job_id) is int and args.job_id > 0
+        and smoke is None and not getattr(args, "batch", None)
+        and not expanded and not prepared and not compact
+    ):
+        raise RoutingError("custody transition is confined to one explicit serial Core job")
+
+
+def open_dispatch_state(args, route, state_class, state_directory, core_transition, *,
+                        smoke, expanded, prepared, compact):
+    if core_transition is None:
+        return state_class(state_directory)
+    require_serial_core_transition(
+        args, route, smoke=smoke, expanded=expanded, prepared=prepared, compact=compact,
+    )
+    return core_transition.open_state(state_directory)
+
+
 def require_root_image_maintenance_coordination(state, image, image_sha, job=None):
     """Require the exact write-once qualification before ordinary reservation."""
     try:
-        from runner_fleet.image_maintenance import ImageMaintenance
-        from runner_fleet.ordinary_generation import verify_admission
-
         gate = getattr(state, "ordinary_custody_transition", None)
         if gate is not None:
-            from runner_fleet.custody_transition_gate import TransitionGate
-            if type(gate) is not TransitionGate:
+            if type(gate) is not custody_gate_module(gate).TransitionGate:
                 raise ValueError("unrecognized ordinary custody transition")
             return gate.worker(state, image, image_sha, Path(__file__), job)
+        from runner_fleet.image_maintenance import ImageMaintenance
+        from runner_fleet.ordinary_generation import verify_admission
         maintenance = ImageMaintenance.production()
         with maintenance.locked(
             exclusive=False,
@@ -1823,7 +1857,9 @@ def require_checkout_smoke_lane(route, branch, smoke):
         raise RoutingError("exact smoke ref changed")
 
 
-def run(args):
+def run(args, *, core_transition=None):
+    # No public CLI flag or watcher injection: only the reviewed separate
+    # launcher may supply this candidate; ordinary call sites remain v1.
     if socket.gethostname().split(".")[0] != "kali-strix1":
         raise RuntimeError("expected kali-strix1")
     smoke = getattr(args, "smoke", None)
@@ -1836,6 +1872,11 @@ def run(args):
         raise RoutingError("exact smoke requires the ordinary single guest profile")
     prepared_layer = light_enabled and enabled_flag(DEMO_LAYER_FLAG)
     compact_enabled = light_enabled and enabled_flag(COMPACT_PROFILE_FLAG)
+    if core_transition is not None:
+        require_serial_core_transition(
+            args, getattr(args, "route", None), smoke=smoke, expanded=expanded,
+            prepared=prepared_layer, compact=compact_enabled,
+        )
     if compact_enabled:
         support, expected = COMPACT_SUPPORT, COMPACT_SUPPORT_SHA
     elif prepared_layer:
@@ -1851,7 +1892,9 @@ def run(args):
         ["git", "-C", str(support), "status", "--porcelain"], text=True,
     ):
         raise RuntimeError("reviewed fleet support checkout changed")
-    support_path = str(support / "tools")
+    support_path = (
+        str(support / "tools") if core_transition is None else "/opt/runspindle-fleet/tools"
+    )
     if support_path not in sys.path:
         sys.path.insert(0, support_path)
     from runner_fleet import host_helper
@@ -1939,7 +1982,10 @@ def run(args):
     else:
         verify_host_lifetime_policy()
     validate_state_directory(STATE_DIRECTORY)
-    state = State(STATE_DIRECTORY)
+    state = open_dispatch_state(
+        args, route, State, STATE_DIRECTORY, core_transition,
+        smoke=smoke, expanded=expanded, prepared=prepared_layer, compact=compact_enabled,
+    )
     runners_path = f"/repos/{repo}/actions/runners"
     backend.helper = read_only_helper
     try:
@@ -2138,7 +2184,7 @@ def run(args):
                 except (OSError, ValueError) as error:
                     raise RoutingError("shared sealed image preflight failed") from error
                 if getattr(state, "ordinary_custody_transition", None) is not None:
-                    from runner_fleet.custody_transition_gate import job_identity
+                    job_identity = custody_gate_module(state.ordinary_custody_transition).job_identity
                     custody_proof = require_root_image_maintenance_coordination(
                         state, image, image_sha, job_identity(job, args.run_id, route.workflow_id, route.repository),
                     )
