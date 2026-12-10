@@ -303,9 +303,10 @@ def _service_entry(mode, root_fd):
          "wrong worker service identity")
     plan = parse_plan(sys.stdin.buffer.read(1_048_576))
     sys.path[:0] = [str(EVIDENCE / "worker"), str(OPT / "tools")]
-    from tools import strix_pilot
+    from tools import strix_pilot, strix_core_custody_launcher as launcher
     from tools.runner_fleet.github_jobs import Route
     route = Route(SCOPE["repository"], plan["repository_id"], SCOPE["workflow_id"], SCOPE["workflow_blob"])
+    launcher.prepare_worker_startup_imports(read_pin)
     prepare_archive_wire(strix_pilot)
     check_archive_authorization()
     if mode == "observe":
@@ -320,7 +321,6 @@ def _service_entry(mode, root_fd):
         sys.stdout.buffer.write(canon([run, job, attempt.workflow_blob]))
         return 0
     if mode == "launch":
-        from tools import strix_core_custody_launcher as launcher
         args = SimpleNamespace(lane="direct", route=route, run_id=SCOPE["run_id"], job_id=SCOPE["job_id"])
         return launcher.launch_exact_core(args, activation_sha256=plan["activation_sha256"],
                                           attempt=SCOPE["attempt"], head_sha=SCOPE["head_sha"])

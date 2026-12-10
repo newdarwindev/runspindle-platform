@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+import sys
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -144,6 +145,32 @@ class BoundOneJobTests(unittest.TestCase):
                    pw_name="standard",pw_uid=1000,pw_gid=1000)), patch("grp.getgrnam",
                    return_value=SimpleNamespace(gr_gid=975)), patch("subprocess.run",side_effect=run):
             self.assertEqual(m._service("launch", approved()).returncode, 0)
+
+    def test_startup_imports_are_pinned_before_a_candidate_is_claimed(self):
+        from tools import strix_core_custody_launcher as launcher
+        installed = launcher.V1_TOOLS / "runner_fleet"
+        package = SimpleNamespace(__path__=[str(Path(launcher.worker.__file__).parent / "runner_fleet")])
+        source = {n: SimpleNamespace(__file__=str(installed / (n+".py"))) for n in launcher.LEGACY_IMPORTS}
+        events = []
+        def load(name):
+            events.append(("load",name))
+            if name == "tools.runner_fleet":
+                return package
+            return source.get(name.rsplit(".",1)[-1], SimpleNamespace())
+        def read(path, pin):
+            events.append(("pin",path.stem))
+            self.assertEqual(launcher.LEGACY_IMPORTS[path.stem],pin)
+        with patch.dict(sys.modules), patch.object(launcher.importlib, "import_module", side_effect=load), \
+             patch.object(sys, "path", list(sys.path)):
+            sys.modules.pop("runner_fleet",None)
+            for n in ("image_maintenance","ordinary_generation"):
+                sys.modules.pop("tools.runner_fleet."+n,None)
+            launcher.prepare_worker_startup_imports(read)
+            self.assertIs(sys.modules["tools.runner_fleet.image_maintenance"],source["image_maintenance"])
+            self.assertEqual(events[1:5],[("pin",n) for n in launcher.LEGACY_IMPORTS])
+            sys.modules["tools.runner_fleet.image_maintenance"]=SimpleNamespace()
+            with self.assertRaisesRegex(Exception,"conflicting legacy dependency alias"):
+                launcher.prepare_worker_startup_imports(read)
 
     def test_teardown_report_uses_exact_job_and_fails_when_uncertain(self):
         opts = dict(claim_digest="a"*64, original_digest=m.V1_RECEIPT,
