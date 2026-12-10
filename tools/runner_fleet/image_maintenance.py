@@ -41,9 +41,11 @@ SOURCE_PARTICIPANTS = {
     "service": "service.py",
     "single_probe": "single_probe.py",
     "host_helper": "host_helper.py",
+    "archive_overlays": "archive_overlays.py",
+    "stage_image": "stage_image.py",
 }
 EXTERNAL_PARTICIPANTS = frozenset(
-    {"protected-image-stager", "out-of-band-overlay-maintenance"}
+    {"out-of-band-overlay-maintenance"}
 )
 _HELD = threading.local()
 
@@ -212,6 +214,48 @@ class ImageMaintenance:
     @staticmethod
     def immutable_file(path: Path, owner_uid: int = 0) -> bool:
         return _immutable_regular(Path(path), owner_uid)
+
+    @staticmethod
+    def seal_file(path: Path, owner_uid: int, mode: int = 0o400) -> list[int]:
+        """Set and verify FS_IMMUTABLE_FL after bytes and ownership are final."""
+        path = Path(path)
+        fd = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            before = os.fstat(fd)
+            if (
+                not stat.S_ISREG(before.st_mode)
+                or before.st_uid != owner_uid
+                or stat.S_IMODE(before.st_mode) != mode
+                or before.st_nlink != 1
+                or not _acl_free(path)
+            ):
+                raise ImageMaintenanceError("immutable sealing input custody differs")
+            current = struct.unpack(
+                "I", fcntl.ioctl(fd, 0x80086601, struct.pack("I", 0))
+            )[0]
+            if current & 0x00000010 == 0:
+                fcntl.ioctl(
+                    fd, 0x40086602, struct.pack("I", current | 0x00000010)
+                )
+            after = os.fstat(fd)
+            named = path.lstat()
+            observed = struct.unpack(
+                "I", fcntl.ioctl(fd, 0x80086601, struct.pack("I", 0))
+            )[0]
+            if (
+                observed & 0x00000010 == 0
+                or _stamp(before)[:7] != _stamp(after)[:7]
+                or after.st_uid != owner_uid
+                or stat.S_IMODE(after.st_mode) != mode
+                or after.st_nlink != 1
+                or _stamp(after) != _stamp(named)
+            ):
+                raise ImageMaintenanceError("immutable sealing verification failed")
+            return list(_stamp(after))
+        except (OSError, ValueError, struct.error) as error:
+            raise ImageMaintenanceError("filesystem immutable sealing failed") from error
+        finally:
+            os.close(fd)
 
     @classmethod
     def production(cls) -> "ImageMaintenance":
@@ -510,12 +554,17 @@ class ImageMaintenance:
                 if current != identity:
                     raise ImageMaintenanceError("referenced guest image identity changed")
             for dependency in dependencies or []:
-                if (
-                    not isinstance(dependency, dict)
-                    or set(dependency) != {
-                        "overlay_path", "overlay_sha256", "overlay_identity",
-                        "backing_path", "backing_sha256", "backing_identity",
-                    }
+                original_fields = {
+                    "overlay_path", "overlay_sha256", "overlay_identity",
+                    "backing_path", "backing_sha256", "backing_identity",
+                }
+                archived_fields = original_fields | {
+                    "archive_path", "archive_sha256", "archive_identity",
+                    "receipt_path", "receipt_sha256", "receipt_identity",
+                    "backing_ancestors",
+                }
+                if not isinstance(dependency, dict) or set(dependency) not in (
+                    original_fields, archived_fields
                 ):
                     raise ImageMaintenanceError("retained image dependency is malformed")
                 if (
@@ -529,10 +578,27 @@ class ImageMaintenance:
                     )
                 ):
                     raise ImageMaintenanceError("retained image backing receipt differs")
-                for path_key, identity_key in (
-                    ("overlay_path", "overlay_identity"),
-                    ("backing_path", "backing_identity"),
-                ):
+                archived = set(dependency) == archived_fields
+                paths_to_check = [("backing_path", "backing_identity")]
+                if not archived:
+                    paths_to_check.insert(0, ("overlay_path", "overlay_identity"))
+                else:
+                    paths_to_check.insert(0, ("archive_path", "archive_identity"))
+                    paths_to_check.insert(1, ("receipt_path", "receipt_identity"))
+                    source_path = Path(dependency["overlay_path"])
+                    try:
+                        source_info = source_path.lstat()
+                    except FileNotFoundError:
+                        source_info = None
+                    if source_info is not None:
+                        if (
+                            not stat.S_ISREG(source_info.st_mode)
+                            or source_info.st_nlink != 1
+                            or list(_stamp(source_info)) != dependency["overlay_identity"]
+                            or sha256_file(source_path) != dependency["overlay_sha256"]
+                        ):
+                            raise ImageMaintenanceError("remaining source overlay identity changed")
+                for path_key, identity_key in paths_to_check:
                     try:
                         dependency_path = Path(dependency[path_key])
                         if list(_stamp(dependency_path.lstat())) != dependency[identity_key]:
@@ -543,16 +609,78 @@ class ImageMaintenance:
                             or any(type(value) is not int for value in dependency[identity_key])
                         ):
                             raise ImageMaintenanceError("retained disk identity receipt is malformed")
-                        if path_key == "overlay_path" and not self.test_only:
-                            _trusted_parent(
-                                dependency_path.parent,
-                                self.trusted_root,
-                                self.owner_uid,
-                            )
+                        if path_key in ("overlay_path", "archive_path", "receipt_path") and not self.test_only:
+                            if path_key == "overlay_path":
+                                trusted_root = self.trusted_root
+                            else:
+                                roots = (
+                                    self.trusted_root,
+                                    Path("/srv/builds/strix-overlay-retention"),
+                                )
+                                trusted_root = next(
+                                    (
+                                        root
+                                        for root in roots
+                                        if dependency_path.parent == root
+                                        or dependency_path.parent.is_relative_to(root)
+                                    ),
+                                    None,
+                                )
+                                if trusted_root is None:
+                                    raise ImageMaintenanceError("retained archive path is outside custody roots")
+                            _trusted_parent(dependency_path.parent, trusted_root, self.owner_uid)
                             if not _immutable_regular(dependency_path, self.owner_uid):
-                                raise ImageMaintenanceError("retained disk lacks immutable root custody")
+                                raise ImageMaintenanceError("retained artifact lacks immutable root custody")
                     except (OSError, KeyError, TypeError) as error:
                         raise ImageMaintenanceError("retained disk identity is unavailable") from error
+                if archived:
+                    if any(
+                        not isinstance(dependency.get(key), str)
+                        or not re.fullmatch(r"[a-f0-9]{64}", dependency[key])
+                        for key in ("archive_sha256", "receipt_sha256")
+                    ):
+                        raise ImageMaintenanceError("retained archive digests are malformed")
+                    for key in ("archive_identity", "receipt_identity"):
+                        identity = dependency.get(key)
+                        if (
+                            not isinstance(identity, list)
+                            or len(identity) != 9
+                            or any(type(value) is not int for value in identity)
+                        ):
+                            raise ImageMaintenanceError("retained archive identity is malformed")
+                    try:
+                        if sha256_file(Path(dependency["archive_path"])) != dependency["archive_sha256"]:
+                            raise ImageMaintenanceError("retained overlay archive bytes changed")
+                        if sha256_file(Path(dependency["receipt_path"])) != dependency["receipt_sha256"]:
+                            raise ImageMaintenanceError("retained overlay receipt bytes changed")
+                        receipt = json.loads(Path(dependency["receipt_path"]).read_bytes())
+                        if (
+                            not isinstance(receipt, dict)
+                            or receipt.get("archive") != dependency["archive_path"]
+                            or receipt.get("restored_sha256") != dependency["overlay_sha256"]
+                            or receipt.get("original") != dependency["overlay_path"]
+                            or receipt.get("backing", {}).get("base_path") != dependency["backing_path"]
+                            or receipt.get("backing", {}).get("base_sha256") != dependency["backing_sha256"]
+                        ):
+                            raise ImageMaintenanceError("retained overlay receipt does not bind its backing")
+                        ancestors = dependency["backing_ancestors"]
+                        if not isinstance(ancestors, list):
+                            raise ImageMaintenanceError("retained backing ancestry is malformed")
+                        for ancestor in ancestors:
+                            if (
+                                not isinstance(ancestor, dict)
+                                or set(ancestor) != {"path", "sha256", "identity"}
+                                or not isinstance(ancestor["path"], str)
+                                or not re.fullmatch(r"[a-f0-9]{64}", ancestor["sha256"])
+                                or not isinstance(ancestor["identity"], list)
+                                or list(_stamp(Path(ancestor["path"]).lstat())) != ancestor["identity"]
+                                or sha256_file(Path(ancestor["path"])) != ancestor["sha256"]
+                            ):
+                                raise ImageMaintenanceError("retained backing ancestor changed")
+                    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+                        if isinstance(error, ImageMaintenanceError):
+                            raise
+                        raise ImageMaintenanceError("retained overlay archive receipt is unavailable") from error
                 if (
                     dependency["backing_path"] == target
                     and dependency["backing_sha256"] == sha256
@@ -625,6 +753,39 @@ class ImageMaintenance:
                 os.close(directory_fd)
             if sha256_file(destination) != sha256:
                 raise ImageMaintenanceError("published image verification failed")
+
+    def publish_receipt_new(
+        self, temporary: Path, destination: Path, sha256: str, *, participant: str
+    ) -> None:
+        """Publish one immutable, no-replace manifest or custody receipt."""
+        temporary, destination = Path(temporary), Path(destination)
+        if (
+            temporary.parent != destination.parent
+            or not destination.is_absolute()
+            or not re.fullmatch(r"[a-f0-9]{64}", sha256)
+        ):
+            raise ImageMaintenanceError("unsupported receipt publication target")
+        with self.locked(exclusive=True, participant=participant):
+            if destination.exists() or destination.is_symlink():
+                raise ImageMaintenanceError("receipt destination already exists")
+            info = temporary.lstat()
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != self.owner_uid
+                or info.st_nlink != 1
+                or info.st_mode & 0o222
+                or not _acl_free(temporary)
+                or sha256_file(temporary) != sha256
+            ):
+                raise ImageMaintenanceError("temporary receipt identity differs")
+            _rename_noreplace(temporary, destination)
+            fd = os.open(destination.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            if sha256_file(destination) != sha256:
+                raise ImageMaintenanceError("published receipt verification failed")
 
 
 def require_production_policy() -> ImageMaintenance:

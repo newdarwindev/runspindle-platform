@@ -103,7 +103,7 @@ class State:
             raise
 
     @contextmanager
-    def lock(self) -> Iterator[None]:
+    def lock(self, *, exclusive_image_maintenance: bool = False) -> Iterator[None]:
         maintenance = self.image_maintenance
 
         @contextmanager
@@ -120,7 +120,9 @@ class State:
                 yield
         else:
             # Global order: custody lock, manager lock, SQLite transaction.
-            with maintenance.locked(exclusive=False, participant="state"):
+            with maintenance.locked(
+                exclusive=exclusive_image_maintenance, participant="state"
+            ):
                 with state_lock():
                     yield
 

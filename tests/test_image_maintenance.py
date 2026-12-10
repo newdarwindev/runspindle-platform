@@ -14,6 +14,7 @@ import unittest
 from tools.runner_fleet.image_maintenance import (
     ImageMaintenance,
     ImageMaintenanceError,
+    EXTERNAL_PARTICIPANTS,
     LOCK_BYTES_PREFIX,
     PROTOCOL,
     SOURCE_PARTICIPANTS,
@@ -47,7 +48,7 @@ def _policy_file(root: Path, dispatcher: Path) -> ImageMaintenance:
         | {"dispatcher": hashlib.sha256(dispatcher.read_bytes()).hexdigest()},
         "external_participants": {
             name: hashlib.sha256(name.encode()).hexdigest()
-            for name in sorted({"protected-image-stager", "out-of-band-overlay-maintenance"})
+            for name in sorted(EXTERNAL_PARTICIPANTS)
         },
     }
     policy_path = images / ".image-maintenance.json"
@@ -166,7 +167,7 @@ class ImageMaintenanceTests(unittest.TestCase):
     def test_missing_writer_attestation_and_protocol_version_fail_closed(self):
         path = self.root / "images" / ".image-maintenance.json"
         policy = json.loads(path.read_text())
-        policy["external_participants"].pop("protected-image-stager")
+        policy["external_participants"].pop("out-of-band-overlay-maintenance")
         path.chmod(0o600)
         path.write_text(json.dumps(policy))
         path.chmod(0o400)
