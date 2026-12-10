@@ -1714,16 +1714,22 @@ def read_ordinary_validation_policy(read_api, route, job):
         raise RoutingError("unverified exact-head shared image contract") from exc
 
 
+def verify_ordinary_manifest_binding(route, job, policy, manifest, image_sha):
+    """Check the exact-head contract without changing the routed job identity."""
+    from tools.runner_fleet.job_image_pin import verify_shared_validation_image
+
+    verify_shared_validation_image(
+        policy, ordinary_image_contract_job(route, job.get("name")), manifest, image_sha,
+    )
+
+
 def require_ordinary_validation_binding(read_api, route, job, manifest, image_sha):
     selected = read_ordinary_validation_policy(read_api, route, job)
     if selected is None:
         return None
     policy, pins = selected
-    from tools.runner_fleet.job_image_pin import verify_shared_validation_image
     try:
-        verify_shared_validation_image(
-            policy, ordinary_image_contract_job(route, job.get("name")), manifest, image_sha,
-        )
+        verify_ordinary_manifest_binding(route, job, policy, manifest, image_sha)
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise RoutingError("exact-head validation image does not match its eight pins") from exc
     return pins
@@ -2105,11 +2111,8 @@ def run(args):
                 require_platform_boot_binding(api, route, job, json.loads(manifest_bytes), image_sha)
             if shared_validation:
                 manifest_value = json.loads(manifest_bytes)
-                from tools.runner_fleet.job_image_pin import verify_shared_validation_image
                 try:
-                    verify_shared_validation_image(
-                        image_policy, job.get("name"), manifest_value, image_sha
-                    )
+                    verify_ordinary_manifest_binding(route, job, image_policy, manifest_value, image_sha)
                 except (ValueError, TypeError, KeyError, AttributeError) as error:
                     raise RoutingError("sealed image manifest differs from exact-head pins") from error
                 # Refresh policy immediately before reservation; a changed API

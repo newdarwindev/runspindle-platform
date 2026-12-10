@@ -3,10 +3,16 @@
 import base64
 import hashlib
 import json
+from argparse import Namespace
+from contextlib import ExitStack, nullcontext
+from pathlib import Path
+import sys
+from types import ModuleType, SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from tools import strix_pilot as pilot
+from tools.runner_fleet import backend, host_helper
 from tools.runner_fleet.github_jobs import Route
 from tools.runner_fleet.job_image_pin import ROOT_IMAGE_PINS, ROOT_PARTITIONS
 
@@ -117,4 +123,83 @@ class CoreAuthImageTests(TestCase):
                         self.manifest, self.pins["sha256"],
                     ),
                     self.pins,
+                )
+
+    def drive_worker_to_reservation(self, job_name, manifest):
+        job = self.job(job_name) | {"id": 42}
+        state = SimpleNamespace(lock=nullcontext, active=Mock(return_value=[]), db=Mock())
+        fleet = ModuleType("runner_fleet")
+        fleet.host_helper = SimpleNamespace(run=Mock())
+        support = ModuleType("runner_fleet.single_probe")
+        support.STATE_DIRECTORY = Path("/synthetic-state-must-not-be-touched")
+        for name in (
+            "IsolatedMetadata", "manager_stopped", "validate_state_directory",
+            "verify_guest_lifetime", "verify_host_lifetime_policy",
+        ):
+            setattr(support, name, Mock())
+        backing = 100 * pilot.GIB
+        route = self.core
+
+        class ReservationBoundary(Exception):
+            pass
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.dict(sys.modules, {
+                "runner_fleet": fleet,
+                "tools.runner_fleet.storage_identity": SimpleNamespace(storage_identity=Mock()),
+                "runner_fleet.single_probe": support,
+                "runner_fleet.state": SimpleNamespace(State=Mock(return_value=state)),
+            }))
+            stack.enter_context(patch.object(sys, "path", sys.path.copy()))
+            def use(name, **kw):
+                return stack.enter_context(patch.object(pilot, name, **kw))
+            use("SUPPORT", new=Path("/synthetic-support"))
+            for name in ("third_ordinary_slot_enabled", "light_slot_enabled", "mixed_slots_enabled"):
+                use(name, return_value=False)
+            stack.enter_context(patch.object(pilot.socket, "gethostname", return_value="kali-strix1"))
+            stack.enter_context(patch.object(pilot.subprocess, "check_output", side_effect=[pilot.SUPPORT_SHA, ""]))
+            stack.enter_context(patch.object(host_helper, "run"))
+            stack.enter_context(patch.object(host_helper, "verify_network"))
+            stack.enter_context(patch.object(backend, "helper"))
+            use("reconcile_stopped_direct", return_value=set())
+            use("verify_owned_runners")
+            use("admission_budget", return_value=(
+                {"pool_free": backing, "filesystem_free": backing, "available_memory": backing}, 0,
+            ))
+            use("queued_jobs", return_value=(SimpleNamespace(workflow_blob="c" * 40), [job]))
+            read = use("api", return_value=self.obj())
+            use("read_trusted_validation_manifest", return_value=json.dumps(manifest).encode())
+            verify = stack.enter_context(patch.object(pilot.fleet_backend.VerifiedImageReceipt, "verify"))
+            coordinate = use("require_root_image_maintenance_coordination")
+            reserve = use("reserve_direct_job", side_effect=ReservationBoundary)
+            args = Namespace(lane="direct", route=route, run_id=40, job_id=42)
+            if manifest == self.manifest:
+                with self.assertRaises(ReservationBoundary):
+                    pilot.run(args)
+                wanted = ("GET", f"/repos/newdarwindev/runspindle-core/contents/validation-partitions.json?ref={self.head}")
+                self.assertEqual([received.args for received in read.call_args_list], [wanted, wanted])
+                verify.assert_called_once_with(self.image, self.pins["sha256"])
+                verify.return_value.check_identity.assert_called_once_with()
+                coordinate.assert_called_once_with(state, self.image, self.pins["sha256"])
+                reserve.assert_called_once()
+                self.assertEqual(reserve.call_args.args[1], job | {"repository": "runspindle-core"})
+                self.assertIs(reserve.call_args.args[-1], verify.return_value)
+            else:
+                with self.assertRaisesRegex(pilot.RoutingError, "sealed image manifest differs"):
+                    pilot.run(args)
+                self.assertEqual(read.call_count, 1)
+                verify.assert_not_called()
+                coordinate.assert_not_called()
+                reserve.assert_not_called()
+
+    def test_worker_all_five_exact_auth_jobs_reach_reservation_without_renaming(self):
+        for n in range(1, 6):
+            with self.subTest(shard=n):
+                self.drive_worker_to_reservation(f"validation / auth_{n}", self.manifest)
+
+    def test_worker_rejects_every_wrong_pin_before_reservation(self):
+        for key, value in self.pins.items():
+            with self.subTest(pin=key):
+                self.drive_worker_to_reservation(
+                    "validation / auth_2", self.manifest | {key: "d" * len(value)},
                 )
