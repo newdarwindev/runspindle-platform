@@ -34,6 +34,7 @@ class BuildCapacityTests(unittest.TestCase):
     def test_insufficient_capacity_has_no_state_or_guest_effect(self) -> None:
         with (
             patch.object(shutil, "disk_usage", return_value=SimpleNamespace(free=10)),
+            patch.object(build_image, "require_production_policy"),
             patch.object(build_image, "State") as state,
             patch.object(build_image, "execute") as execute,
             self.assertRaises(SystemExit),

@@ -24,7 +24,10 @@ from tools.runner_fleet.cached_staging import prepare_inputs
 from tools.runner_fleet.identity import binding
 from tools.runner_fleet.input_cache import InputCache
 from tools.runner_fleet.retention import capture_bytes, capture_file
-from tools.runner_fleet.image_maintenance import ImageMaintenance, require_production_policy
+from tools.runner_fleet.image_maintenance import (
+    ImageMaintenance,
+    require_production_policy,
+)
 
 # Existing process/state helpers exchange dynamic JSON records. Their boundary
 # remains explicit; new staged closure and identity validation stay fully typed.
@@ -33,6 +36,11 @@ ROOT = _backend.ROOT
 digest: Any = _backend.digest
 execute: Any = _backend.execute
 helper: Any = _backend.helper
+GIB = 1024**3
+# Four ordinary slots: four 24 GiB overlays + 1 GiB overhead each,
+# plus another 24 GiB of shared physical headroom (same as Strix admission).
+ORDINARY_POOL_RESERVE_GIB = 124
+POOL = "pve-data-tpool"
 SOURCE = _model.ROOT
 State: Any = _state.State
 config: Any = _model.config
@@ -157,6 +165,184 @@ def require_build_capacity(root: Path, reserve_gib: int) -> dict[str, int]:
             f"Image build needs {required} GiB including reserve and retention"
         )
     return {"available_bytes": available, "required_gib": required}
+
+
+def preparation_pool_free_bytes(root: Path) -> int:
+    """Read exact shared allocation counters for the actual fleet volume."""
+    try:
+        device = root.stat().st_dev
+        slaves = Path(f"/sys/dev/block/{os.major(device)}:{os.minor(device)}/slaves")
+        (pool_name,) = tuple(
+            (slave / "dm/name").read_text().strip() for slave in slaves.iterdir()
+        )
+        if pool_name != POOL:
+            raise ValueError("fleet volume is not on the expected thin pool")
+        table, status = (
+            execute(
+                ["sudo", "-n", "dmsetup", verb, *flags, POOL], timeout=20
+            ).stdout.split()
+            for verb, flags in (("table", []), ("status", ["--noflush"]))
+        )
+        used, total = map(int, status[5].split("/"))
+        meta_used, meta_total = map(int, status[4].split("/"))
+        chunk = int(table[5])
+        if (
+            table[:3] != status[:3]
+            or table[0] != "0"
+            or table[2] != "thin-pool"
+            or status[7] != "rw"
+            or not 0 <= used <= total
+            or total <= 0
+            or chunk <= 0
+            or chunk * total != int(table[1])
+            or not 0 <= meta_used * 5 < meta_total * 4
+        ):
+            raise ValueError("invalid thin-pool identity or counters")
+        return (total - used) * chunk * 512
+    except (
+        OSError,
+        ValueError,
+        IndexError,
+        RuntimeError,
+        subprocess.SubprocessError,
+    ) as error:
+        raise RuntimeError(
+            "Preparation retention backing capacity unknown; guest retained"
+        ) from error
+
+
+def finish_preparation_guest(
+    state: Any,
+    backend: Any,
+    resource: dict[str, Any],
+    candidate: Path,
+    group: int,
+    manifest: dict[str, Any],
+    manifest_receipt: Path,
+    log: Path,
+    reserve_gib: int,
+) -> dict[str, Any]:
+    """Leave all evidence on failure; omit only a verified redundant stopped overlay."""
+    resource = current_reservation(state, resource)
+    if len(state.active()) != 1:
+        raise RuntimeError("Another fleet reservation exists; guest retained")
+    if (
+        resource.get("repository") != "runspindle-platform"
+        or resource.get("requested_job") != -2
+    ):
+        raise RuntimeError("Only Platform image-preparation retention is optional")
+    directory = backend.directory(resource)
+    expected = manifest["sha256"]
+    disposition: dict[str, Any] = {
+        "resource_id": resource["id"],
+        "candidate_sha256": expected,
+        "status": "blocked_unknown_backing",
+    }
+    try:
+        pool_free = preparation_pool_free_bytes(ROOT)
+    except RuntimeError:
+        capture_bytes(
+            directory,
+            "preparation-retention-decision.json",
+            json.dumps(disposition).encode(),
+        )
+        raise
+    # Do not count future reclaim from moving or discarding the original. The
+    # independent full snapshot may consume one overlay plus the existing build margin.
+    required = (
+        max(ORDINARY_POOL_RESERVE_GIB, reserve_gib) + _backend.GUEST_DISK_GIB + 8
+    ) * GIB
+    filesystem_free = min(shutil.disk_usage(path).free for path in (ROOT, directory))
+    omit = min(pool_free, filesystem_free) < required
+    disposition.update(
+        pool_free_bytes=pool_free,
+        filesystem_free_bytes=filesystem_free,
+        snapshot_required_bytes=required,
+        status="omit_optional_overlay" if omit else "retain_overlay",
+    )
+    if not omit:
+        capture_bytes(
+            directory,
+            "preparation-retention-decision.json",
+            json.dumps(disposition).encode(),
+        )
+        backend.destroy(resource)
+        return disposition
+
+    disk = backend.slot(resource) / "disk.qcow2"
+    before = disk.lstat()
+    if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
+        raise RuntimeError(
+            "Preparation guest overlay identity is uncertain; guest retained"
+        )
+    verify_private_candidate(candidate, group)
+    candidate_stamp = _backend._image_stamp(candidate.lstat())
+    candidate_info = candidate.lstat()
+    if candidate_info.st_size <= 0 or candidate_info.st_nlink != 1:
+        raise RuntimeError(
+            "Preparation candidate identity is uncertain; guest retained"
+        )
+    info = json.loads(
+        execute(
+            ["qemu-img", "info", "--output=json", "-f", "qcow2", str(candidate)],
+            timeout=20,
+        ).stdout
+    )
+    format_data = info.get("format-specific", {}).get("data", {})
+    if (
+        info.get("format") != "qcow2"
+        or "backing-filename" in info
+        or "full-backing-filename" in info
+        or "data-file" in format_data
+    ):
+        raise RuntimeError("Preparation candidate is not standalone; guest retained")
+    compare = execute(
+        [
+            "qemu-img",
+            "compare",
+            "-f",
+            "qcow2",
+            "-F",
+            "qcow2",
+            str(disk),
+            str(candidate),
+        ],
+        timeout=600,
+        check=False,
+    )
+    capture_bytes(
+        directory,
+        "preparation-candidate-compare.json",
+        json.dumps(
+            {"returncode": compare.returncode, "candidate_sha256": expected}
+        ).encode(),
+    )
+    if compare.returncode != 0:
+        raise RuntimeError("Candidate differs from preparation guest; guest retained")
+
+    def verify_replacement() -> None:
+        verify_private_candidate(candidate, group)
+        if (
+            _backend._image_stamp(candidate.lstat()) != candidate_stamp
+            or digest(candidate) != expected
+            or json.loads(manifest_receipt.read_text()) != manifest
+            or digest(log) != manifest["build_log_sha256"]
+        ):
+            raise RuntimeError(
+                "Candidate or preparation evidence changed; guest retained"
+            )
+
+    capture_bytes(
+        directory,
+        "preparation-retention-decision.json",
+        json.dumps(disposition).encode(),
+    )
+    backend.destroy(
+        resource,
+        prepared_disk_replacement=verify_replacement,
+        prepared_disk_stamp=_backend._image_stamp(before),
+    )
+    return disposition
 
 
 def require_build_runtime(
@@ -423,14 +609,24 @@ def main(argv: list[str] | None = None) -> None:
             path = state.directory / "candidate.json"
             if path.exists() or path.is_symlink():
                 capture_file(path, state.directory, "candidate-before-build.json")
-            capture_bytes(
+            manifest_receipt = capture_bytes(
                 state.directory,
                 f"candidate-{source_sha}.json",
                 json.dumps(manifest, indent=2).encode(),
             )
             path.write_text(json.dumps(manifest, indent=2))
             resource = current_reservation(state, resource)
-            backend.destroy(resource)
+            retention = finish_preparation_guest(
+                state,
+                backend,
+                resource,
+                candidate,
+                fleet_group,
+                manifest,
+                manifest_receipt,
+                log,
+                cfg["hosts"]["strix"]["minimum_disk_gib"],
+            )
             state.update(
                 resource,
                 "destroyed",
@@ -443,6 +639,11 @@ def main(argv: list[str] | None = None) -> None:
                         "status": "candidate",
                         "image_sha256": manifest["sha256"],
                         "qualification": "pending",
+                        "guest_retention": {
+                            key: value
+                            for key, value in retention.items()
+                            if key not in {"resource_id", "candidate_sha256"}
+                        },
                     }
                 )
             )

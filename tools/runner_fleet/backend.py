@@ -15,7 +15,7 @@ import time
 import uuid
 from contextlib import ExitStack
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Callable, cast
 
 from .image_maintenance import ImageMaintenance
 from .retention import (
@@ -267,11 +267,16 @@ class Backend:
             manifest = json.loads(manifest_path.read_text())
             image_sha = manifest["sha256"]
         except (OSError, ValueError, KeyError, TypeError) as error:
-            raise RuntimeError("Durable image reference manifest unavailable") from error
+            raise RuntimeError(
+                "Durable image reference manifest unavailable"
+            ) from error
         if (
             not isinstance(image_sha, str)
             or not re.fullmatch(r"[0-9a-f]{64}", image_sha)
-            or (self.image != qualified and manifest.get("candidate_path") != str(self.image))
+            or (
+                self.image != qualified
+                and manifest.get("candidate_path") != str(self.image)
+            )
         ):
             raise RuntimeError("Durable image reference manifest differs")
         return {"image_path": str(self.image), "image_sha256": image_sha}
@@ -769,8 +774,41 @@ echo $! > /home/runner/runner.pid
             check=False,
         )
 
-    def destroy(self, resource):
-        helper("stop", resource["slot"], resource["id"])
+    def destroy(
+        self,
+        resource,
+        *,
+        prepared_disk_replacement: Callable[[], None] | None = None,
+        prepared_disk_stamp: tuple[int, ...] | None = None,
+    ):
+        skip_prepared = prepared_disk_replacement is not None
+        if skip_prepared and (
+            self.preparation_source_sha is None
+            or self.discard_ci_guest_disk
+            or resource.get("repository") != "runspindle-platform"
+            or resource.get("requested_job") != -2
+            or prepared_disk_stamp is None
+        ):
+            raise RuntimeError(
+                "Only an exact verified Platform preparation guest is eligible"
+            )
+
+        def verify_stopped_preparation() -> None:
+            observed = helper("observe", resource["slot"])
+            if (
+                observed.get("resource_id") != resource["id"]
+                or observed.get("ActiveState") not in ("inactive", "failed")
+                or observed.get("MainPID") not in (0, "0")
+                or observed.get("ControlGroup") not in ("", None)
+            ):
+                raise RuntimeError(
+                    "Preparation guest shutdown is uncertain; guest retained"
+                )
+
+        if skip_prepared:
+            verify_stopped_preparation()
+        else:
+            helper("stop", resource["slot"], resource["id"])
         directory = self.directory(resource)
         disk = self.slot(resource) / "disk.qcow2"
         if (
@@ -781,9 +819,12 @@ echo $! > /home/runner/runner.pid
             raise RuntimeError("Expected guest overlay disappeared; custody uncertain")
         if disk.is_symlink():
             raise RuntimeError("Linked guest disk retained; cleanup blocked")
+        if skip_prepared and _image_stamp(disk.lstat()) != prepared_disk_stamp:
+            raise RuntimeError("Preparation overlay changed; guest retained")
         retained_dependencies = []
         retained_file_hashes: dict[str, str] = {}
-        if disk.exists():
+        preparation_serial_copy: tuple[Path, str] | None = None
+        if disk.exists() and not skip_prepared:
             if self.discard_ci_guest_disk:
                 if not disk.is_file() or disk.stat().st_nlink != 1:
                     raise RuntimeError("Nonregular or linked guest disk retained")
@@ -826,7 +867,11 @@ echo $! > /home/runner/runner.pid
                         "overlay_identity": list(_image_stamp(original_info)),
                         "backing_path": receipt["observed_backing_image"],
                         "backing_sha256": receipt["observed_backing_image_sha256"],
-                        "backing_identity": list(_image_stamp(Path(receipt["observed_backing_image"]).lstat())),
+                        "backing_identity": list(
+                            _image_stamp(
+                                Path(receipt["observed_backing_image"]).lstat()
+                            )
+                        ),
                     }
                 )
                 retained_file_hashes[str(original)] = receipt["original_overlay_sha256"]
@@ -848,6 +893,8 @@ echo $! > /home/runner/runner.pid
             if digest(original) != expected:
                 raise RuntimeError("Retained serial log changed; cleanup blocked")
             retained_file_hashes[str(original)] = expected
+            if skip_prepared:
+                preparation_serial_copy = (captured, expected)
             sync_directory(originals)
             sync_directory(serial.parent)
             capture_bytes(
@@ -873,7 +920,9 @@ echo $! > /home/runner/runner.pid
                 "retained-seed.json",
                 json.dumps({"original": str(original), "sha256": expected}).encode(),
             )
-        if any(self.slot(resource).iterdir()):
+        if any(
+            path != disk or not skip_prepared for path in self.slot(resource).iterdir()
+        ):
             raise RuntimeError("Unknown slot files retained; capacity remains occupied")
         directory = self.directory(resource)
         key = directory / "key"
@@ -894,20 +943,61 @@ echo $! > /home/runner/runner.pid
                     {"original": str(original_key), "sha256": expected}
                 ).encode(),
             )
-        helper("seal-retained", identity=resource["id"])
-        for retained_path, expected_sha256 in retained_file_hashes.items():
-            if file_digest(Path(retained_path)) != expected_sha256:
-                raise RuntimeError("Retained file changed during immutable sealing")
+        sealed = helper("seal-retained", identity=resource["id"])
+        if skip_prepared:
+            if sealed.get("status") != "sealed":
+                raise RuntimeError("Preparation original sealing was not verified")
+            if preparation_serial_copy is not None:
+                copy, expected_sha256 = preparation_serial_copy
+                if file_digest(copy) != expected_sha256:
+                    raise RuntimeError(
+                        "Preparation evidence copy changed during immutable sealing"
+                    )
+        else:
+            for retained_path, expected_sha256 in retained_file_hashes.items():
+                if file_digest(Path(retained_path)) != expected_sha256:
+                    raise RuntimeError("Retained file changed during immutable sealing")
         for dependency in retained_dependencies:
             original = Path(dependency["overlay_path"])
             if not ImageMaintenance.immutable_file(original, 0):
                 raise RuntimeError("Retained overlay immutable custody is unverified")
             dependency["overlay_identity"] = list(_image_stamp(original.lstat()))
+        if prepared_disk_replacement is not None:
+            prepared_disk_replacement()
+            verify_stopped_preparation()
+            if _image_stamp(disk.lstat()) != prepared_disk_stamp:
+                raise RuntimeError("Preparation overlay changed; guest retained")
+            sha256 = file_digest(disk)
+            if _image_stamp(disk.lstat()) != prepared_disk_stamp:
+                raise RuntimeError("Preparation overlay changed; guest retained")
+            capture_bytes(
+                directory,
+                "preparation-disk-disposal-intent.json",
+                json.dumps(
+                    {
+                        "resource_id": resource["id"],
+                        "sha256": sha256,
+                        "status": "intent_recorded",
+                        "reason": "verified standalone candidate; insufficient retention headroom",
+                    },
+                    sort_keys=True,
+                ).encode(),
+            )
+            if (
+                list(self.slot(resource).iterdir()) != [disk]
+                or _image_stamp(disk.lstat()) != prepared_disk_stamp
+            ):
+                raise RuntimeError(
+                    "Preparation slot or overlay changed; guest retained"
+                )
+            disk.unlink()
+            sync_directory(disk.parent)
         self.state.update(
             resource,
             resource.get("phase", "cleaning"),
             retention_custody_verified=True,
             image_retained_dependencies_v1=retained_dependencies,
             image_overlay_expected=False,
+            **({"preparation_disk_discarded": True} if skip_prepared else {}),
         )
         # No claim of cleanup until service, files and registrations are gone.
