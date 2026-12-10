@@ -59,6 +59,7 @@ class State:
         os.umask(0o077)
         self.directory = Path(directory)
         self.image_maintenance_mode = "shared"
+        self.ordinary_custody_transition = None
         self.image_maintenance = (
             ImageMaintenance.production()
             if self.REQUIRE_IMAGE_MAINTENANCE
@@ -186,6 +187,7 @@ class State:
         capacity: int = 2,
         details: dict[str, Any] | None = None,
         binding: dict[str, Any] | None = None,
+        custody_proof: Any = None,
     ) -> dict[str, Any]:
         if capacity not in (1, 2):
             raise ValueError("Fleet capacity must be one Mac slot or two Strix slots")
@@ -203,6 +205,11 @@ class State:
             raise SchemaRejected("incomplete durable image reference")
         if image_sha is not None and (binding or {}).get("host") == "macbook":
             raise SchemaRejected("Mac resource cannot reference a Strix image")
+        gate = self.ordinary_custody_transition
+        if gate is None and custody_proof is not None:
+            raise SchemaRejected("transition proof without protected activation")
+        if gate is not None and (image_path is None or custody_proof is None):
+            raise SchemaRejected("selected image transition lacks a worker proof")
         with self.transaction():
             # Capture identity only after acquiring the global custody lock.
             # This makes the durable reference atomic with respect to publish
@@ -223,16 +230,30 @@ class State:
                                 raise ImageMaintenanceError(
                                     "production guest image is outside the sealed image directory"
                                 )
-                            verify_admission(
-                                self.image_maintenance, self.all_resources(), image_file, image_sha,
-                            )
+                            if gate is None:
+                                verify_admission(
+                                    self.image_maintenance, self.all_resources(), image_file, image_sha,
+                                )
+                            else:
+                                from .custody_transition_gate import TransitionGate, job_identity
+                                if type(gate) is not TransitionGate:
+                                    raise SchemaRejected("unrecognized custody transition")
+                                gate.reservation(
+                                    self, image_file, image_sha, Path(__file__),
+                                    job_identity(job, details.get("run_id"), details.get("workflow_id"), job.get("repository")),
+                                    custody_proof,
+                                )
+                    if gate is not None and (
+                        self.image_maintenance is None or image_file.parent == images
+                    ):
+                        raise SchemaRejected("selected transition lacks a sealed ordinary image")
                     image_reference = ImageMaintenance.image_reference(
                         image_file, image_sha
                     )
                 except (ImageMaintenanceError, TypeError, ValueError) as error:
                     raise SchemaRejected("invalid durable image reference") from error
             occupied = self.active()
-            if len(occupied) >= capacity:
+            if len(occupied) >= capacity or gate is not None and occupied:
                 raise RuntimeError("Capacity exhausted, including uncertain resources")
             if capacity == 1:
                 if binding is None:
