@@ -21,6 +21,7 @@ V2 = "_runspindle_reviewed_custody_v2"
 MODULES = ("custody_transition", "custody_transition_gate", "state")
 PRODUCTION_FLEET = Path("/opt/runspindle-fleet/tools/runner_fleet")
 PRODUCTION_V2_ROOT = Path("/opt/runspindle-fleet/custody-v2")
+PRODUCTION_LEDGER = Path("/home/standard/.local/state/runspindle-fleet")
 ACTIVATION_NAME = "active-core-transition.json"
 SHA = re.compile("[0-9a-f]{64}")
 
@@ -103,7 +104,7 @@ def prepare_candidate(maintenance, pinned_activation, *, executing_dispatcher, v
     need(ledger.is_absolute() and ledger.resolve(strict=True) == ledger and ledger.is_dir(),
          "ledger_location_changed")
     if not maintenance.test_only:
-        need(ledger.is_relative_to(maintenance.trusted_root), "ledger_outside_fleet")
+        need(ledger == PRODUCTION_LEDGER, "ledger_outside_fleet")
     dispatcher = Path(data["dispatcher"])
     need(Path(executing_dispatcher) == dispatcher, "executing_dispatcher_not_reviewed")
     read_exact(maintenance, dispatcher, data["dispatcher_sha256"])
