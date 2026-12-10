@@ -43,6 +43,7 @@ SOURCE_PARTICIPANTS = {
     "host_helper": "host_helper.py",
     "archive_overlays": "archive_overlays.py",
     "stage_image": "stage_image.py",
+    "ordinary_generation": "ordinary_generation.py",
 }
 EXTERNAL_PARTICIPANTS = frozenset(
     {"out-of-band-overlay-maintenance"}
@@ -491,6 +492,12 @@ class ImageMaintenance:
             finally:
                 os.close(descriptor)
 
+    def held_policy(self) -> dict[str, Any]:
+        entry = getattr(_HELD, "locks", {}).get((os.getpid(), str(self.lock_path)))
+        if entry is None:
+            raise ImageMaintenanceError("image custody operation lacks the shared lock")
+        return entry["policy"]
+
     @staticmethod
     def image_reference(path: Path, sha256: str) -> dict[str, Any]:
         if not re.fullmatch(r"[a-f0-9]{64}", sha256):
@@ -724,15 +731,25 @@ class ImageMaintenance:
         self, temporary: Path, destination: Path, sha256: str, *, participant: str
     ) -> None:
         """Publish a new full-digest image atomically without replacing a path."""
+        from .ordinary_generation import paths
+
         temporary, destination = Path(temporary), Path(destination)
+        generation_target, _, _ = paths(self.lock_path.parent, sha256)
+        allowed_parent = destination.parent == self.lock_path.parent or (
+            participant == "stage_image" and destination == generation_target
+        )
         if (
             temporary.parent != destination.parent
-            or destination.parent != self.lock_path.parent
+            or not allowed_parent
             or destination.name != f"sha256-{sha256}.qcow2"
             or not re.fullmatch(r"[a-f0-9]{64}", sha256)
         ):
             raise ImageMaintenanceError("unsupported sealed image publication target")
         with self.locked(exclusive=True, participant=participant):
+            _trusted_parent(
+                destination.parent, self.trusted_root, self.owner_uid,
+                include_ancestors=not self.test_only,
+            )
             if destination.exists() or destination.is_symlink():
                 raise ImageMaintenanceError("full-digest image destination already exists")
             info = temporary.lstat()

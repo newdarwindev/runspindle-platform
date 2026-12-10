@@ -211,13 +211,21 @@ class State:
             if image_path is not None:
                 try:
                     image_file = Path(image_path)
-                    if self.image_maintenance is not None and (
-                        image_file.parent != self.image_maintenance.trusted_root / "images"
-                        or image_file.resolve(strict=True) != image_file
-                    ):
-                        raise ImageMaintenanceError(
-                            "production guest image is outside the sealed image directory"
-                        )
+                    if self.image_maintenance is not None:
+                        from .ordinary_generation import paths, verify_admission
+
+                        images = self.image_maintenance.trusted_root / "images"
+                        if image_file.resolve(strict=True) != image_file:
+                            raise ImageMaintenanceError("production guest image uses an alias")
+                        if image_file.parent != images:
+                            ordinary, _, _ = paths(images, image_sha)
+                            if image_file != ordinary:
+                                raise ImageMaintenanceError(
+                                    "production guest image is outside the sealed image directory"
+                                )
+                            verify_admission(
+                                self.image_maintenance, self.all_resources(), image_file, image_sha,
+                            )
                     image_reference = ImageMaintenance.image_reference(
                         image_file, image_sha
                     )

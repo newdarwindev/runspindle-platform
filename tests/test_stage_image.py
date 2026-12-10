@@ -18,6 +18,7 @@ from tools.runner_fleet.stage_image import (
     _copy_verified, stage_image, verify_production_inputs,
 )
 from tools.runner_fleet.state import State
+from tools.runner_fleet import ordinary_generation as generation
 from tests.test_image_maintenance import _policy_file
 
 
@@ -155,6 +156,119 @@ class StageImageTests(unittest.TestCase):
             with self.assertRaisesRegex(ImageMaintenanceError, "already exists"):
                 stage_image(self.source, self.manifest, state=StateFixture(),
                             maintenance=self.maintenance, expected_pins=self.pins)
+
+    def _stage_generation(self, state):
+        with patch.object(self.maintenance, "seal_file", side_effect=self._seal_fixture):
+            return stage_image(
+                self.source, self.manifest, state=state, maintenance=self.maintenance,
+                expected_pins=self.pins, ordinary_generation=True,
+            )
+
+    def _admit_generation(self, rows, image):
+        with self.maintenance.locked(exclusive=False, participant="stage_image"):
+            generation.verify_admission(self.maintenance, rows, image, self.sha)
+
+    def test_generation_checks_guest_process_outside_the_ledger(self):
+        from tools.runner_fleet.stage_image import require_no_guest_processes
+
+        proc = self.root / "mock-proc"
+        (proc / "100").mkdir(parents=True)
+        (proc / "100" / "comm").write_text("shell")
+        require_no_guest_processes(proc)
+        (proc / "100" / "comm").write_text("qemu-system-x86")
+        with self.assertRaisesRegex(ImageMaintenanceError, "must be drained"):
+            require_no_guest_processes(proc)
+
+    def test_generation_admits_without_reading_disjoint_old_archives(self):
+        rows = [{
+            "id": f"legacy-{index}", "created": index + 1, "phase": "destroyed",
+            "details": {"old_archive": str(self.root / "absent-legacy-archive.qcow2")},
+        } for index in range(5000)]
+        old = json.dumps(rows, sort_keys=True)
+        image, manifest = self._stage_generation(StateFixture(rows))
+        self.assertEqual(image, generation.paths(self.images, self.sha)[0])
+        self.assertEqual(image.read_bytes(), self.content)
+        self.assertEqual(json.loads(manifest.read_text()), {
+            "candidate_path": str(image), **self.pins,
+        })
+        self._admit_generation(rows, image)
+        self.assertEqual(json.dumps(rows, sort_keys=True), old)
+        with self.assertRaisesRegex(ImageMaintenanceError, "historical image reference"):
+            self.maintenance.verify_references(rows, image, self.sha, forbid_target=False)
+        with self.assertRaisesRegex(ImageMaintenanceError, "already exists"):
+            self._stage_generation(StateFixture(rows))
+
+    def test_current_unknowns_cannot_be_classified_as_legacy(self):
+        legacy = {"id": "old", "created": 1, "phase": "destroyed", "details": {}}
+        image, _ = self._stage_generation(StateFixture([legacy]))
+        for phase, expected in (("running", "active guest"), ("destroyed", "historical image")):
+            with self.subTest(phase=phase), self.assertRaisesRegex(ImageMaintenanceError, expected):
+                self._admit_generation([legacy, {
+                    "id": "new", "created": 2, "phase": phase, "details": {},
+                }], image)
+        with self.assertRaisesRegex(ImageMaintenanceError, "historical boundary changed"):
+            self._admit_generation([], image)
+        with self.assertRaisesRegex(ImageMaintenanceError, "stopped and namespace-disjoint"):
+            self._admit_generation([dict(legacy, phase="running")], image)
+        with self.assertRaisesRegex(ImageMaintenanceError, "historical boundary changed"):
+            self._admit_generation([dict(legacy, id="different")], image)
+
+    def test_generation_refuses_a_preexisting_namespace_claim_or_active_ledger(self):
+        path, _, _ = generation.paths(self.images, self.sha)
+        for row in ({"id": "old", "created": 1, "phase": "destroyed",
+                     "details": {"backing": str(path)}},
+                    {"id": "busy", "created": 1, "phase": "running", "details": {}}):
+            with self.subTest(row=row), self.assertRaisesRegex(ImageMaintenanceError, "namespace-disjoint"):
+                self._stage_generation(StateFixture([row]))
+            self.assertFalse(path.parent.exists())
+
+    def test_generation_rejects_unsealed_receipt_and_changed_manifest(self):
+        image, manifest = self._stage_generation(StateFixture())
+        _, _, receipt = generation.paths(self.images, self.sha)
+        self._admit_generation([], image)
+        receipt.chmod(0o644)
+        with self.assertRaisesRegex(ImageMaintenanceError, "not sealed"):
+            self._admit_generation([], image)
+        receipt.chmod(0o444)
+        manifest.chmod(0o644)
+        manifest.write_text("{}")
+        manifest.chmod(0o444)
+        with self.assertRaisesRegex(ImageMaintenanceError, "no longer matches"):
+            self._admit_generation([], image)
+
+    def test_generation_incomplete_receipt_is_not_retryable_or_admissible(self):
+        image, manifest, receipt = generation.paths(self.images, self.sha)
+        publish = self.maintenance.publish_receipt_new
+
+        def interrupt(temp, path, digest, **kw):
+            if path == receipt:
+                raise OSError("qualification interruption")
+            return publish(temp, path, digest, **kw)
+
+        with patch.object(self.maintenance, "publish_receipt_new", side_effect=interrupt):
+            with self.assertRaisesRegex(OSError, "qualification interruption"):
+                self._stage_generation(StateFixture())
+        self.assertTrue(image.exists())
+        self.assertTrue(manifest.exists())
+        self.assertFalse(receipt.exists())
+        with self.assertRaisesRegex(ImageMaintenanceError, "qualification is unavailable"):
+            self._admit_generation([], image)
+        with self.assertRaisesRegex(ImageMaintenanceError, "already exists"):
+            self._stage_generation(StateFixture())
+
+    def test_real_state_reservation_binds_only_published_generation(self):
+        from tools.runner_fleet.stage_image import ReadOnlyStagingLedger
+
+        state = State(self.root / "local-state")
+        state.image_maintenance = self.maintenance
+        image, _ = self._stage_generation(ReadOnlyStagingLedger(state.directory))
+        row = state.reserve({"repository": "runspindle", "id": 42}, details={
+            "image_path": str(image), "image_sha256": self.sha,
+        })
+        self.assertEqual(row["details"]["image_reference_v1"]["path"], str(image))
+        self.assertEqual(row["details"]["image_reference_v1"]["sha256"], self.sha)
+        self._admit_generation(state.all_resources(), image)
+        state.db.close()
 
     def test_stage_entrypoint_holds_exclusive_lock_against_durable_reservation(self):
         started = threading.Event()
