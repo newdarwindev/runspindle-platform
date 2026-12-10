@@ -13,6 +13,7 @@ from pathlib import Path
 import stat
 import tempfile
 
+from .custody_coexistence import LIVE_V1, LIVE_V1_SHA256, V1_SNAPSHOT, verify_current_v1
 from .custody_transition import SCOPE, canonical, digest, keys, parse, require
 from .custody_transition_gate import require_scoped_job
 from .image_maintenance import (
@@ -116,7 +117,13 @@ def _legacy(maintenance, ledger, plan):
     require(policy["source_participants"]["dispatcher"] == plan["legacy_dispatcher_sha256"]
             and _sha(canonical(policy)) == previous["writer_policy_sha256"], "issuer_old_policy_drift")
     require(sha256_file(image) == plan["image_sha256"], "issuer_image_bytes_changed")
-    _source(plan["legacy_dispatcher_path"], plan["legacy_dispatcher_sha256"])
+    previous_source = _source(plan["legacy_dispatcher_path"], plan["legacy_dispatcher_sha256"])
+    if not maintenance.test_only:
+        require(previous_source == V1_SNAPSHOT and plan["legacy_dispatcher_sha256"] == LIVE_V1_SHA256
+                and maintenance.immutable_file(previous_source, 0, mode=0o440),
+                "issuer_legacy_snapshot_not_reviewed")
+        require(verify_current_v1(LIVE_V1, previous_source, LIVE_V1_SHA256) == previous_source.read_bytes(),
+                "issuer_legacy_live_snapshot_mismatch")
     return previous, policy
 
 

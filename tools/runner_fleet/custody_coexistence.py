@@ -22,6 +22,9 @@ MODULES = ("custody_transition", "custody_transition_gate", "state")
 PRODUCTION_FLEET = Path("/opt/runspindle-fleet/tools/runner_fleet")
 PRODUCTION_V2_ROOT = Path("/opt/runspindle-fleet/custody-v2")
 PRODUCTION_LEDGER = Path("/home/standard/.local/state/runspindle-fleet")
+LIVE_V1 = Path("/home/standard/Projects/runspindle-platform-root-validation-image-20261209/tools/strix_pilot.py")
+V1_SNAPSHOT = Path("/opt/runspindle-fleet/core-auth2-one-job/v1-attested-strix_pilot.py")
+LIVE_V1_SHA256 = "00fcee5f52657a0b6f04a91089f2b7e93c751c5cd59fe3e98f3050ca7acc2e1c"
 ACTIVATION_NAME = "active-core-transition.json"
 SHA = re.compile("[0-9a-f]{64}")
 
@@ -56,6 +59,26 @@ def read_exact(maintenance, path, expected):
              "source_digest_mismatch")
         need(v1_custody._stamp(info) == v1_custody._stamp(os.fstat(stream.fileno()))
              == v1_custody._stamp(path.lstat()), "source_changed_during_read")
+    return data
+
+
+def verify_current_v1(live, snapshot, expected):
+    """Cross-check the actual original source, never import or execute it.
+
+    A protected snapshot attests bytes only. The unchanged live coordinator
+    still owns/executes the original; a snapshot cannot hide live drift.
+    """
+    need(live.is_absolute() and live.resolve(strict=True) == live and live != snapshot,
+         "legacy_live_alias")
+    fd = os.open(live, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        need(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "legacy_live_type")
+        data = stream.read(1_048_577)
+        need(0 < len(data) <= 1_048_576 and sha256(data).hexdigest() == expected,
+             "legacy_live_dispatcher_drift")
+        need(v1_custody._stamp(info) == v1_custody._stamp(os.fstat(stream.fileno()))
+             == v1_custody._stamp(live.lstat()), "legacy_live_dispatcher_changed_during_read")
     return data
 
 
@@ -121,7 +144,15 @@ def prepare_candidate(maintenance, pinned_activation, *, executing_dispatcher, v
              "legacy_policy_drift")
         need(legacy["source_participants"]["dispatcher"] != data["dispatcher_sha256"],
              "not_a_separate_dispatcher")
-        read_exact(maintenance, Path(data["legacy_dispatcher"]), legacy["source_participants"]["dispatcher"])
+        predecessor = legacy["source_participants"]["dispatcher"]
+        snapshot = Path(data["legacy_dispatcher"])
+        confirmed = read_exact(maintenance, snapshot, predecessor)
+        if not maintenance.test_only:
+            need(snapshot == V1_SNAPSHOT and predecessor == LIVE_V1_SHA256
+                 and v1_custody.ImageMaintenance.immutable_file(snapshot, 0, mode=0o440),
+                 "legacy_attestation_copy_not_reviewed")
+            need(verify_current_v1(LIVE_V1, snapshot, predecessor) == confirmed,
+                 "legacy_snapshot_mismatch")
         for participant, location in v1_custody.SOURCE_PARTICIPANTS.items():
             # Validate the original v1 package's actual file paths, not copies
             # hosted in the candidate namespace.
