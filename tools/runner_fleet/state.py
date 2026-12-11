@@ -6,7 +6,7 @@ import os
 import sqlite3
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -142,6 +142,8 @@ class State:
         binding: dict[str, Any] | None = None,
         *,
         eligible_slots: tuple[int, ...] | None = None,
+        ordinary_retry: Any = None,
+        ordinary_retry_proof: Any = None,
     ) -> dict[str, Any]:
         if type(capacity) is not int or capacity not in (1, 2, 3, 4):
             raise ValueError("Unsupported fleet capacity")
@@ -162,7 +164,19 @@ class State:
             or any(type(slot) is not int or not 0 <= slot < capacity for slot in eligible_slots)
         ):
             raise ValueError("Invalid expanded fleet slot eligibility")
-        with self.transaction():
+        guard = nullcontext()
+        if ordinary_retry is not None or ordinary_retry_proof is not None:
+            from tools.core_custody_epoch4.core_retry_registration_v1 import RetryRegistration
+            from tools.core_custody_epoch4.core_retry_gate_v1 import WorkerProof
+
+            if (type(ordinary_retry) is not RetryRegistration
+                    or type(ordinary_retry_proof) is not WorkerProof
+                    or capacity != 2 or binding is not None):
+                raise SchemaRejected("unreviewed ordinary retry reservation or capacity")
+            guard = ordinary_retry.custody_context(self)
+        with guard, self.transaction():
+            retry_record = (ordinary_retry.reservation(self, job, details, ordinary_retry_proof)
+                            if ordinary_retry is not None else None)
             occupied = {resource["slot"] for resource in self.active()}
             slot = next((slot for slot in eligible_slots if slot not in occupied), None)
             if len(occupied) >= capacity or slot is None:
@@ -189,6 +203,8 @@ class State:
                     }
                 }
             )
+            if retry_record is not None:
+                record_details["ordinary_core_retry_v1"] = retry_record
             self.db.execute(
                 "INSERT INTO resources VALUES(?,?,?,?,?,?,?,?,?)",
                 (

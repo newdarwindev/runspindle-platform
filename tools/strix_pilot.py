@@ -1814,8 +1814,17 @@ def preflight_root_image(read_api, route, job, manifest, image, image_sha):
     return preflight_shared_validation_image(read_api, route, job, manifest, image, image_sha, pins)
 
 
-def reserve_direct_job(state, job, details, reservation, image_receipt=None, custody_proof=None):
+def reserve_direct_job(state, job, details, reservation, image_receipt=None, custody_proof=None, *,
+                       ordinary_retry=None):
     """Recheck a Root image path identity immediately before consuming capacity."""
+    if ordinary_retry is not None:
+        from tools.core_custody_epoch4.core_retry_registration_v1 import RetryRegistration, reserve_versioned
+
+        if (type(ordinary_retry) is not RetryRegistration
+                or image_receipt is not ordinary_retry.receipt or custody_proof is not None
+                or reservation != {}):
+            raise RoutingError("versioned retry cannot replace V1 custody or alter slot selection")
+        return reserve_versioned(state, ordinary_retry, job, details)
     if image_receipt is not None:
         image_receipt.check_identity()
     if custody_proof is not None:

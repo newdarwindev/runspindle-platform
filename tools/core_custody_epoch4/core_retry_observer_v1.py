@@ -115,6 +115,11 @@ class RetryObserver:
         scope.verify_shape(start)
         need(type(job) is dict and job.get("repository") == CORE and positive(job.get("id")),
              "no exact Core dispatch job")
+        if "retry_dispatch_v1" in job:
+            need(canonical(job["retry_dispatch_v1"]) == canonical({
+                "run_id": scope.run_id, "head": scope.head, "branch": scope.branch,
+                "workflow_id": scope.workflow_id, "image": scope.image,
+            }), "dispatcher and signed source bindings differ")
         get = self.read_github
         path = f"/repos/{CORE}/actions/runs/{scope.run_id}"
         attempt = f"{path}/attempts/{scope.attempt}"
