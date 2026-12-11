@@ -46,13 +46,31 @@ class ReadinessTests(TestCase):
         cfg={"version":1,"worker_manifest":"1"*64,"controller_manifest":"2"*64,
              "interpreter":"3"*64,"gh":"4"*64,"archive_checker":"5"*64,
              "image_sha256":"6"*64,"old_markers":["7"*64,"8"*64,"9"*64],
-             "worker_uid":123,"worker_gid":124,"worker_groups":[125]}
+              "worker_uid":123,"worker_gid":124,"worker_groups":[125],
+             "native_commands":{verb:"a"*64 for verb in ready.NATIVE_READ_COMMANDS}}
         raw=ready.canonical(cfg)
         self.assertEqual(ready.readiness_config(raw,ready.digest(raw)),cfg)
         for extra in ({"activation":"0"*64},{"approval":"0"*64},{"claim":"x"},
-                      {"worker_gid":True},{"old_markers":cfg["old_markers"][:2]}):
+                      {"worker_gid":True},{"old_markers":cfg["old_markers"][:2]},
+                      {"worker_groups":[125,126]},{"native_commands":{"sudo":"a"*64}}):
             raw=ready.canonical(cfg|extra)
             with self.assertRaises(ready.NotReady): ready.readiness_config(raw,ready.digest(raw))
+
+    def test_refuse_inherited_paths_python_settings_or_extra_groups(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        ready.require_reviewed_environment(ready.INSPECTION_ENV)
+        for extra in ({"PATH":"/tmp/bin"}, {"PYTHONPATH":"/fixture"}, {"BASH_ENV":"/fixture"}):
+            with self.assertRaises(ready.NotReady):
+                ready.require_reviewed_environment(ready.INSPECTION_ENV|extra)
+        with (
+            patch.object(ready.pwd,"getpwnam",return_value=SimpleNamespace(pw_uid=123,pw_gid=124)),
+            patch.object(ready.grp,"getgrnam",return_value=SimpleNamespace(gr_gid=125)),
+        ):
+            cfg={"worker_uid":123,"worker_gid":124,"worker_groups":[125]}
+            ready.require_existing_identity(cfg)
+            with self.assertRaises(ready.NotReady):
+                ready.require_existing_identity(cfg|{"worker_groups":[126]})
 
     def test_cannot_run_live_or_inspect_from_unprotected_script(self):
         path=Path(ready.__file__).resolve()

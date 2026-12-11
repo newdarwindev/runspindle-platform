@@ -4,9 +4,11 @@ It never opens an output for writing, consumes a claim, invokes a launch, or
 reads E4 approval/escrow/activation data.
 """
 import fcntl
+import grp
 from hashlib import sha256
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import stat
@@ -18,6 +20,9 @@ from types import SimpleNamespace
 
 CODE_ROOT = Path("/opt/runspindle-fleet/core-successor-epoch4-code")
 NO_ACL = {"system.posix_acl_access", "system.posix_acl_default"}
+NATIVE_READ_COMMANDS = {"sudo":"/usr/bin/sudo","findmnt":"/usr/bin/findmnt",
+                        "dmsetup":"/usr/sbin/dmsetup","lvs":"/usr/sbin/lvs"}
+INSPECTION_ENV = {"PATH":"/usr/bin:/bin","LANG":"C.UTF-8"}
 
 
 class NotReady(ValueError):
@@ -115,12 +120,14 @@ def readiness_config(raw, pin):
     c=json.loads(raw)
     need(type(c) is dict and set(c)=={"version","worker_manifest","controller_manifest",
          "interpreter","gh","archive_checker","old_markers","image_sha256","worker_uid",
-         "worker_gid","worker_groups"} and type(c["version"]) is int and c["version"]==1
+         "worker_gid","worker_groups","native_commands"} and type(c["version"]) is int and c["version"]==1
          and canonical(c)==raw and all(hex_digest(c[k]) for k in ("worker_manifest",
              "controller_manifest","interpreter","gh","archive_checker","image_sha256"))
          and all(type(c[k]) is int and c[k]>0 for k in ("worker_uid","worker_gid"))
-         and type(c["worker_groups"]) is list and all(type(x) is int and x>0 for x in c["worker_groups"])
-         and len(c["worker_groups"])==len(set(c["worker_groups"]))
+         and type(c["worker_groups"]) is list and len(c["worker_groups"])==1
+         and all(type(x) is int and x>0 for x in c["worker_groups"])
+         and type(c["native_commands"]) is dict and c["native_commands"].keys()==NATIVE_READ_COMMANDS.keys()
+         and all(hex_digest(x) for x in c["native_commands"].values())
          and type(c["old_markers"]) is list and len(c["old_markers"])==3
          and all(hex_digest(x) for x in c["old_markers"]) and len(set(c["old_markers"]))==3,
          "wrong evidence-only readiness config")
@@ -138,13 +145,27 @@ def check_executable(path,pin):
              and sha256(f.read()).hexdigest()==pin,"native executable identity changed")
 
 
+def require_reviewed_environment(env):
+    need(dict(env)==INSPECTION_ENV,"unexpected root readiness environment")
+
+
+def require_existing_identity(config):
+    account=pwd.getpwnam("standard")
+    fleet=grp.getgrnam("runspindle-fleet").gr_gid
+    need((config["worker_uid"],config["worker_gid"],config["worker_groups"])
+         ==(account.pw_uid,account.pw_gid,[fleet]),"reduced fleet identity drift")
+
+
 def native_review(c):
     import root_observers as observer
     from tools import core_successor_runtime_bootstrap as boot, strix_core_one_job as provenance
     from tools import strix_manager_claim as claim
     from tools.runner_fleet.github_jobs import inventory,observe_push
 
+    require_existing_identity(c)
     check_executable(Path("/usr/bin/gh"),c["gh"])
+    for name,path in NATIVE_READ_COMMANDS.items():
+        check_executable(Path(path).resolve(strict=True),c["native_commands"][name])
     worker=CODE_ROOT/"worker"
     runtime=boot._config((worker/"worker-runtime.json").read_bytes())
     aliases=boot._bind_legacy(runtime)
@@ -223,6 +244,7 @@ def main(argv):
          and hex_digest(argv[2]) and hex_digest(argv[3])
          and os.geteuid()==0 and sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode,
          "only root isolated read-only inspection is supported")
+    require_reviewed_environment(os.environ)
     need(CODE_ROOT.resolve(strict=True)==CODE_ROOT
          and Path(__file__).resolve(strict=True)==CODE_ROOT/"startup/root_readiness.py",
          "incorrect protected startup root")

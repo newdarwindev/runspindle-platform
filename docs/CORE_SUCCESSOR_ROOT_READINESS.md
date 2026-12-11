@@ -28,7 +28,9 @@ The detached config is canonical JSON plus LF with version 1. It binds
 `worker_manifest`, `controller_manifest`, `interpreter`, `gh`,
 `archive_checker`, `image_sha256`, prior E1/E2/E3 `old_markers` (exact
 SHA-256 in that order), and exact existing reduced `worker_uid`,
-`worker_gid`, `worker_groups`. Review pins come from former immutable
+ `worker_gid`, and sole supplementary `worker_groups` match the existing
+enrolled fleet identity. The `native_commands` map independently pins sudo,
+findmnt, dmsetup, and lvs at the fixed native paths. Review pins come from former immutable
 evidence and independently verified actual files, not from self-hashing a
 present configuration to obtain authority. No config is minted by this
 module. The installed worker-runtime file independently binds the existing
