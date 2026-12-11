@@ -8,7 +8,7 @@ import unittest
 
 from tools.core_custody_epoch4.core_retry_evidence import EvidenceRejected, canonical
 from tools.core_custody_epoch4.core_retry_observer_v1 import (
-    CORE, GRANT_KIND, PARTITIONS, WORKFLOW, RetryObserver,
+    CORE, GRANT_AUDIENCE, GRANT_HOST, GRANT_KIND, PARTITIONS, WORKFLOW, RetryObserver,
 )
 from tools.core_custody_epoch4.core_retry_hooks_v1 import ClosedRetryHooks
 import test_core_retry_evidence as fixture
@@ -30,8 +30,9 @@ class Cases(unittest.TestCase):
         self.contents = {WORKFLOW: blob(WORKFLOW, b"original workflow"),
                          PARTITIONS: blob(PARTITIONS, b"partition definitions")}
         self.scope = replace(self.f.scope, workflow_blob=self.contents[WORKFLOW]["sha"],
-                             partition_blob=self.contents[PARTITIONS]["sha"])
-        self.body = canonical({"kind": GRANT_KIND, "version": 1, "scope": asdict(self.scope)})
+                             partition_blob=self.contents[PARTITIONS]["sha"], expires_unix=2000)
+        self.body = canonical({"kind": GRANT_KIND, "version": 1, "audience": GRANT_AUDIENCE,
+                               "host": GRANT_HOST, "scope": asdict(self.scope)})
         self.anchor = sha256(self.body).hexdigest()
         self.run = self.f.base["run"] | {"updated_at": "2026-12-11T19:00:00Z"}
         self.rows = [r | {"started_at": None, "completed_at": None, "head_branch": self.scope.branch}
@@ -87,6 +88,23 @@ class Cases(unittest.TestCase):
 
     def test_expired_signed_scope(self):
         self.now = self.scope.expires_unix
+        self.assert_denied()
+        self.assertEqual(Counter(), self.calls)
+
+    def test_audience_host_and_minimum_execution_lifetime(self):
+        for field, value in (("audience", "other"), ("host", "other")):
+            doc = {"kind": GRANT_KIND, "version": 1, "audience": GRANT_AUDIENCE,
+                   "host": GRANT_HOST, "scope": asdict(self.scope)}
+            doc[field] = value
+            raw = canonical(doc)
+            self.assert_denied(read_authority=lambda raw=raw: raw,
+                               detached_digest=sha256(raw).hexdigest(),
+                               verify_signature=lambda candidate, raw=raw: candidate == raw)
+        self.scope = replace(self.scope, expires_unix=self.now + 899)
+        self.body = canonical({"kind": GRANT_KIND, "version": 1, "audience": GRANT_AUDIENCE,
+                               "host": GRANT_HOST, "scope": asdict(self.scope)})
+        self.anchor = sha256(self.body).hexdigest()
+        self.signature = lambda candidate: candidate == self.body
         self.assert_denied()
         self.assertEqual(Counter(), self.calls)
 

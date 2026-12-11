@@ -14,6 +14,12 @@ CORE = "newdarwindev/runspindle-core"
 WORKFLOW = ".github/workflows/validation.yml"
 PARTITIONS = "validation-partitions.json"
 GRANT_KIND = "ordinary-core-retry-signed-scope-v1"
+GRANT_AUDIENCE = "runspindle-strix-ordinary-core-retry-v1"
+GRANT_HOST = "strix"
+# A short signed expiry must not admit a job that cannot finish inside the
+# existing bounded ordinary-job envelope. This is a source-side floor only;
+# it does not qualify that envelope or imply operator approval.
+MIN_EXECUTION_LIFETIME_SECONDS = 900
 RUN_FIELDS = (
     "id", "run_attempt", "workflow_id", "event", "path", "head_branch", "head_sha",
     "status", "conclusion", "updated_at", "actor", "triggering_actor", "repository",
@@ -36,9 +42,10 @@ def _document(raw, detached_digest, verify_signature):
     try:
         doc = json.loads(raw)
         keys = {field.name for field in fields(VerifiedScope)}
-        need(type(doc) is dict and set(doc) == {"kind", "version", "scope"}
+        need(type(doc) is dict and set(doc) == {"kind", "version", "audience", "host", "scope"}
              and doc["kind"] == GRANT_KIND and type(doc["version"]) is int
-             and doc["version"] == 1 and canonical(doc) == raw
+             and doc["version"] == 1 and doc["audience"] == GRANT_AUDIENCE
+             and doc["host"] == GRANT_HOST and canonical(doc) == raw
              and type(doc["scope"]) is dict and set(doc["scope"]) == keys
              and type(doc["scope"]["prior_job_ids"]) is list,
              "unrecognized signed retry scope")
@@ -113,6 +120,8 @@ class RetryObserver:
         start = self.now()
         scope = _document(self.read_authority(), self.detached_digest, self.verify_signature)
         scope.verify_shape(start)
+        need(scope.expires_unix - start >= MIN_EXECUTION_LIFETIME_SECONDS,
+             "signed scope has too little remaining execution lifetime")
         need(type(job) is dict and job.get("repository") == CORE and positive(job.get("id")),
              "no exact Core dispatch job")
         if "retry_dispatch_v1" in job:
