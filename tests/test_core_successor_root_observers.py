@@ -84,6 +84,15 @@ class CoordinatorTests(TestCase):
         with self.assertRaises(ValueError):
             replace(self.anchors,claim_dir_identity=(self.anchors.claim_dir_identity[0],1)).require_unspent()
 
+    def test_first_observation_timestamp_cannot_hide_slow_followup(self):
+        current=iter((10000,10004,10007))
+        row=replace(self.observer,now=lambda:next(current)).queue()
+        self.assertEqual(row["seen_at"],10000)
+        for bad in (9999,10031):
+            later=iter((10000,bad))
+            with self.assertRaises(c.CoordinatorRefused):
+                replace(self.observer,now=lambda:next(later)).queue()
+
     def test_get_adapter_never_executes_write_methods(self):
         api=c.ReadOnlyGitHub(Path("/fixture/gh"),"0"*64,123,123,(),self.f.scope.repository)
         with self.assertRaises(ValueError): api("POST","/repos/fixture-owner/fixture-repo/actions/runners")

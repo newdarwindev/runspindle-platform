@@ -28,7 +28,8 @@ Terminal certification additionally requires the exact durable claim under
 the independently pinned directory, current GitHub success, distinct new
 runner and resource, native ledger result, independent sealed archive bytes
 and inode, absence of the runner ID and name from a complete GitHub
-registration inventory, no QEMU guest, and unchanged claim bytes. The fixture
+registration inventory, no QEMU guest, and unchanged claim bytes. The freshness window starts before
+the first independent queue/terminal observation, not after slow readbacks. The fixture
 writes no root files; predecessor and new successes are synthetic; no
 terminal outcome is inferred from the source code or worker output.
 

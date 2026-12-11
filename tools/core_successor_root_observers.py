@@ -118,6 +118,8 @@ class RootObservers:
     def _observe(self,after):
         scope=self.anchors.expected
         wanted=_first_quality(scope)[0]
+        seen_at=self.now()
+        _need(type(seen_at) is int and seen_at>0,"invalid native observation clock")
         run,blob,attempt=self.read_github()
         resources=self.read_ledger()
         _need(type(resources) is list and all(type(r) is dict and r.get("phase")=="destroyed"
@@ -140,14 +142,16 @@ class RootObservers:
                             observed_host_guard=scope.guard,host_idle_verified=True)
         _need(proof["completed_serial_job_ids"]==jobs and
               (after or proof["next_review_job_id"]==wanted),"serial prefix or quality job drift")
-        return owners[wanted],teardowns,capacity
+        now=self.now()
+        _need(type(now) is int and 0<=now-seen_at<=30,"independent root snapshot expired during observation")
+        return owners[wanted],teardowns,capacity,seen_at
 
     def queue(self):
         self.anchors.require_unspent()
-        source,_,capacity=self._observe(False)
+        source,_,capacity,seen_at=self._observe(False)
         # Normalize a verified unassigned null, never a positive or boolean runner.
         value={"job_id":source["id"],"job_name":source["name"],"scope":_scope(self.anchors.expected),
-               "status":source["status"],"runner_id":0,"seen_at":self.now(),"guard":self.anchors.expected.guard,
+               "status":source["status"],"runner_id":0,"seen_at":seen_at,"guard":self.anchors.expected.guard,
                "custody_state":"verified","idle_count":0,"capacity":capacity}
         launch._verify_queue_readback(value,self.anchors.bound(),self.now())
         self.anchors.require_unspent()
@@ -155,7 +159,7 @@ class RootObservers:
 
     def terminal(self):
         claim_sha=self.anchors.observed_claim()
-        row,evidence,_=self._observe(True)
+        row,evidence,_,seen_at=self._observe(True)
         archive=evidence[row["id"]]
         _need(self.read_runner_absent(row["runner_id"],row["runner_name"]) is True,
               "independent GitHub registration-removal readback missing")
@@ -164,6 +168,8 @@ class RootObservers:
                "ledger_runner_id":archive.resource["details"]["runner_id"],"guest_stopped":True,
                "payload_disposed":True,"runner_removed":True,"sealed_custody_verified":True}
         launch._terminal(value,self.anchors.bound(),self.anchors.observed_claim())
+        now=self.now()
+        _need(type(now) is int and 0<=now-seen_at<=30,"terminal independent readback expired")
         return value
 
 
