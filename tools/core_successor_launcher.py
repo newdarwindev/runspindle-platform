@@ -64,6 +64,8 @@ class DetachedLaunchPins:
     custody_identity: tuple[int, ...]
     manager_path: Path
     manager_identity: tuple[int, ...]
+    custody_mode: str = "READ"
+    manager_mode: str = "WRITE"
 
 
 def _valid_id(value):
@@ -86,6 +88,8 @@ def _check_detached(pins):
                   all(type(x) is int and x >= 0 for x in i) for i in identities)
           and identities[0][:2] != identities[1][:2] and paths[0] != paths[1],
           "two distinct reviewed operational locks required")
+    _need(pins.custody_mode == "READ" and pins.manager_mode == "WRITE",
+          "custody must be shared READ and manager must be exclusive WRITE")
 
 
 def _parse(raw, keys):
@@ -220,12 +224,32 @@ def _verify_queue_readback(row, bound, now):
           and 0 <= capacity["metadata_bp"] < 8000, "fresh host capacity below ordinary floors")
 
 
+def _kernel_holds_mode(pid, identity, mode, lines):
+    """Keep the existing WRITE-only manager helper unchanged."""
+    if mode not in ("READ", "WRITE"):
+        return False
+    for line in lines.splitlines():
+        parts = line.split()
+        if len(parts) != 8 or parts[1:4] != ["FLOCK", "ADVISORY", mode] or parts[4] != str(pid):
+            continue
+        try:
+            major, minor, ino = parts[5].split(":")
+            if (int(major,16),int(minor,16),int(ino)) == (
+                os.major(identity[0]),os.minor(identity[0]),identity[1]
+            ) and parts[6:] == ["0", "EOF"]:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 def _kernel_handoff(parent, pins, *, pid, request_sha256, mark):
     """An observer cannot manufacture kernel evidence or an acknowledgement."""
 
     def custody_then_mark():
         _need(tuple(gate.manager_identity(pins.custody_path)) == pins.custody_identity
-              and gate.kernel_has_lock(pid,pins.custody_identity,Path("/proc/locks").read_text()),
+              and _kernel_holds_mode(pid,pins.custody_identity,pins.custody_mode,
+                                     Path("/proc/locks").read_text()),
               "verified child does not hold exact custody lock")
         return mark()
 
@@ -334,9 +358,11 @@ def _run_first(approvals, issued_dir, claims, closure_fd, pins, before, after, c
                 # Reconfirm actual child ownership after expensive readbacks.
                 locks=Path("/proc/locks").read_text()
                 _need(all(tuple(gate.manager_identity(path)) == identity
-                          and gate.kernel_has_lock(child.pid,identity,locks)
-                          for path,identity in ((pins.custody_path,pins.custody_identity),
-                                                (pins.manager_path,pins.manager_identity))),
+                          and _kernel_holds_mode(child.pid,identity,mode,locks)
+                          for path,identity,mode in (
+                              (pins.custody_path,pins.custody_identity,pins.custody_mode),
+                              (pins.manager_path,pins.manager_identity,pins.manager_mode),
+                          )),
                       "worker lost an operational lock before durable claim")
                 return escrow._publish(claims,claim_name,{
                     "kind":"durable-single-core-successor-claim","generation":4,
@@ -361,7 +387,9 @@ def _run_first(approvals, issued_dir, claims, closure_fd, pins, before, after, c
             raise LaunchRefused("worker lifespan exceeded; preserve state and reconcile") from None
         _need(code == 0, "worker did not complete cleanly; preserve claim, no retry")
     terminal=_terminal(after(),bound,claim)
-    _need(not any(gate.kernel_has_lock(child.pid,identity,Path("/proc/locks").read_text())
-                  for identity in (pins.custody_identity,pins.manager_identity)),
+    locks=Path("/proc/locks").read_text()
+    _need(not any(_kernel_holds_mode(child.pid,identity,mode,locks)
+                  for identity in (pins.custody_identity,pins.manager_identity)
+                  for mode in ("READ", "WRITE")),
           "worker lock lifetime did not terminate")
     return terminal

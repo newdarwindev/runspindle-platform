@@ -121,6 +121,12 @@ class SeparateLaunchTests(TestCase):
                 for p in directories:
                     p.chmod(0o755)
 
+    def test_declared_operational_lock_modes_cannot_be_widened(self):
+        orig=self.bindings()
+        for changes in ({"custody_mode":"WRITE"},{"manager_mode":"READ"}):
+            with self.assertRaises(launcher.LaunchRefused):
+                launcher.bind_launch(replace(orig[0],**changes),*orig[1:])
+
     def test_non_root_public_entry_refuses_before_workspace_or_observer(self):
         with self.assertRaises(launcher.LaunchRefused):
             launcher.run_reviewed_first_quality(-1,-1,self.bindings()[0],None,None,epoch_clock=None)
@@ -169,15 +175,15 @@ class SeparateLaunchTests(TestCase):
                     "import os,sys,fcntl,socket; "
                     "from tools import strix_manager_claim as gate; "
                     "f=os.open(sys.argv[1],os.O_RDWR); g=os.open(sys.argv[2],os.O_RDWR); "
-                    "fcntl.flock(f,fcntl.LOCK_EX); fcntl.flock(g,fcntl.LOCK_EX); "
+                    "fcntl.flock(f,getattr(fcntl,sys.argv[5])); fcntl.flock(g,getattr(fcntl,sys.argv[6])); "
                     "p=socket.socket(fileno=int(sys.argv[3])); "
                     "gate.check_before_admission(p,sys.argv[4],timeout=3); p.close()"
                 )
-                def handoff():
+                def handoff(custody_mode="LOCK_SH",manager_mode="LOCK_EX"):
                     parent,peer=gate.channel_pair()
                     with parent,peer:
                         child=subprocess.Popen([sys.executable,"-B","-c",command,str(custody),
-                                                str(manager),str(peer.fileno()),request],
+                                                str(manager),str(peer.fileno()),request,custody_mode,manager_mode],
                                                pass_fds=(peer.fileno(),),stdout=subprocess.DEVNULL,
                                                stderr=subprocess.DEVNULL)
                         peer.close()
@@ -189,6 +195,10 @@ class SeparateLaunchTests(TestCase):
                         finally:
                             parent.close()
                             child.wait(timeout=5)
+                for custody_mode, manager_mode in (("LOCK_EX","LOCK_EX"),("LOCK_SH","LOCK_SH")):
+                    with self.subTest(custody=custody_mode,manager=manager_mode), self.assertRaises(ValueError):
+                        handoff(custody_mode,manager_mode)
+                    self.assertFalse((root/"fixture-consumed.json").exists())
                 claim=handoff()
                 with self.assertRaises(FileExistsError):
                     handoff()

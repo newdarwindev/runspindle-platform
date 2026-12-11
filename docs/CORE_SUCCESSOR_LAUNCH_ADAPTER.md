@@ -27,7 +27,10 @@ job and roster, image, live capacity, custody, lifecycle and worker identity
 under the existing audited worker path *before* requesting permission over the
 bounded inherited socket. The root observer independently rechecks those
 inputs. The same reduced worker must prove kernel ownership of both exact
-operational locks; no attestation callback can replace that proof. No-replace
+operational locks: shared custody FLOCK READ first, then exclusive manager
+FLOCK WRITE, matching the existing worker State.lock() order. Do not take
+either lock early in the supervisor or demand a custody WRITE lock. A
+different lock mode is denied before the claim; no attestation callback can replace that proof. No-replace
 claims preserve existing spent state and cannot be reset. A worker that dies
 after the claim must not be retried. The wrapper must validate prior
 cross-generation markers and identity-bound ledger history before admission.
@@ -36,7 +39,7 @@ guest stop, payload disposal, runner removal and sealed custody; uncertain
 reconciliation remains an operator action.
 
 The tests use synthetic approval, roster and terminal data, real closed
-files, an actual child, actual SCM credentials and two kernel locks, and a
+files, an actual child, actual SCM credentials, shared custody and exclusive manager kernel locks, and a
 durable no-replace scratch claim. They do not enter the root launcher, access
 an actual workflow job, boot a guest, or qualify the missing packaged worker.
 No protected artifact is installed by these tests.
