@@ -75,19 +75,31 @@ def _activation(pins, payload):
     return Path(ledger)
 
 
-def bind_e4_provider(activation_path,pins,provider,maintenance,immutable_readback):
-    """Unregistered; no files or state are changed when binding the proved provider.
-
-    The separately reviewed deployment wrapper invokes this only after the
-    closed ABI loader, validates actual v1 source and lock configuration, and
-    uses a fixed immutable readback observer of the E3 and E4 selector bytes
-    under the actual shared custody lock.
-    """
+def _activation_path(activation_path,pins):
     _need(type(pins) is DetachedProviderPins and isinstance(activation_path,Path)
           and activation_path.name=="worker-activation.json"
-          and activation_path.parent.name==pins.namespace_name
-          and callable(immutable_readback),"wrong externally located E4 activation")
-    ledger=_activation(pins,provenance.read_pin(activation_path,pins.activation_sha256,immutable=True))
+          and activation_path.parent.name==pins.namespace_name,
+          "wrong externally located E4 activation")
+    return activation_path
+
+
+def bind_e4_provider(activation_path,pins,provider,maintenance,immutable_readback):
+    """Root can inspect an unregistered binding; reduced worker uses authenticated fd."""
+    activation_path=_activation_path(activation_path,pins)
+    raw=provenance.read_pin(activation_path,pins.activation_sha256,immutable=True)
+    return _bind_activation_bytes(raw,pins,provider,maintenance,immutable_readback)
+
+
+def bind_worker_handoff(channel,authority_fd,expected_request,provider,maintenance,immutable_readback):
+    """The reduced worker does not traverse the parent root's private directory."""
+    from tools import core_successor_activation_handoff as wire
+    pins,raw=wire.receive_reviewed_activation(channel,authority_fd,expected_request=expected_request)
+    return _bind_activation_bytes(raw,pins,provider,maintenance,immutable_readback)
+
+
+def _bind_activation_bytes(raw,pins,provider,maintenance,immutable_readback):
+    _need(callable(immutable_readback),"no immutable selector readback")
+    ledger=_activation(pins,raw)
     _need(ledger.is_dir() and ledger.resolve(strict=True)==ledger,"reviewed ledger path not exact")
     _need(getattr(provider,"__name__",None)==abi._ABI+".custody_transition_gate"
           and sys.modules.get(provider.__name__) is provider

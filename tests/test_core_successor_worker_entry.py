@@ -90,6 +90,30 @@ class WorkerEntryTests(TestCase):
             with self.assertRaises(entry.WorkerRefused):
                 entry._check_transition(self.transition,self.pins)
 
+    def test_private_handoff_only_joins_the_same_job_and_approval(self):
+        from tools import core_successor_provider_binding as provider
+        bound,request=entry._bound_input(self.body,self.pins)
+        self.transition.gate.approved_job_id=bound["job_id"]
+        self.transition.gate.launch_approval_sha256=self.pins.launch_approval_sha256
+        with (patch.object(provider,"bind_worker_handoff",return_value=self.transition) as bind,
+              patch.object(entry,"run_exact_first_quality",return_value=0) as worker):
+            self.assertEqual(entry.run_private_handoff_first_quality(
+                "fixture-channel",7,self.body,self.pins,"provider","maintenance","selectors",self.capacity,
+            ),0)
+            bind.assert_called_once_with("fixture-channel",7,request,"provider","maintenance","selectors")
+            worker.assert_called_once_with("fixture-channel",self.body,self.pins,self.transition,self.capacity)
+            for field,value in (("approved_job_id",bound["job_id"]+1),("launch_approval_sha256","9"*64)):
+                original=getattr(self.transition.gate,field)
+                setattr(self.transition.gate,field,value)
+                try:
+                    with self.assertRaises(entry.WorkerRefused):
+                        entry.run_private_handoff_first_quality(
+                            "fixture-channel",7,self.body,self.pins,"provider","maintenance","selectors",self.capacity,
+                        )
+                finally:
+                    setattr(self.transition.gate,field,original)
+            self.assertEqual(worker.call_count,1)
+
     def test_real_worker_source_calls_gate_after_state_lock_before_guest_reservation(self):
         source=inspect.getsource(entry.worker.run)
         pos_lock=source.index("else state.lock()")

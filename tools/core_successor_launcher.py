@@ -17,6 +17,8 @@ _ENTRY = "worker_entry.py"
 _REQUIRED_CODE = {_ENTRY, "tools/strix_pilot.py", "tools/strix_manager_claim.py",
                   "tools/runner_fleet/host_helper.py", "tools/core_successor_launcher.py",
                   "tools/core_successor_issuer.py", "tools/core_custody_epoch4/custody_transition_gate.py",
+                  "tools/core_successor_activation_handoff.py", "tools/core_successor_provider_binding.py",
+                  "tools/core_successor_gate_abi.py", "tools/core_successor_worker_entry.py",
                   "fleet/direct-routes.json"}
 
 
@@ -273,7 +275,7 @@ def _terminal(value,bound, claim):
 
 
 def run_reviewed_first_quality(namespace_fd, closure_fd, pins, observe_queue, observe_terminal,
-                               *, epoch_clock):
+                               *, epoch_clock, worker_provider_pins=None):
     """Source candidate only. Do not register before external root wrapper qualification.
 
     Observers are pre-bound by the reviewed external wrapper, never supplied
@@ -288,6 +290,11 @@ def run_reviewed_first_quality(namespace_fd, closure_fd, pins, observe_queue, ob
     )), "trusted root wrapper and fixed observers required")
     _need(Path(os.readlink(f"/proc/self/fd/{namespace_fd}")).name == "core-successor-epoch4",
           "wrong additive root namespace")
+    from tools import core_successor_provider_binding as binding
+    _need(type(worker_provider_pins) is binding.DetachedProviderPins
+          and worker_provider_pins.launch_approval_sha256==pins.approval_sha256
+          and worker_provider_pins.approved_job_id==pins.next_job_id,
+          "independent private worker activation pins are required")
     st = escrow._check_dir(namespace_fd,uid=0,mode=0o700,device=pins.namespace_identity[0])
     _need(st.st_ino == pins.namespace_identity[1], "wrong pinned namespace inode")
     opts={"uid":0,"device":st.st_dev}
@@ -298,7 +305,8 @@ def run_reviewed_first_quality(namespace_fd, closure_fd, pins, observe_queue, ob
             claim_dir=escrow._open_dir(namespace_fd,"claims",mode=0o700,**opts)
             try:
                 return _run_first(approval_dir,issued_dir,claim_dir,closure_fd,pins,
-                                  observe_queue,observe_terminal,epoch_clock,opts)
+                                  observe_queue,observe_terminal,epoch_clock,opts,worker_provider_pins,
+                                  Path(os.readlink(f"/proc/self/fd/{namespace_fd}"))/"worker-activation.json")
             finally:
                 os.close(claim_dir)
         finally:
@@ -307,7 +315,9 @@ def run_reviewed_first_quality(namespace_fd, closure_fd, pins, observe_queue, ob
         os.close(approval_dir)
 
 
-def _run_first(approvals, issued_dir, claims, closure_fd, pins, before, after, clock, opts):
+def _run_first(approvals, issued_dir, claims, closure_fd, pins, before, after, clock, opts,
+               worker_provider_pins, activation_path):
+    from tools import core_successor_activation_handoff as handoff
     def approved_bytes():
         return (escrow._read_file(approvals, "first-launch-approval.json",immutable=True,**opts),
                 escrow._read_file(issued_dir,f"issued-{pins.next_job_id}.json",immutable=True,**opts),
@@ -326,6 +336,8 @@ def _run_first(approvals, issued_dir, claims, closure_fd, pins, before, after, c
     _verify_queue_readback(before(), bound, clock())
     request_sha256 = _sha(gate.raw({"action":"exact-first-quality-only", "approval":pins.approval_sha256,
                                    "escrow":pins.escrow_sha256, "scope":bound}))
+    _need(worker_provider_pins.worker_sha256==files["tools/strix_pilot.py"],
+          "private activation belongs to another reviewed package")
     parent,peer=gate.channel_pair()
     scope=bound["scope"]
     job_key=_sha(gate.raw({"scope":scope,"job":bound["job_id"]}))
@@ -337,13 +349,22 @@ def _run_first(approvals, issued_dir, claims, closure_fd, pins, before, after, c
     else:
         raise LaunchRefused("exact job already spent; preserve existing claim")
     with parent,peer:
-        argv=[str(runtime),"-I","-B","-S",f"/proc/self/fd/{closure_fd}/{_ENTRY}",
-              str(peer.fileno()),str(closure_fd)]
-        child=subprocess.Popen(
-            argv,stdin=subprocess.PIPE,cwd="/",env={"PATH":"/usr/bin:/bin","LANG":"C"},
-            user=pins.worker_uid,group=pins.worker_gid,extra_groups=list(pins.worker_groups),
-            pass_fds=(peer.fileno(),closure_fd),
-        )
+        def private_readback():
+            return handoff.root_activation_bytes(
+                activation_path,worker_provider_pins,expected_request=request_sha256,
+            )
+        private_record=private_readback()
+        authority_fd=handoff._make_sealed(private_record)
+        try:
+            argv=[str(runtime),"-I","-B","-S",f"/proc/self/fd/{closure_fd}/{_ENTRY}",
+                  str(peer.fileno()),str(closure_fd),str(authority_fd)]
+            child=subprocess.Popen(
+                argv,stdin=subprocess.PIPE,cwd="/",env={"PATH":"/usr/bin:/bin","LANG":"C"},
+                user=pins.worker_uid,group=pins.worker_gid,extra_groups=list(pins.worker_groups),
+                pass_fds=(peer.fileno(),closure_fd,authority_fd),
+            )
+        finally:
+            os.close(authority_fd)
         peer.close()
         try:
             try:
@@ -352,7 +373,8 @@ def _run_first(approvals, issued_dir, claims, closure_fd, pins, before, after, c
                 child.stdin.close()
 
             def mark():
-                _need(approved_bytes()==initial,"sealed approval drift before claim")
+                _need(approved_bytes()==initial and private_readback()==private_record,
+                      "sealed approval or private activation drift before claim")
                 verify_closed_tree(closure_fd,files,identity=pins.closure_identity)
                 _verify_queue_readback(before(),bound,clock())
                 # Reconfirm actual child ownership after expensive readbacks.

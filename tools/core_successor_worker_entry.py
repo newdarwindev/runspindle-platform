@@ -193,3 +193,17 @@ def run_exact_first_quality(channel, raw_request, pins, installed_transition, ob
     outcome=worker.run(args,core_transition=installed_transition,serial_claim_gate=locked_before_admission)
     _need(acknowledged, "reviewed worker did not invoke before-admission claim callback")
     return outcome
+
+
+def run_private_handoff_first_quality(channel, authority_fd, raw_request, pins, provider, maintenance,
+                                     immutable_selector_readback, observe_local_capacity):
+    """Call only from the separately sealed and closed reduced-worker entrypoint."""
+    from tools import core_successor_provider_binding as binding
+    bound,request=_bound_input(raw_request,pins)
+    transition=binding.bind_worker_handoff(
+        channel,authority_fd,request,provider,maintenance,immutable_selector_readback,
+    )
+    _need(transition.gate.approved_job_id==bound["job_id"]
+          and transition.gate.launch_approval_sha256==pins.launch_approval_sha256,
+          "private activation and exact worker request differ")
+    return run_exact_first_quality(channel,raw_request,pins,transition,observe_local_capacity)
