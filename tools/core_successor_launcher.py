@@ -4,6 +4,7 @@ import fcntl
 from hashlib import sha256
 import json
 import os
+import pwd
 from pathlib import Path
 import re
 import stat
@@ -19,6 +20,8 @@ _REQUIRED_CODE = {_ENTRY, "tools/strix_pilot.py", "tools/strix_manager_claim.py"
                   "tools/core_successor_issuer.py", "tools/core_custody_epoch4/custody_transition_gate.py",
                   "tools/core_successor_activation_handoff.py", "tools/core_successor_provider_binding.py",
                   "tools/core_successor_gate_abi.py", "tools/core_successor_worker_entry.py",
+                  "tools/core_successor_runtime_bootstrap.py", "worker-runtime.json",
+                  "tools/core_custody_epoch4/custody_transition.py", "tools/core_custody_epoch4/state.py",
                   "fleet/direct-routes.json"}
 
 
@@ -181,9 +184,11 @@ def verify_closed_tree(directory_fd, files, *, identity, owner=0, immutable=True
             fd = os.open(name, escrow._READ, dir_fd=parent)
             with os.fdopen(fd, "rb") as stream:
                 old = os.fstat(fd)
+                exact_empty=rel=="tools/strix_ordinary/__init__.py" and files[rel]==_sha(b"")
                 _need(stat.S_ISREG(old.st_mode) and old.st_uid == owner and old.st_dev == root.st_dev
                       and old.st_nlink == 1 and stat.S_IMODE(old.st_mode) == 0o444
-                      and 0 < old.st_size <= 24*1024*1024 and escrow._no_acl(fd),
+                      and (0 < old.st_size <= 24*1024*1024 or old.st_size==0 and exact_empty)
+                      and escrow._no_acl(fd),
                       "untrusted imported leaf")
                 if immutable:
                     flags = struct.unpack("I", fcntl.ioctl(fd, 0x80086601, struct.pack("I", 0)))[0]
@@ -333,6 +338,11 @@ def _run_first(approvals, issued_dir, claims, closure_fd, pins, before, after, c
     info=runtime.stat()
     _need(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode&0o022
           and _sha(runtime.read_bytes()) == pins.interpreter_sha256, "installed interpreter pin differs")
+    account=pwd.getpwuid(pins.worker_uid)
+    _need(account.pw_gid==pins.worker_gid and Path(account.pw_dir).resolve(strict=True)==Path(account.pw_dir),
+          "reviewed worker login identity drift")
+    env={"HOME":account.pw_dir,"USER":account.pw_name,"PATH":"/usr/bin:/bin",
+         "LANG":"C.UTF-8","GH_PROMPT_DISABLED":"1"}
     _verify_queue_readback(before(), bound, clock())
     request_sha256 = _sha(gate.raw({"action":"exact-first-quality-only", "approval":pins.approval_sha256,
                                    "escrow":pins.escrow_sha256, "scope":bound}))
@@ -359,7 +369,7 @@ def _run_first(approvals, issued_dir, claims, closure_fd, pins, before, after, c
             argv=[str(runtime),"-I","-B","-S",f"/proc/self/fd/{closure_fd}/{_ENTRY}",
                   str(peer.fileno()),str(closure_fd),str(authority_fd)]
             child=subprocess.Popen(
-                argv,stdin=subprocess.PIPE,cwd="/",env={"PATH":"/usr/bin:/bin","LANG":"C"},
+                argv,stdin=subprocess.PIPE,cwd="/",env=env,
                 user=pins.worker_uid,group=pins.worker_gid,extra_groups=list(pins.worker_groups),
                 pass_fds=(peer.fileno(),closure_fd,authority_fd),
             )
