@@ -165,6 +165,15 @@ def no_entry(path):
     raise Refused("new artifact or active launch invocation already exists; preserve and stop")
 
 
+def check_no_claim(escrow,root_fd,attrs):
+    try:
+        claims=escrow._open_dir(root_fd,"claims",mode=0o700,**attrs)
+    except FileNotFoundError:
+        return
+    try:need(not os.listdir(claims),"existing E4 claim blocks selector publication; preserve it")
+    finally:os.close(claims)
+
+
 @contextmanager
 def custody_lock(maintenance,exclusive):
     """Preserve the real native lock proof but refuse blocking acquisition."""
@@ -323,6 +332,7 @@ def operate(cfg,files,ready,context_sha,evidence_sha,publication_sha=None):
         no_entry(current)
         no_entry(PRIVATE/"worker-activation.json")
         no_entry(PRIVATE/"approvals/launch-invocation.json")
+        check_no_claim(escrow,fd,attrs)
         escrow_raw=read(es,f"issued-{job}.json")
         need(sha(escrow_raw)==p["escrow_sha256"],"issued immutable escrow mismatch")
         scope_data={"repository":scope.REPOSITORY,"run_id":scope.RUN,"attempt":scope.ATTEMPT,
@@ -372,6 +382,7 @@ def operate(cfg,files,ready,context_sha,evidence_sha,publication_sha=None):
                 need(exact["scope"]==scope_data,"native route differs from genuine launch approval")
                 def proof():
                     no_entry(PRIVATE/"approvals/launch-invocation.json")
+                    check_no_claim(escrow,fd,attrs)
                     need(read(ap,"selector-evidence.json")==native_source and read(ap,"selector-publication.json")==request
                          and read(ap,"first-launch-approval.json")==approval and read(ap,"imports.json")==manifest
                          and read(es,f"issued-{job}.json")==escrow_raw,"native stage authority files drifted")

@@ -76,6 +76,22 @@ class SelectorPublisherTests(TestCase):
             with self.assertRaises(s.Refused):
                 with s.manager_lock(p,[info.st_dev,0,info.st_uid,info.st_gid,info.st_mode&0o777]):pass
 
+    def test_existing_claim_is_never_reinterpreted_as_permission(self):
+        import os
+        from tools import core_successor_issuer as escrow
+        with TemporaryDirectory() as d:
+            root=Path(d)
+            fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
+            attrs={"uid":os.getuid(),"device":root.stat().st_dev}
+            try:
+                s.check_no_claim(escrow,fd,attrs)
+                c=root/"claims"; c.mkdir(mode=0o700)
+                s.check_no_claim(escrow,fd,attrs)
+                sentinel=c/"already-spent.json"; sentinel.write_bytes(b"original fixture")
+                with self.assertRaises(s.Refused):s.check_no_claim(escrow,fd,attrs)
+                self.assertEqual(sentinel.read_bytes(),b"original fixture")
+            finally:os.close(fd)
+
     def test_only_protected_shape_no_launch_cli(self):
         import ast
         source=Path(s.__file__).read_bytes()
