@@ -50,7 +50,7 @@ class WorkerEntryTests(TestCase):
             "available_memory":20<<30,"root_free":50<<30,"filesystem_free":200<<30,
             "pool_free":200<<30,"pool_metadata_percent":4.0,
         })
-        self.transition=SimpleNamespace(gate=SimpleNamespace(expected_selector_sha256="c"*64))
+        self.transition=SimpleNamespace(gate=SimpleNamespace(expected_selector_sha256="c"*64, accept_authenticated_ack=Mock()))
 
     def payload(self,bound=None):
         bound=self.bound if bound is None else bound
@@ -137,6 +137,9 @@ class WorkerEntryTests(TestCase):
         self.assertEqual(trace,["independent-queue","locked","independent-queue","root-ack",
                                 "fixture-reservation"])
         self.assertEqual(self.capacity.call_count,2)
+        self.transition.gate.accept_authenticated_ack.assert_called_once_with(
+            entry._bound_input(self.body,self.pins)[1], "0"*64
+        )
 
     def test_missing_or_wrong_locks_cannot_forge_ack(self):
         for first,second in ((fcntl.LOCK_EX,fcntl.LOCK_EX),(fcntl.LOCK_SH,fcntl.LOCK_SH)):

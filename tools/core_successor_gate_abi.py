@@ -13,6 +13,7 @@ from types import ModuleType
 
 from tools import core_successor_launcher as launch
 from tools import strix_manager_claim as gate
+from tools import strix_core_one_job as provenance
 
 _ABI = "_runspindle_reviewed_custody_v2"
 _LEGACY_GATE = "runner_fleet.custody_transition_gate"
@@ -82,7 +83,7 @@ def _sealed_sources(directory_fd, order, files):
     return sources
 
 
-def _load(directory_fd, pins, manifest_raw, *, owner, immutable):
+def _load(directory_fd, pins, manifest_raw, *, owner, immutable, legacy_aliases=()):
     """Production enters only via load_reviewed_e4; scratch fixture is separate."""
     _need(not any(name==_ABI or name.startswith(_ABI+".") or name==_LEGACY_GATE
                   for name in sys.modules), "custody ABI already bound; require a fresh isolated process")
@@ -100,6 +101,16 @@ def _load(directory_fd, pins, manifest_raw, *, owner, immutable):
     sys.modules[_ABI]=package
     inserted=[_ABI]
     try:
+        for short,module,expected_source_sha in legacy_aliases:
+            name=_ABI+"."+short
+            original="runner_fleet."+short
+            _need(short in ("image_maintenance","ordinary_generation") and name not in sys.modules
+                  and short not in order and module.__name__==original
+                  and sys.modules.get(original) is module,"not the genuine already-pinned legacy helper")
+            provenance.read_pin(Path(module.__file__).resolve(strict=True),expected_source_sha)
+            sys.modules[name]=module  # reference the genuine helper, never replace the original
+            inserted.append(name)
+            setattr(package,short,module)
         for short in order:
             name=_ABI+"."+short
             _need(name not in sys.modules,"unexpected early relative provider import")
@@ -125,7 +136,7 @@ def _load(directory_fd, pins, manifest_raw, *, owner, immutable):
         raise
 
 
-def load_reviewed_e4(directory_fd, pins, manifest_raw):
+def load_reviewed_e4(directory_fd, pins, manifest_raw, legacy_aliases):
     """Unregistered reduced worker binding; pins come from the protected external wrapper.
 
     The caller must already have verified the bootstrap, interpreter and
@@ -134,4 +145,6 @@ def load_reviewed_e4(directory_fd, pins, manifest_raw):
     """
     _need(os.geteuid()!=0 and sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode,
           "require the independently pinned isolated worker without bytecode or site imports")
-    return _load(directory_fd,pins,manifest_raw,owner=0,immutable=True)
+    _need(type(legacy_aliases) is tuple and tuple(x[0] for x in legacy_aliases)
+          == ("image_maintenance","ordinary_generation"),"missing the two independently pinned v1 helpers")
+    return _load(directory_fd,pins,manifest_raw,owner=0,immutable=True,legacy_aliases=legacy_aliases)

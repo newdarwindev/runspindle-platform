@@ -185,7 +185,9 @@ def run_exact_first_quality(channel, raw_request, pins, installed_transition, ob
         _observation(route,bound,pins)
         _check_capacity(observe_local_capacity())
         _need(_held_by_self(pins), "worker lost its shared/exclusive locks before root ACK")
-        _need(gate.pin(gate.check_before_admission(channel,request)), "missing durable claim ACK")
+        claim=gate.check_before_admission(channel,request)
+        _need(gate.pin(claim), "missing durable claim ACK")
+        installed_transition.gate.accept_authenticated_ack(request,claim)
         acknowledged=True
 
     outcome=worker.run(args,core_transition=installed_transition,serial_claim_gate=locked_before_admission)
