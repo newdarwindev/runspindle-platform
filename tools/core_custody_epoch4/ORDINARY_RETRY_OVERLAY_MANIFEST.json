@@ -1,0 +1,28 @@
+{
+  "activation_files": 0,
+  "base_commit": "b155cfb035236cdc308e268c52ed97c0f4b0e304",
+  "execution_authority": false,
+  "installable": false,
+  "leaves": {
+    "tests/test_core_retry_evidence.py": "8bb6849be9253d2d10eb02c77a674e8943142f9ab2a48a4ddb045ec3eff1df3b",
+    "tests/test_core_retry_gate_v1.py": "33f799fc510defb7064f5f71db9e73f18a5f71fe936fd65df7a388405b4668a1",
+    "tests/test_core_retry_observer_v1.py": "3a82f2531ee75c6c8bdccfbb86fe68737fd3ce043b4b1bb373fee0aade05f2ba",
+    "tests/test_core_retry_registration_v1.py": "0d0df4c23ae6695f8be12d33011981a152314b22292c1481115c08d182caf6ce",
+    "tools/core_custody_epoch4/ORDINARY_CORE_RETRY_V1.md": "49b0fdba960c0cd2c22901a2cfea3c846738c01448cd9b91f6bbe5110a20e671",
+    "tools/core_custody_epoch4/core_retry_evidence.py": "738948e1ab113bc0838e17e2e3c1332754f0181eecfd460e11fa78274f9caa1e",
+    "tools/core_custody_epoch4/core_retry_gate_v1.py": "f0c7e0415624217df08cc30edf301c83f4bdf56fbe1d5c4fa2f05fc76b834760",
+    "tools/core_custody_epoch4/core_retry_hooks_v1.py": "7771f793d2d875e29615213f67d512fb9dbedd404313a6ce00f3c6f58c7ca53a",
+    "tools/core_custody_epoch4/core_retry_native_v1.py": "96940fbe0a2b7684ad5f6468a1819067df561677a4f520d7ea30bfb229ed26c9",
+    "tools/core_custody_epoch4/core_retry_observer_v1.py": "17455ee7bfee67df1d85fe36a12772a132874010e5b1143867320368dcbb09e4",
+    "tools/core_custody_epoch4/core_retry_registration_v1.py": "d33169060c4c704f0de042e7bb9867fd7fbe4560453af513658f76341630ec6a",
+    "tools/runner_fleet/state.py": "33768919e8a59902c04a725c784dd0cbd0d7d8e249141c46d1815ec2df7deca2",
+    "tools/strix_pilot.py": "fabeffbeb3ae74c90f9341474eebf9b07548ac4ad2f80198649390a987c4d8b2"
+  },
+  "review_commit": "31887715e01d73c95df89f66d75cb1984814a0c5",
+  "source_inputs": {
+    "tools/runner_fleet/backend.py": "3bb663c47729e3da4d1afbdc0736cf0ee4976a172245d30ffa3400109daa9931",
+    "tools/runner_fleet/state.py": "9f0f0d2b1aaaab0f208af1bd89a0a286d8ec648c28522eb057b8fb8932720059",
+    "tools/strix_pilot.py": "00fcee5f52657a0b6f04a91089f2b7e93c751c5cd59fe3e98f3050ca7acc2e1c"
+  },
+  "type": "inert-ordinary-strix-retry-source-overlay-v1"
+}
