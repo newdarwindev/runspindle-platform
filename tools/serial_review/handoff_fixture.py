@@ -126,6 +126,7 @@ class Handoff(h.Signed):
                          sort_keys=True), flush=True)
 
 
-h.Signed = Handoff
-h.signed()
-r.check_tree()
+if __name__ == "__main__":
+    h.Signed = Handoff
+    h.signed()
+    r.check_tree()

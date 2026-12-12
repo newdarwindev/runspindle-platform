@@ -108,13 +108,15 @@ def inventory(files):
                 external_participants={"out-of-band-overlay-maintenance": sources["archive_overlays"]})
 
 
-def build(root):
+def build(root, transition=None):
     archives, inputs, previous = prior.construct()
     require(sha(archives["v2"]) == "388b809911b45d28c4647887c1f1e3f073867a5096c8f01b7764d559bfb84519"
             and previous == json.loads(prior.REVIEW.read_bytes()), "candidate drift")
     files = unpack(archives["v2"])
     old = unpack(archives["rollback"])
     revision, tree, patch, bundle = support_revision(root, files[prior.STATE])
+    if transition:
+        revision, tree, patch, bundle = transition(root, files, revision)
     for name, data in files.items():
         if name.startswith("support/"):
             require((root / "successor" / name[8:]).read_bytes() == data, "support leaf mismatch")
@@ -123,8 +125,11 @@ def build(root):
                                  f'SUPPORT_SHA = "{revision}"'.encode())
     files[LAUNCHER] = replace_once(files[LAUNCHER], sha(dispatcher).encode(), sha(files[WORKER]).encode())
     old_set, new_set = inventory(old), inventory(files)
+    changed = {"state", "dispatcher"}
+    if transition:
+        changed.add("ordinary_generation")
     require({k for k, value in new_set["source_participants"].items()
-             if old_set["source_participants"][k] != value} == {"state", "dispatcher"}
+             if old_set["source_participants"][k] != value} == changed
             and old_set["external_participants"] == new_set["external_participants"], "writer delta")
     del files["manifest.json"]
     report = dict(request=REQUEST, execution_authority=False, installable=False,
@@ -137,6 +142,9 @@ def build(root):
                   previous_writer_inputs_sha256=sha(canonical(old_set)),
                   production_writer_policy_sha256=None, production_generation_receipt_sha256=None,
                   leaves={k: sha(raw) for k, raw in files.items()})
+    if transition:
+        report.update(request=transition.request, platform=transition.platform,
+                      intermediate_support=transition.parent)
     files["manifest.json"] = canonical(report)
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as tar:
@@ -161,12 +169,13 @@ def build(root):
     return outputs, inputs
 
 
-def verify(retain=False):
+def verify(retain=False, transition=None):
     with tempfile.TemporaryDirectory(dir=prior.ROOT) as a, tempfile.TemporaryDirectory(dir=prior.ROOT) as b:
         root = Path(a)
-        outputs, inputs = build(root)
-        require((outputs, inputs) == build(Path(b)), "non-reproducible support or release")
-        require(outputs["handoff.json"] == REVIEW.read_bytes(), "detached handoff drift")
+        outputs, inputs = build(root, transition)
+        require((outputs, inputs) == build(Path(b), transition), "non-reproducible support or release")
+        review = transition.review if transition else REVIEW
+        require(outputs["handoff.json"] == review.read_bytes(), "detached handoff drift")
         for role, archive in (("v2", "handoff.tar"), ("rollback", "rollback.tar")):
             data = outputs[archive]
             put(root, role+".tar", data)
@@ -175,13 +184,13 @@ def verify(retain=False):
         put(root, "handoff.json", outputs["handoff.json"])
         for name, raw in inputs.items():
             put(root / "inputs", name, raw)
-        for script, role, mode in (("handoff_fixture.py", "v2", "handoff"),
-                                   ("layout_replay_v2.py", "rollback", "legacy")):
+        fixture = "transition_fixture.py" if transition else "handoff_fixture.py"
+        for script, role, mode in ((fixture, "v2", "handoff"), ("layout_replay_v2.py", "rollback", "legacy")):
             subprocess.run([sys.executable, "-IB", *(["-O"] if sys.flags.optimize else []),
                             HERE/script, role, mode], cwd=root, check=True, env=environment(root))
             readback(root / role, unpack((root / (role+".tar")).read_bytes()))
         if retain:
-            dest = prior.ROOT / ".verification" / "release-handoff"
+            dest = prior.ROOT / ".verification" / ("existing-a5" if transition else "release-handoff")
             require(dest.resolve() == dest, "aliased output")
             if not dest.exists():
                 dest.mkdir(mode=0o700, parents=True)

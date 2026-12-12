@@ -211,6 +211,9 @@ class Signed(unittest.TestCase):
             external_participants={key: external for key in maintenance.EXTERNAL_PARTICIPANTS},
             source_participants=maintenance.source_fingerprints() | {"dispatcher": sha(Path(d.__file__).read_bytes())})
         self.seal(policy, generation.canonical(self.policy))
+        self.qualify()
+
+    def qualify(self):
         with self.m.locked(exclusive=False, participant="state"):
             cert = generation.certificate(self.m, self.image, self.manifest, r.IMAGE, generation.freeze_legacy([]))
             self.seal(self.certificate, generation.canonical(cert))
