@@ -11,11 +11,10 @@ from handoff_fixture import Handoff, h, r, original, previous, rollback, layout,
 from handoff_v2 import inventory, unpack
 
 
-class Store:
-    """In-memory model only. No path, persistence or production provider."""
+class Evidence:
+    """Synthetic measurements and public verifier inputs."""
     def __init__(self, case):
         self.case = case
-        self.current = ("original", None)
         self.signatures = {}
         report = h.REPORT
         identity = dict(kind="strix-existing-a5-v1", epoch=1, image=r.IMAGE,
@@ -23,7 +22,7 @@ class Store:
                         rollback=report["rollback_sha256"], predecessor=sha(case.old.policy_path.read_bytes()),
                         successor=sha(case.m.policy_path.read_bytes()), support=report["support_revision"],
                         release=report["archive_sha256"])
-        self.record = sha(original.canonical(identity))
+        self.record = sha(original.canonical(identity | self.extra_identity()))
         self.pins = (identity["release"], identity["support"], report["writer_inputs_sha256"], self.record)
         from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
         key = Ed25519PrivateKey.generate()
@@ -32,6 +31,9 @@ class Store:
         for action in ("activate", "retire"):
             digest = sha(original.canonical(dict(action=action, record=self.record)))
             self.signatures[action] = h.sig.issue_release(self.key, key.sign, digest, 6500, 1000)
+
+    def extra_identity(self):
+        return {}
 
     def measure(self):
         files = r.check_tree()
@@ -49,9 +51,6 @@ class Store:
         return (sha(r.ARCHIVE.read_bytes()), head, sha(original.canonical(inventory(files))),
                 self.case.receipt.sha256, sha(old), sha(self.case.old.policy_path.read_bytes()),
                 sha(self.case.m.policy_path.read_bytes()))
-
-    def selection(self):
-        return self.current
 
     def approved(self):
         return self.pins
@@ -74,6 +73,15 @@ class Store:
     def quiescent(self):
         return True
 
+
+
+class Store(Evidence):
+    """Historical in-memory model for the f83ad9a0 packet only."""
+    current = ("original", None)
+
+    def selection(self):
+        return self.current
+
     def compare_exchange(self, source, target):
         if self.current != source:
             return False
@@ -92,13 +100,7 @@ class Transition(h.Signed):
             "dispatcher": sha(self.worker.read_bytes())}
         policy = self.m.policy_path.with_name("original.json")
         self.seal(policy, original.canonical(old_policy))
-        self.mock(previous, "LOCK_PATH", self.m.lock_path)
-        self.mock(previous, "POLICY_PATH", policy)
-        for mod in (previous, original):
-            self.mock(mod, "_trusted_parent", h.maintenance._trusted_parent)
-        self.mock(previous.ImageMaintenance, "immutable_file", staticmethod(self.m.immutable_file))
-        self.old = previous.ImageMaintenance(self.m.lock_path, policy, trusted_root=self.m.trusted_root,
-                                             owner_uid=self.m.owner_uid, group_gid=self.m.group_gid)
+        self.bind_original(policy)
         self.legacy = self._testMethodName == "test_frozen_legacy"
         with self.open_state() as state:
             if self.legacy:
@@ -110,6 +112,18 @@ class Transition(h.Signed):
             self.seal(self.certificate, original.canonical(cert))
             original.verify_admission(self.old, rows, self.image, r.IMAGE)
         self.artifacts = self.snapshot()
+        self.configure()
+
+    def bind_original(self, policy):
+        self.mock(previous, "LOCK_PATH", self.m.lock_path)
+        self.mock(previous, "POLICY_PATH", policy)
+        for mod in (previous, original):
+            self.mock(mod, "_trusted_parent", h.maintenance._trusted_parent)
+        self.mock(previous.ImageMaintenance, "immutable_file", staticmethod(self.m.immutable_file))
+        self.old = previous.ImageMaintenance(self.m.lock_path, policy, trusted_root=self.m.trusted_root,
+                                             owner_uid=self.m.owner_uid, group_gid=self.m.group_gid)
+
+    def configure(self):
         self.store = Store(self)
         self.mock(h.generation, "PROTECTED", self.store)
 
@@ -317,6 +331,7 @@ class Transition(h.Signed):
         self.assertEqual(self.snapshot(), self.artifacts)
 
 
-h.Signed = Transition
-h.signed()
-r.check_tree()
+if __name__ == "__main__":
+    h.Signed = Transition
+    h.signed()
+    r.check_tree()

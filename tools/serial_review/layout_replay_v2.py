@@ -116,8 +116,7 @@ class Signed(unittest.TestCase):
     def mock(self, target, name, value):
         self.enterContext(patch.object(target, name, value))
 
-    def setUp(self):
-        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    def fixture_root(self):
         if self._testMethodName == "test_all_phases_through_serial_worker":
             root = r.ROOT / "cohort"
             root.mkdir(mode=0o700)
@@ -125,6 +124,11 @@ class Signed(unittest.TestCase):
             tmp = tempfile.TemporaryDirectory(dir=r.ROOT)
             self.addCleanup(tmp.cleanup)
             root = Path(tmp.name)
+        return root
+
+    def setUp(self):
+        from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        root = self.fixture_root()
         self.directory = root / "state"
         self.mock(d, "ROOT", root)
         self.mock(probe, "STATE_DIRECTORY", self.directory)
@@ -184,7 +188,7 @@ class Signed(unittest.TestCase):
         path.write_bytes(raw)
         path.chmod(0o440)
 
-    def custody(self, root):
+    def bind_custody(self, root):
         cls = maintenance.ImageMaintenance
         lock, policy = root / "images/.image-maintenance.lock", root / "images/.image-maintenance.json"
         self.mock(maintenance, "LOCK_PATH", lock)
@@ -200,6 +204,10 @@ class Signed(unittest.TestCase):
                                                      and path.stat().st_mode & 0o777 == mode))
         self.m = cls(lock, policy, trusted_root=root, owner_uid=os.getuid(), group_gid=os.getgid())
         self.mock(cls, "production", staticmethod(lambda: self.m))
+        return lock, policy
+
+    def custody(self, root):
+        lock, policy = self.bind_custody(root)
         lock.write_bytes(maintenance.LOCK_BYTES_PREFIX + b"1"*32 + b"\n")
         lock.chmod(0o660)
         st = lock.stat()
@@ -397,7 +405,7 @@ class Signed(unittest.TestCase):
                          guest_payload_disposal={"files": {"serial.log": serial["identity"]},
                                                  "serial_sha256": serial["sha256"]})
 
-    def test_all_phases_through_serial_worker(self):
+    def run_cohort(self):
         self.assertEqual(len(self.rows), 11)
         for name in list(self.rows):
             self.finish(name)
@@ -407,6 +415,9 @@ class Signed(unittest.TestCase):
                 self.dispatch(name)
             self.issue()
             self.finish(name)
+
+    def test_all_phases_through_serial_worker(self):
+        self.run_cohort()
         with self.open_state() as state:
             r.build.put(r.ROOT, "cohort.sha256", ledger_digest(state))
             resources = state.all_resources()
@@ -564,7 +575,7 @@ class Signed(unittest.TestCase):
 active = []
 
 
-def signed():
+def signed(**launcher_options):
     global d, routes, support, probe, maintenance, generation, backend, host_helper
     global support_backend, installed, v, sig, Rejected
     require(r.ROLE == "v2", "wrong replay package")
@@ -602,7 +613,7 @@ def signed():
          patch.object(launcher, "verified", lambda p, checksum, **kw: verified(p, checksum, root_only=False)), \
          patch.object(importlib, "import_module", intercept), \
          patch.object(sys, "argv", ["launcher", "watch", str(r.SERVICE), str(routes)]):
-        launcher.main(retry_v2_provider=lambda receipt: active[0].provider(receipt))
+        launcher.main(retry_v2_provider=lambda receipt: active[0].provider(receipt), **launcher_options)
     require(d.RETRY_V2_PROVIDER is None, "registration leaked")
     r.origins()
 

@@ -13,17 +13,6 @@ GEN = "tools/runner_fleet/ordinary_generation.py"
 
 def child(root, files, parent):
     require(parent == child.parent, "unreviewed intermediate support")
-    repo = root / "successor"
-    env = base.environment(root)
-    for role in ("AUTHOR", "COMMITTER"):
-        env.update({f"GIT_{role}_NAME": "Strix offline review",
-                    f"GIT_{role}_EMAIL": "fixture@example.invalid",
-                    f"GIT_{role}_DATE": "1797065340 +0000"})
-
-    def git(*args, data=b"", directory=repo):
-        return subprocess.check_output(["git", "--no-replace-objects", "-C", directory,
-                                        "-c", "pack.threads=1", *args], input=data, env=env)
-
     # Keep native bundle verification and reference classification. Require
     # the protected transition even for a newly fabricated 'matching' receipt.
     code = files["support/"+GEN].decode()
@@ -56,23 +45,38 @@ def child(root, files, parent):
                 from .ordinary_generation import verify_selection
                 verify_selection(self.image_maintenance, image_file, image_sha, selected)
             occupied = self.active()""")
-    for path in (GEN, base.STATE):
+    return commit(root, files, parent, (GEN, base.STATE), "transition",
+                  b"Require protected one-shot existing a5 transition (offline review)\n")
+
+
+def commit(root, files, parent, paths, name, message):
+    repo = root / "successor"
+    env = base.environment(root)
+    for role in ("AUTHOR", "COMMITTER"):
+        env.update({f"GIT_{role}_NAME": "Strix offline review",
+                    f"GIT_{role}_EMAIL": "fixture@example.invalid",
+                    f"GIT_{role}_DATE": "1797065340 +0000"})
+
+    def git(*args, data=b"", directory=repo):
+        return subprocess.check_output(["git", "--no-replace-objects", "-C", directory,
+                                        "-c", "pack.threads=1", *args], input=data, env=env)
+
+    for path in paths:
         (repo / path).write_bytes(files["support/"+path])
-    git("add", "--", GEN, base.STATE)
+    git("add", "--", *paths)
     tree = git("write-tree").decode().strip()
-    rev = git("commit-tree", tree, "-p", parent,
-              data=b"Require protected one-shot existing a5 transition (offline review)\n").decode().strip()
+    rev = git("commit-tree", tree, "-p", parent, data=message).decode().strip()
     git("update-ref", base.REF, rev, parent)
-    bundle = root / "transition.bundle"
+    bundle = root / (name+".bundle")
     git("bundle", "create", "--version=2", bundle, base.REF, "^"+base.SUPPORT)
     restored = root / "restored"
     git("bundle", "verify", bundle, directory=restored)
     git("bundle", "unbundle", bundle, directory=restored)
     require(not git("status", "--porcelain") and
             git("rev-parse", rev+"^", directory=restored).decode().strip() == parent and
-            git("diff", "--name-only", parent, rev).decode().splitlines() == [GEN, base.STATE] and
+            git("diff", "--name-only", parent, rev).decode().splitlines() == list(paths) and
             all(git("show", rev+":"+path, directory=restored) == files["support/"+path]
-                for path in (GEN, base.STATE)), "support child drift")
+                for path in paths), "support child drift")
     return rev, tree, git("diff", "--full-index", "--no-ext-diff", base.SUPPORT, rev), bundle.read_bytes()
 
 

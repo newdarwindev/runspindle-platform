@@ -44,7 +44,7 @@ def support_revision(root, state):
 
     def git(*args, data=b"", directory=repo):
         return subprocess.check_output(["git", "--no-replace-objects", "-C", directory,
-                                        "-c", "pack.threads=1", *args], input=data, env=env)
+                                        "-c", "pack.threads=1", *args], input=data, env=env, umask=0o077)
 
     git("init", "-q", "--template=", "--object-format=sha1")
     # Copy the tree needed for a real clean status check, without ancestor history.
@@ -185,12 +185,15 @@ def verify(retain=False, transition=None):
         for name, raw in inputs.items():
             put(root / "inputs", name, raw)
         fixture = "transition_fixture.py" if transition else "handoff_fixture.py"
+        fixture = getattr(transition, "fixture", fixture)
         for script, role, mode in ((fixture, "v2", "handoff"), ("layout_replay_v2.py", "rollback", "legacy")):
+            if role == "v2" and hasattr(transition, "replay"):
+                transition.replay(root)
             subprocess.run([sys.executable, "-IB", *(["-O"] if sys.flags.optimize else []),
                             HERE/script, role, mode], cwd=root, check=True, env=environment(root))
             readback(root / role, unpack((root / (role+".tar")).read_bytes()))
         if retain:
-            dest = prior.ROOT / ".verification" / ("existing-a5" if transition else "release-handoff")
+            dest = prior.ROOT / ".verification" / getattr(transition, "folder", "existing-a5" if transition else "release-handoff")
             require(dest.resolve() == dest, "aliased output")
             if not dest.exists():
                 dest.mkdir(mode=0o700, parents=True)
