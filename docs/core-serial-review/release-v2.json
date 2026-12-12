@@ -1,7 +1,10 @@
 {
   "authority": false,
   "base": "cf34b93df9740d49c31d2d1fc8d92002e59ceb01",
-  "bytes": 645120,
+  "bytes": 655360,
+  "dependency": {
+    "cryptography": "49.0.0"
+  },
   "fixed_scope": {
     "actor_id": 329000935,
     "attempt": 2,
@@ -86,7 +89,8 @@
     "tools/core_custody_epoch4/core_retry_native_v1.py": "96940fbe0a2b7684ad5f6468a1819067df561677a4f520d7ea30bfb229ed26c9",
     "tools/core_custody_epoch4/core_retry_observer_v1.py": "17455ee7bfee67df1d85fe36a12772a132874010e5b1143867320368dcbb09e4",
     "tools/core_custody_epoch4/core_retry_registration_v1.py": "d33169060c4c704f0de042e7bb9867fd7fbe4560453af513658f76341630ec6a",
-    "tools/core_custody_epoch4/core_retry_v2.py": "e8b970e62032843b05ae4e746cc38334dfa7b433b01677eacd628667a7ceabe2",
+    "tools/core_custody_epoch4/core_retry_signatures_v2.py": "5b4966234adf70904503e26bbb9edb2c1f13d28ed7cf1d6c7bc15c48e3fb684e",
+    "tools/core_custody_epoch4/core_retry_v2.py": "3923c132707b51ed0dae435ff9f338abebfb1df7d9494e345aa97a6d8e940d62",
     "tools/runner_fleet/__init__.py": "416eac6c46f5f0e5ecfac849245ddcc80c7a97b267cf44be13cba4cde09af75c",
     "tools/runner_fleet/backend.py": "3bb663c47729e3da4d1afbdc0736cf0ee4976a172245d30ffa3400109daa9931",
     "tools/runner_fleet/bootstrap_host.py": "90415a6799e554744373c6aa8c4c893133dca65cdfdf00e9560bd78d52a8160b",
@@ -130,5 +134,11 @@
     "tools/runner_fleet/storage_identity.py": "c028adc9ef159cb523328f21334287d8c6a86c6d48538824b5304c4e92239689",
     "tools/strix_pilot.py": "a8a435e2f94035d9ac7bc29120425f60ebe45c191f433aa681b0d88d159d0d5f"
   },
-  "release_sha256": "0b6b7375304b8756a89b0cffc75784952001af9e3e947d79034635a0f2733b02"
+  "release_sha256": "0c0b25c0e2f2ffe146f48ec50c5fb78a355d82ca0999ca84cbe44efc9e3c0f86",
+  "signature_domains": [
+    "release",
+    "attempt-grant",
+    "exact-job"
+  ],
+  "source_parent": "c80ba7a7e6300cade10f304baa310da25071aa9c"
 }

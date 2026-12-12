@@ -1,4 +1,4 @@
-"""No host, GitHub, signing, service or guest access. Exercise the packaged seams."""
+"""Ephemeral fixture signing only. No host, GitHub, service or guest access. Exercise the packaged seams."""
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
@@ -11,6 +11,8 @@ from types import ModuleType
 import unittest
 from unittest.mock import patch
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from tools.core_custody_epoch4 import core_retry_signatures_v2 as sig
 from tools.core_custody_epoch4 import core_retry_v2 as v
 from tools.core_custody_epoch4.core_retry_evidence import EvidenceRejected, ROOTS, canonical
 from tools.runner_fleet.backend import VerifiedImageReceipt
@@ -66,6 +68,11 @@ class Cases(unittest.TestCase):
         self.doc = v.HEADER | dict(scope=self.scope, release_sha256=self.release)
         self.clock = 500
         self.valid = True
+        self.keys = {role: Ed25519PrivateKey.generate() for role in sig.PURPOSES}
+        self.pins = {}
+        for role, key in self.keys.items():
+            public = key.public_key().public_bytes_raw()
+            self.pins[role] = sig.Pin(role, "fixture-" + role, public, release.sha(public), False)
         self.archives = {}
         self.removed = True
         self.blocked = set()
@@ -97,8 +104,18 @@ class Cases(unittest.TestCase):
 
     def configure(self):
         self.raw = canonical(self.doc)
+        self.release_signature = sig.issue_release(self.pins[sig.RELEASE],
+            self.keys[sig.RELEASE].sign, self.release, 1000, self.clock)
+        self.grant_signature = sig.issue_grant(self.pins[sig.GRANT], self.keys[sig.GRANT].sign,
+            self.raw, self.release, self.pins[sig.RELEASE], self.release_signature, self.clock)
+        self.jobs = {}
         self.reg = v.Registration(self.source(False), self.source(True), self.receipt,
                                   release.sha(self.raw), self.release)
+
+    def issue(self):
+        issuer = replace(self.reg, worker=self.source(None), reservation=self.source(None))
+        self.jobs.update(sig.issue_jobs(issuer, self.state, self.details,
+                                        self.pins[sig.JOB], self.keys[sig.JOB].sign))
 
     def source(self, reservation):
         def get(method, path):
@@ -110,17 +127,30 @@ class Cases(unittest.TestCase):
 
         def custody(state, scope, resources):
             self.assertTrue(self.backend.held and self.manager)
-            self.assertEqual(reservation, state.db.in_transaction)
-            self.reads.append(reservation)
+            self.assertEqual(bool(reservation), state.db.in_transaction)
+            if reservation is not None:
+                self.reads.append(reservation)
             return {k: self.scope[k] for k in
                     ("image", "original_receipt", "candidate_policy", "active_selector")}
 
-        return v.Source(lambda: self.raw, lambda raw: self.valid, lambda host: self.release,
+        def read_signature(role, name):
+            if role == sig.RELEASE:
+                return self.release_signature
+            if role == sig.GRANT:
+                return self.grant_signature if self.valid else None
+            return self.jobs.get(name, sig.ABSENT if reservation is None else None)
+
+        return v.Source(lambda: self.raw, lambda role: self.pins.get(role), read_signature,
+                        lambda host: self.release,
                         get, custody, lambda identity: self.archives.get(identity),
                         lambda *_: self.removed, lambda row: row["id"] not in self.blocked,
                         lambda: self.clock)
 
     def reserve(self, logical="quality", **changes):
+        self.issue()
+        return self.dispatch(logical, **changes)
+
+    def dispatch(self, logical="quality", **changes):
         job = self.rows[logical] | {"repository": v.SHORT} | changes
         return pilot.reserve_direct_job(self.state, job, self.details, {}, self.receipt,
                                         retry_v2=self.reg)
@@ -196,14 +226,12 @@ class Cases(unittest.TestCase):
     def test_wrong_signed_scope(self):
         for field in v.FIXED:
             with self.subTest(field=field), patch.dict(self.scope, {field: None}):
-                self.configure()
                 with self.assertRaises(EvidenceRejected):
-                    self.reserve()
+                    self.configure()
         for field in ("graph", "host", "release_sha256", "audience", "request", "version"):
             with self.subTest(field=field), patch.dict(self.doc, {field: None}):
-                self.configure()
                 with self.assertRaises(EvidenceRejected):
-                    self.reserve()
+                    self.configure()
         self.assertFalse(self.reads)
 
     def test_missing_expired_unauthenticated(self):
@@ -246,7 +274,7 @@ class Cases(unittest.TestCase):
         self.add("strix-linux-x64")
         row = self.finish("strix-linux-x64")
         self.assertEqual(row["details"]["ordinary_core_retry_v2"]["logical_name"], "strix-linux-x64")
-        self.assertEqual([False, True]*13, self.reads)
+        self.assertEqual([False, True, True]*13, self.reads)
         self.assertEqual(13, self.state.db.execute("SELECT count(*) FROM resources").fetchone()[0])
 
     def test_early_dependencies_and_uncertain_teardown(self):
@@ -295,7 +323,7 @@ class Cases(unittest.TestCase):
             self.reserve("rust")
 
     def test_expiry_after_claim_rolls_back(self):
-        clock = iter((500, 500, 500, 900))
+        clock = iter((500, 500, 500, 500, 500, 500, 900))
         self.reg = replace(self.reg, reservation=replace(self.reg.reservation, now=clock.__next__))
         with self.assertRaises(EvidenceRejected):
             self.reserve()

@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 
 from tools.runner_fleet.backend import VerifiedImageReceipt
+from . import core_retry_signatures_v2 as signatures
 from .core_retry_evidence import (
     DEPENDENCIES, NAMES, VerifiedScope, canonical, digest, need, positive, worker_evidence,
 )
@@ -47,11 +48,25 @@ def _ledger(state):
             for r in state.db.execute("SELECT * FROM resources ORDER BY created")]
 
 
+def parse_scope(raw, release, start):
+    doc = signatures.document(raw)
+    need(type(doc) is dict and type(doc.get("scope")) is dict, "invalid V2 document")
+    data = doc["scope"]
+    extra = {"original_receipt", "active_selector", "candidate_policy", "expires_unix"}
+    need(data.keys() == FIXED.keys() | extra and
+         raw == canonical(HEADER | {"release_sha256": release,
+                                    "scope": data | FIXED}), "wrong V2 scope")
+    scope = VerifiedScope(**(data | FIXED))
+    scope.verify_shape(start)
+    return scope
+
+
 @dataclass(frozen=True)
 class Source:
     """Trusted protected callbacks, separately provisioned for each read."""
     read_grant: object
-    verify_signature: object
+    read_pin: object
+    read_signature: object
     read_release: object
     get: object
     custody: object
@@ -62,26 +77,19 @@ class Source:
 
     def scope(self, grant, release, start):
         raw = self.read_grant()
-        need(type(raw) is bytes and 0 < len(raw) <= 16384 and digest(grant)
-             and sha256(raw).hexdigest() == grant and self.verify_signature(raw) is True,
-             "missing or unauthenticated V2 grant")
         need(digest(release) and self.read_release(HOST) == release,
              "release readback differs")
-        doc = json.loads(raw)
-        need(type(doc) is dict and type(doc.get("scope")) is dict, "invalid V2 document")
-        data = doc["scope"]
-        extra = {"original_receipt", "active_selector", "candidate_policy", "expires_unix"}
-        need(data.keys() == FIXED.keys() | extra and
-             raw == canonical(HEADER | {"release_sha256": release,
-                                        "scope": data | FIXED}), "wrong V2 scope")
-        scope = VerifiedScope(**(data | FIXED))
-        scope.verify_shape(start)
-        return scope
+        return signatures.verify_scope(self, raw, grant, release, start)
 
-    def observe(self, state, grant, release, job=None, *, successor_absent=None):
+    def observe(self, state, grant, release, job):
+        need(type(job) is dict, "missing dispatch job")
+        view = self._read(state, grant, release, job)
+        bindings = signatures.verify_jobs(self, view, view.observed)
+        return Preview(view, bindings)
+
+    def _read(self, state, grant, release, job=None, *, prior=False, successor_absent=None):
         start = self.now()
-        scope = self.scope(grant, release, start)
-        prior = job is None
+        scope, parents = self.scope(grant, release, start)
         number = scope.attempt - 1 if prior else scope.attempt
         path = f"/repos/{CORE}/actions/runs/{scope.run_id}"
         attempt = f"{path}/attempts/{number}"
@@ -113,12 +121,24 @@ class Source:
         need(0 <= end - start <= 30, "stale readback")
         if prior:
             return {"authority": False, "attempt": number + 1, "grant_sha256": grant}
-        proof = worker_evidence(scope, now_unix=end, run=run, workflow_blob=scope.workflow_blob,
-                                partition_blob=scope.partition_blob, job_rows=rows,
-                                complete_page=True, disposed_jobs=disposed,
-                                chosen_job_id=job["id"], custody=custody)
-        chosen = next(r for r in rows if r["id"] == proof.job_id)
-        need(select(rows, self.locally_ready) == chosen, "wrong ready job")
+
+        def evidence(job_id):
+            return worker_evidence(scope, now_unix=end, run=run, workflow_blob=scope.workflow_blob,
+                                   partition_blob=scope.partition_blob, job_rows=rows,
+                                   complete_page=True, disposed_jobs=disposed,
+                                   chosen_job_id=job_id, custody=custody)
+
+        # Validate the complete cohort before handing any row to local eligibility.
+        candidate = (job.get("id") if job is not None else
+                     next((r["id"] for r in rows if r["status"] == "queued"), None))
+        proof = evidence(candidate)
+        chosen = select(rows, self.locally_ready)
+        need(chosen is not None, "no materialized ready job")
+        if job is None:
+            job = chosen | {"repository": CORE}
+            if chosen["id"] != candidate:
+                proof = evidence(chosen["id"])
+        need(chosen["id"] == proof.job_id, "wrong ready job")
         finished = self.now()
         scope.verify_shape(finished)
         need(end <= finished <= start + 30, "eligibility readback expired")
@@ -130,8 +150,9 @@ class Source:
              and job.get("event", "push") == "push", "worker job drift")
         roster = tuple((r["name"].removeprefix("validation / "), r["id"],
                         disposed.get(r["id"])) for r in rows)
-        return Preview(grant, release, proof.logical_name, proof.job_id, roster,
-                       sha256(canonical([run, rows, proof.snapshot_sha256])).hexdigest(), end)
+        return Observation(grant, release, proof.logical_name, proof.job_id, roster,
+                           sha256(canonical([run, rows, proof.snapshot_sha256])).hexdigest(),
+                           end, scope.expires_unix, parents)
 
 
 def _predecessor(scope, run, rows):
@@ -155,7 +176,7 @@ def _predecessor(scope, run, rows):
 
 
 @dataclass(frozen=True)
-class Preview:
+class Observation:
     grant: str
     release: str
     name: str
@@ -163,6 +184,19 @@ class Preview:
     roster: tuple
     snapshot: str
     observed: int
+    expires: int
+    parents: tuple
+
+    def require_same(self, earlier):
+        need(0 <= self.observed - earlier.observed <= 30
+             and earlier == replace(self, observed=earlier.observed),
+             "independent observations disagree")
+
+
+@dataclass(frozen=True)
+class Preview:
+    view: Observation
+    bindings: tuple
 
 
 def select(rows, locally_ready):
@@ -191,8 +225,8 @@ class Registration:
              and all(callable(fn) for src in (self.worker, self.reservation)
                      for fn in vars(src).values())
              and all(getattr(self.worker, k) != getattr(self.reservation, k)
-                     for k in ("read_grant", "read_release", "get", "custody", "sealed_archive",
-                               "runner_absent", "locally_ready")),
+                     for k in ("read_grant", "read_pin", "read_signature", "read_release",
+                               "get", "custody", "sealed_archive", "runner_absent", "locally_ready")),
              "independent protected sources required")
         need(type(self.receipt) is VerifiedImageReceipt and self.receipt.test_only is False
              and self.receipt.sha256 == FIXED["image"]
@@ -223,8 +257,8 @@ class Registration:
             need(state.get(ATTEMPT) is None and state.get(f"{STEM}:grant:{self.grant}") is None
                  and state.get("ordinary-core-retry-v1:attempt:1456479093:48514187992:2") is None,
                  "attempt already consumed")
-            return self.worker.observe(state, self.grant, self.release,
-                                       successor_absent=successor_absent)
+            return self.worker._read(state, self.grant, self.release, prior=True,
+                                     successor_absent=successor_absent)
 
     def reserve(self, state, job, details):
         with self.guard(state):
@@ -237,30 +271,45 @@ class Registration:
         need(state.db.in_transaction and job.get("repository") == SHORT, "wrong transaction")
         self._check(state, details)
         fresh = self.reservation.observe(state, self.grant, self.release, job)
-        need(0 <= fresh.observed - proof.observed <= 30 and
-             proof == replace(fresh, observed=proof.observed),
-             "worker and State disagree")
-        record = _claim(state, fresh)
+        fresh.view.require_same(proof.view)
+        need(fresh.bindings == proof.bindings, "job signatures changed")
+        record, inserts = plan_claim(state, fresh.view)
+        for name, checksum in fresh.bindings:
+            key = f"{ATTEMPT}:signature:{name}"
+            old = state.get(key)
+            if old is None:
+                inserts.append((key, checksum))
+            else:
+                need(old == checksum, "persisted job signature changed")
+        record["signature_sha256"] = dict(fresh.bindings)[fresh.view.name]
+        inserts.append((f"{ATTEMPT}:claim:{fresh.view.name}", record))
+        for key, value in inserts:
+            state.db.execute("INSERT INTO control VALUES (?,?)", (key, canonical(value).decode()))
         self.receipt.check_identity()
-        # Recheck lifetime and release after the database work, still before allocation.
-        scope = self.reservation.scope(self.grant, self.release, fresh.observed)
+        # A late cancellation or revocation must roll back even the pending claims.
+        final = self.reservation.observe(state, self.grant, self.release, job)
+        final.view.require_same(fresh.view)
+        need(final.bindings == fresh.bindings, "late job signature drift")
+        self.receipt.check_identity()
         end = self.reservation.now()
-        scope.verify_shape(end)
-        need(0 <= end - proof.observed <= 30, "preview expired before allocation")
+        need(positive(end) and final.view.observed <= end < final.view.expires
+             and end - proof.view.observed <= 30, "preview expired before allocation")
         return record
 
 
-def _claim(state, proof):
-    """Persist the entire observed mapping before allocating this one resource."""
-    binding = {"grant": proof.grant, "release": proof.release}
+def plan_claim(state, proof):
+    """Validate continuity without writing. Only State applies the plan."""
+    binding = {"grant": proof.grant, "release": proof.release, "parent_signatures": list(proof.parents)}
     grant_key = f"{STEM}:grant:{proof.grant}"
     need(state.get("ordinary-core-retry-v1:attempt:1456479093:48514187992:2") is None,
          "attempt claimed by V1")
     old = state.get(ATTEMPT)
     need(old == state.get(grant_key) and old in (None, binding), "attempt already bound")
 
+    inserts = []
+
     def insert(key, value):
-        state.db.execute("INSERT INTO control VALUES (?,?)", (key, canonical(value).decode()))
+        inserts.append((key, value))
 
     if old is None:
         insert(ATTEMPT, binding)
@@ -294,13 +343,15 @@ def _claim(state, proof):
         else:
             need(len(matches) == 1 and matches[0]["phase"] == "destroyed"
                  and matches[0]["details"].get("ordinary_core_retry_v2") == claim
+                 and claim["signature_sha256"] == state.get(f"{ATTEMPT}:signature:{name}")
                  and claim["logical_name"] == name and claim["release"] == proof.release
                  and claim["job_id"] == job_id and claim["grant"] == proof.grant, "claim drift")
             teardown = f"{ATTEMPT}:teardown:{name}"
-            if state.get(teardown) is None:
+            previous_receipt = state.get(teardown)
+            if previous_receipt is None:
                 insert(teardown, receipt)
-            need(state.get(teardown) == receipt, "teardown changed")
+            else:
+                need(previous_receipt == receipt, "teardown changed")
     record = binding | dict(job_id=proof.job_id, logical_name=proof.name,
                             evidence_sha256=proof.snapshot)
-    insert(f"{ATTEMPT}:claim:{proof.name}", record)
-    return record
+    return record, inserts

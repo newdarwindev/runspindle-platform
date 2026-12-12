@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 import tarfile
 
-from tools.core_custody_epoch4.core_retry_v2 import BASE, FIXED, HEADER
+from tools.core_custody_epoch4.core_retry_v2 import BASE, FIXED, HEADER, signatures
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKER = "tools/strix_pilot.py"
@@ -81,7 +81,7 @@ def build():
             files[name] = read(name)
     for leaf in ("core_retry_evidence", "core_retry_gate_v1", "core_retry_observer_v1",
                  "core_retry_native_v1", "core_retry_hooks_v1", "core_retry_registration_v1",
-                 "core_retry_v2"):
+                 "core_retry_v2", "core_retry_signatures_v2"):
         name = f"tools/core_custody_epoch4/{leaf}.py"
         files[name] = read(name)
     stream = io.BytesIO()
@@ -91,7 +91,9 @@ def build():
             item.size, item.mode = len(data), 0o444
             archive.addfile(item, io.BytesIO(data))
     raw = stream.getvalue()
-    manifest = dict(base=BASE, authority=False, installable=False, format="USTAR",
+    manifest = dict(base=BASE, source_parent="c80ba7a7e6300cade10f304baa310da25071aa9c",
+                    dependency={"cryptography": signatures.CRYPTOGRAPHY},
+                    signature_domains=signatures.PURPOSES, authority=False, installable=False, format="USTAR",
                     inputs=INPUTS, grant_header=HEADER, fixed_scope=FIXED,
                     release_sha256=sha(raw), bytes=len(raw),
                     leaves={k: sha(v) for k, v in files.items()})
