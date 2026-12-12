@@ -46,15 +46,15 @@ class ExactSmokeTests(unittest.TestCase):
                         "image_sha256": IMAGE_SHA, "run_id": self.pin.run_id,
                         "guest_payload_disposal": {}, "exact_smoke": vars(self.pin)},
         }
-        guest = {"resource_id": "abc", "ActiveState": "inactive", "MainPID": 0}
+        from tests.test_strix_stopped_evidence import stopped_guest
 
         def check(row=resource, job=self.job):
             state.db.execute.return_value.fetchall.return_value = [(
                 json.dumps({"job": job}),
             )]
-            with patch.object(Path, "exists", return_value=False):
+            with patch.object(strix_pilot.stopped_observer, "confirmed_cgroup_absent", return_value=True):
                 return strix_pilot.verified_stopped_resource(
-                    state, Mock(), Mock(return_value=guest), row)
+                    state, Mock(), lambda *_: stopped_guest("abc", 0), row)
 
         self.assertEqual(check()[0], self.pin.repository)
         for altered in (None, {**vars(self.pin), "run_id": 999}):

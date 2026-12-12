@@ -11,6 +11,7 @@ from threading import Event
 from unittest.mock import Mock, patch
 
 from tools import strix_pilot
+from tests.test_strix_stopped_evidence import stopped_guest
 from tools.runner_fleet.github_jobs import HOST_LANES, PLATFORM, PLATFORM_CI_BLOB, PLATFORM_CI_WORKFLOW
 from tools.runner_fleet import direct_routing, github_jobs
 from tools.runner_fleet.github_jobs import CONSOLE, CONSOLE_LANES, LAB, NEXT, Attempt, Route, RoutingError
@@ -94,7 +95,6 @@ class PinnedJobImageTest(unittest.TestCase):
         label = "runspindle-strix-direct-123-1-quality"
         event = json.dumps({"job": {"labels": [label], "id": 456, "run_id": 123}})
         state.db.execute.return_value.fetchall.return_value = [(event,)]
-        guest = {"resource_id": "abc", "ActiveState": "inactive", "MainPID": 0}
 
         def resource(repository, workflow_id, image_sha):
             return {
@@ -110,7 +110,7 @@ class PinnedJobImageTest(unittest.TestCase):
 
         platform_id = strix_pilot.PLATFORM_VALIDATION_WORKFLOW
         statusline_id = strix_pilot.VALIDATION_WORKFLOWS[strix_pilot.STATUSLINE_REPOSITORY]
-        with patch.object(Path, "exists", return_value=False):
+        with patch.object(strix_pilot.stopped_observer, "confirmed_cgroup_absent", return_value=True):
             for repository, workflow_id, image_sha in (
                 ("runspindle-platform", platform_id, strix_pilot.VALIDATION_IMAGE_SHA),
                 ("runspindle-platform", platform_id, strix_pilot.PLATFORM_VALIDATION_IMAGE_SHA),
@@ -119,7 +119,7 @@ class PinnedJobImageTest(unittest.TestCase):
                 with self.subTest(repository=repository, image_sha=image_sha):
                     row = resource(repository, workflow_id, image_sha)
                     self.assertEqual(strix_pilot.verified_stopped_resource(
-                        state, Mock(), Mock(return_value=guest), row,
+                        state, Mock(), lambda *_: stopped_guest("abc", 0), row,
                     )[0], f"newdarwindev/{repository}")
             for repository, workflow_id, image_sha in (
                 ("runspindle-platform", platform_id, strix_pilot.STATUSLINE_IMAGE_SHA),
@@ -130,7 +130,7 @@ class PinnedJobImageTest(unittest.TestCase):
                 with self.subTest(repository=repository, workflow_id=workflow_id):
                     with self.assertRaisesRegex(RuntimeError, "occupied or unresolved"):
                         strix_pilot.verified_stopped_resource(
-                            state, Mock(), Mock(return_value=guest),
+                            state, Mock(), lambda *_: stopped_guest("abc", 0),
                             resource(repository, workflow_id, image_sha),
                         )
 
@@ -1119,15 +1119,20 @@ class DirectRoutingTest(unittest.TestCase):
 
     def test_stopped_peer_must_match_ownership_and_have_no_remaining_cgroup(self):
         peer = {"id": "current", "slot": 2}
-        stopped = {"resource_id": "current", "ActiveState": "inactive", "MainPID": "0"}
-        with patch.object(Path, "exists", return_value=False):
-            self.assertTrue(strix_pilot.peer_has_stopped(peer, stopped))
+        boundary = time.monotonic_ns()
+        stopped = stopped_guest("current", 2)
+        observer = strix_pilot.stopped_observer
+        with patch.object(observer, "confirmed_cgroup_absent", return_value=True):
+            self.assertTrue(strix_pilot.peer_has_stopped(peer, stopped, boundary))
             self.assertFalse(strix_pilot.peer_has_stopped(
-                peer, stopped | {"resource_id": "different"},
+                peer, stopped | {"resource_id": "different"}, boundary,
             ))
-            self.assertFalse(strix_pilot.peer_has_stopped(peer, stopped | {"MainPID": "123"}))
-        with patch.object(Path, "exists", return_value=True):
-            self.assertFalse(strix_pilot.peer_has_stopped(peer, stopped))
+            self.assertFalse(strix_pilot.peer_has_stopped(
+                peer, stopped | {"MainPID": "123"}, boundary,
+            ))
+        with patch.object(observer, "confirmed_cgroup_absent", return_value=False):
+            self.assertFalse(strix_pilot.peer_has_stopped(peer, stopped, boundary))
+
 
     def test_isolated_peer_allows_other_repository_preparation_only(self):
         peer = {"details": {"direct_batch": "current"}, "phase": "isolated", "repository": "core"}

@@ -13,6 +13,7 @@ import re
 import stat
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -282,21 +283,91 @@ def verify_network() -> dict[str, str]:
     return {"status": "verified", "network_changed": "false"}
 
 
+# Both the local helper and dispatcher use the same host monotonic clock.
+STOP_OBSERVATION_WINDOW_NS = 5_000_000_000
+
+
 def observe(slot: int) -> dict[str, Any]:
+    started = time.monotonic_ns()
     result = run(
-        "systemctl",
-        "show",
-        unit(slot),
-        "--property=ActiveState,SubState,MainPID,ExecMainStatus,ControlGroup,MemoryPeak,CPUUsageNSec",
+        "systemctl", "show", "--all", unit(slot),
+        "--property=Id,LoadState,ActiveState,SubState,MainPID,ExecMainStatus,ControlGroup,MemoryPeak,CPUUsageNSec",
         check=False,
     )
-    fields: dict[str, Any] = dict(
-        line.split("=", 1) for line in result.stdout.splitlines() if "=" in line
-    )
-    fields["slot"] = slot
+    fields: dict[str, Any] = {}
+    clean = True
+    for line in result.stdout.splitlines():
+        key, sep, value = line.partition("=")
+        if not sep or not key or key in fields:
+            clean = False
+            continue
+        fields[key] = value
     owner = ROOT / "owners" / str(slot)
-    fields["resource_id"] = owner.read_text().strip() if owner.exists() else None
-    return fields
+    try:
+        resource_id = owner.read_text().strip()
+    except FileNotFoundError:
+        resource_id = None
+    return fields | {
+        "slot": slot,
+        "resource_id": resource_id,
+        "unit": unit(slot),
+        "observation_version": 1,
+        "observation_ok": result.returncode == 0 and clean,
+        "observed_start_ns": started,
+        "observed_end_ns": time.monotonic_ns(),
+    }
+
+
+def stopped_evidence(observation, slot, identity, *, earliest_ns, now_ns, cgroup_absent):
+    """Prove an explicit current, successful and resource-bound stopped observation."""
+    if type(observation) is not dict or type(slot) is not int or not 0 <= slot < 4:
+        return False
+    if type(identity) is not str or not identity or cgroup_absent is not True:
+        return False
+    started = observation.get("observed_start_ns")
+    ended = observation.get("observed_end_ns")
+    pid = observation.get("MainPID")
+    expected = unit(slot)
+    return (
+        observation.get("observation_ok") is True
+        and type(observation.get("observation_version")) is int
+        and observation["observation_version"] == 1
+        and type(observation.get("slot")) is int
+        and observation["slot"] == slot
+        and observation.get("resource_id") == identity
+        and observation.get("unit") == observation.get("Id") == expected
+        and observation.get("LoadState") == "loaded"
+        and observation.get("ControlGroup") in ("", f"/system.slice/{expected}")
+        and observation.get("ActiveState") == "inactive"
+        and observation.get("SubState") == "dead"
+        and ((type(pid) is str and pid == "0") or (type(pid) is int and pid == 0))
+        and all(type(value) is int for value in (earliest_ns, started, ended, now_ns))
+        and 0 <= earliest_ns <= started <= ended <= now_ns
+        and ended - started <= STOP_OBSERVATION_WINDOW_NS
+        and now_ns - ended <= STOP_OBSERVATION_WINDOW_NS
+    )
+
+
+def confirmed_cgroup_absent(slot: int) -> bool:
+    """Fail closed on an unavailable hierarchy, inaccessible path or present cgroup."""
+    if type(slot) is not int or not 0 <= slot < 4:
+        return False
+    root = Path("/sys/fs/cgroup")
+    parent = root / "system.slice"
+    try:
+        if not stat.S_ISREG((root / "cgroup.controllers").lstat().st_mode):
+            return False
+        if not stat.S_ISDIR(parent.lstat().st_mode):
+            return False
+    except OSError:
+        return False
+    try:
+        (parent / unit(slot)).lstat()
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
 
 
 def start(slot: int, identity: str, *, profile="ordinary") -> None:
@@ -454,14 +525,15 @@ def stop(slot: int, identity: str) -> None:
     owner = observe(slot).get("resource_id")
     if owner != identity:
         raise RuntimeError("Resource ownership mismatch; refusing stale stop")
-    run("systemctl", "stop", unit(slot), check=False)
+    run("systemctl", "stop", unit(slot))
+    boundary = time.monotonic_ns()
     state = observe(slot)
-    if (
-        state.get("ActiveState") not in ("inactive", "failed", None)
-        or int(state.get("MainPID", 0)) != 0
+    absent = confirmed_cgroup_absent(slot)
+    if not stopped_evidence(
+        state, slot, identity, earliest_ns=boundary,
+        now_ns=time.monotonic_ns(), cgroup_absent=absent,
     ):
         raise RuntimeError("Guest service termination uncertain")
-    run("systemctl", "reset-failed", unit(slot), check=False)
     # Ownership returns only after the entire service cgroup has stopped.
     directory = ROOT / "slots" / str(slot)
     operator = pwd.getpwnam("standard")

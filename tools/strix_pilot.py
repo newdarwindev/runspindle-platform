@@ -27,6 +27,7 @@ import time
 from uuid import uuid4
 
 from tools.runner_fleet import backend as fleet_backend
+from tools.runner_fleet import host_helper as stopped_observer
 from tools.runner_fleet.exact_smoke import (Smoke, IMAGE_PATH as SMOKE_IMAGE_PATH,
     IMAGE_SHA as SMOKE_IMAGE_SHA, MANIFEST as SMOKE_MANIFEST)
 from tools.runner_fleet.direct_routing import CORE_SHARD_NAMES, enroll_job, queued_jobs
@@ -1023,6 +1024,7 @@ def verified_stopped_resource(state, backend, helper, resource):
                 or smoke_claim.run_id != details.get("run_id")
                 or smoke_claim.job_id != resource.get("requested_job")):
             raise RuntimeError("exact smoke cleanup identity is unresolved")
+    boundary = time.monotonic_ns()
     guest = helper("observe", slot)
     disposition_started = details.get("guest_payload_disposal") is not None
     previously_retained = details.get("original_retention_complete") is True
@@ -1037,9 +1039,7 @@ def verified_stopped_resource(state, backend, helper, resource):
         or not (disposition_started or previously_retained)
         or resource["runner_name"] != f"runspindle-fleet-{identity}"
         or repo not in DIRECT_REPOSITORIES | {CANARY}
-        or guest.get("resource_id") != identity or guest.get("ActiveState") != "inactive"
-        or int(guest.get("MainPID", 0))
-        or Path(f"/sys/fs/cgroup/system.slice/runspindle-vm-{slot}.service").exists()
+        or not has_stopped_evidence(guest, slot, identity, boundary)
         or (not disposition_started and any((backend.ROOT / "slots" / str(slot)).iterdir()))
     ):
         raise RuntimeError("fleet slot is occupied or unresolved")
@@ -1555,13 +1555,68 @@ def repository_registration(state, directory, route, runners_path):
         yield
 
 
-def peer_has_stopped(peer, guest):
-    return (
-        guest.get("resource_id") == peer["id"]
-        and guest.get("ActiveState") in {"inactive", "failed"}
-        and str(guest.get("MainPID")) == "0"
-        and not Path(f"/sys/fs/cgroup/system.slice/runspindle-vm-{peer['slot']}.service").exists()
+def has_stopped_evidence(guest, slot, identity, boundary):
+    absent = stopped_observer.confirmed_cgroup_absent(slot)
+    return stopped_observer.stopped_evidence(
+        guest, slot, identity, earliest_ns=boundary,
+        now_ns=time.monotonic_ns(), cgroup_absent=absent,
     )
+
+
+def peer_has_stopped(peer, guest, boundary):
+    return has_stopped_evidence(guest, peer["slot"], peer["id"], boundary)
+
+
+def stop_and_verify_direct_guest(helper, slot, identity, report):
+    """Check the host observer independently of the launcher's stop result."""
+    owner = helper("observe", slot)
+    if not isinstance(owner, dict) or owner.get("resource_id") != identity:
+        raise RuntimeError("Guest ownership is uncertain")
+    if owner.get("observation_ok") is not True:
+        raise RuntimeError("Guest observation is uncertain")
+    memory_peak = Path(
+        f"/sys/fs/cgroup/system.slice/runspindle-vm-{slot}.service/memory.peak"
+    )
+    try:
+        report["guest_memory_peak_bytes"] = int(memory_peak.read_text())
+    except (OSError, ValueError):
+        pass
+    helper("stop", slot, identity)
+    boundary = time.monotonic_ns()
+    observation = helper("observe", slot)
+    if not has_stopped_evidence(observation, slot, identity, boundary):
+        raise RuntimeError("Guest service termination uncertain")
+
+
+def cleanup_direct_guest(state, resource, backend, helper, slot_path, repo, label, runner_id, report):
+    """Do not touch payload/custody/registration without fresh, explicit stop proof."""
+    identity, slot = resource["id"], resource["slot"]
+    steps = {
+        "guest_stop": "uncertain",
+        "guest_payload_disposal": "not_attempted",
+        "runner_registration_removal": "not_attempted",
+    }
+    errors = []
+    try:
+        stop_and_verify_direct_guest(helper, slot, identity, report)
+        steps["guest_stop"] = "verified"
+    except Exception as error:
+        return steps, [f"guest stop: {type(error).__name__}"]
+    try:
+        dispose_stopped_payload(state, resource, slot_path(), backend)
+        intent = resource["details"].get("guest_payload_disposal", {})
+        seal_retained_archive(helper, backend, resource, intent.get("serial_sha256"))
+        steps["guest_payload_disposal"] = "verified"
+    except Exception as error:
+        steps["guest_payload_disposal"] = "uncertain"
+        errors.append(f"payload disposal: {type(error).__name__}")
+    try:
+        remove_owned_runner(repo, resource["runner_name"], label, runner_id)
+        steps["runner_registration_removal"] = "verified"
+    except Exception as error:
+        steps["runner_registration_removal"] = "uncertain"
+        errors.append(f"runner cleanup: {type(error).__name__}")
+    return steps, errors
 
 
 def parallel_memory_group(slot, expected_limit=None):
@@ -2024,10 +2079,10 @@ def run(args, *, core_transition=None, serial_claim_gate=None):
                             occupied.append(peer)
                     else:
                         occupied.append(peer)
-                        if expanded and peer["phase"] == "cleaning" and peer_has_stopped(
-                            peer, installed_helper("observe", peer["slot"]),
-                        ):
-                            continue
+                        if expanded and peer["phase"] == "cleaning":
+                            boundary = time.monotonic_ns()
+                            if peer_has_stopped(peer, installed_helper("observe", peer["slot"]), boundary):
+                                continue
                         active.append(peer)
                 unready = [
                     peer for peer in active
@@ -2127,8 +2182,9 @@ def run(args, *, core_transition=None, serial_claim_gate=None):
             # peer's unused limit, and the host reserve for this profile.
             memory_needed = memory_limit + host_memory_reserve
             for peer in active:
+                boundary = time.monotonic_ns()
                 guest = installed_helper("observe", peer["slot"])
-                if expanded and peer_has_stopped(peer, guest):
+                if expanded and peer_has_stopped(peer, guest, boundary):
                     # Cleanup still owns this slot but its stopped VM can no
                     # longer grow. Capacity was observed before the stop.
                     continue
@@ -2467,55 +2523,10 @@ def run(args, *, core_transition=None, serial_claim_gate=None):
                 print(report["error"], flush=True)
             finally:
                 checkpoint = time.monotonic()
-                errors = []
-                cleanup_steps = {
-                    "guest_stop": "pending",
-                    "guest_payload_disposal": "not_attempted",
-                    "runner_registration_removal": "not_attempted",
-                }
-                try:
-                    current = installed_helper("observe", slot)
-                    if current.get("resource_id") == identity:
-                        memory_peak = Path(
-                            f"/sys/fs/cgroup/system.slice/runspindle-vm-{slot}.service/memory.peak"
-                        )
-                        try:
-                            report["guest_memory_peak_bytes"] = int(memory_peak.read_text())
-                        except (OSError, ValueError):
-                            pass
-                        installed_helper("stop", slot, identity)
-                    current = installed_helper("observe", slot)
-                    if int(current.get("MainPID", 0)) or Path(
-                        f"/sys/fs/cgroup/system.slice/runspindle-vm-{slot}.service"
-                    ).exists():
-                        raise RuntimeError("guest cgroup remains")
-                    cleanup_steps["guest_stop"] = "verified"
-                except Exception as error:
-                    cleanup_steps["guest_stop"] = "uncertain"
-                    errors.append(f"guest stop: {type(error).__name__}")
-                if not errors:
-                    try:
-                        if current.get("resource_id") == identity:
-                            dispose_stopped_payload(state, resource, machine.slot(resource), backend)
-                            intent = resource["details"].get("guest_payload_disposal", {})
-                            seal_retained_archive(
-                                installed_helper,
-                                backend,
-                                resource,
-                                intent.get("serial_sha256"),
-                            )
-                        elif any(machine.slot(resource).iterdir()):
-                            raise RuntimeError("unowned files remain in slot")
-                        cleanup_steps["guest_payload_disposal"] = "verified"
-                    except Exception as error:
-                        cleanup_steps["guest_payload_disposal"] = "uncertain"
-                        errors.append(f"payload disposal: {type(error).__name__}")
-                    try:
-                        remove_owned_runner(repo, name, job["labels"][0], runner_id)
-                        cleanup_steps["runner_registration_removal"] = "verified"
-                    except Exception as error:
-                        cleanup_steps["runner_registration_removal"] = "uncertain"
-                        errors.append(f"runner cleanup: {type(error).__name__}")
+                cleanup_steps, errors = cleanup_direct_guest(
+                    state, resource, backend, installed_helper, lambda: machine.slot(resource),
+                    repo, job["labels"][0], runner_id, report,
+                )
                 elapsed("cleanup")
                 timing["total"] = round(time.monotonic() - started, 3)
                 report["cleanup"] = "verified" if not errors else "uncertain"
