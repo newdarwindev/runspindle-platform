@@ -37,6 +37,6 @@ def verify(inputs, destination):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 6:
-        raise SystemExit("verify.py SERVICE SUPPORT NORMALIZATION CORE NEW_OUTPUT_DIRECTORY")
-    verify(sys.argv[1:5], sys.argv[5])
+    if len(sys.argv) != 7:
+        raise SystemExit("verify.py SERVICE SUPPORT NORMALIZATION CORE VERIFIER NEW_OUTPUT_DIRECTORY")
+    verify(sys.argv[1:6], sys.argv[6])

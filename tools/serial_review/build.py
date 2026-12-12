@@ -17,6 +17,10 @@ PINS = dict(
     normalization="f885069c62962a741e140a3704759918deefa446",
     core="8fd353625fb7724ae0aadd4b6ff16a36b4b3c898",
 )
+VERIFIER_PIN = "7251f52ab44e11c62938e00b5041e2a7cff7405d"
+OBSERVER = "tools/core_custody_epoch4/core_retry_observer_v1.py"
+OBSERVER_BASE_SHA = "17455ee7bfee67df1d85fe36a12772a132874010e5b1143867320368dcbb09e4"
+OBSERVER_TEST = "tests/test_core_retry_observer_v1.py"
 WORKER = "tools/strix_pilot.py"
 STATE = "tools/runner_fleet/state.py"
 MODULES = {
@@ -46,7 +50,7 @@ def require(value, reason):
 
 
 def source(root, role, name):
-    revision = PINS[role]
+    revision = VERIFIER_PIN if role == "verifier" else PINS[role]
     raw = subprocess.check_output(["git", "--no-replace-objects", "-C", root,
                                    "cat-file", "blob", f"{revision}:{name}"])
     path = root / name
@@ -112,8 +116,9 @@ def retry_state(raw):
 
 
 def archive(files, role):
+    sources = PINS | {"verifier": VERIFIER_PIN} if role == "candidate" else PINS
     manifest = dict(role=role, execution_authority=False, installable=False,
-                    sources=PINS, leaves={k: sha(v) for k, v in files.items()})
+                    sources=sources, leaves={k: sha(v) for k, v in files.items()})
     content = files | {"manifest.json": json.dumps(manifest, sort_keys=True, indent=2).encode()+b"\n"}
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w", format=tarfile.USTAR_FORMAT) as out:
@@ -151,12 +156,13 @@ def unpack(data, role, root):
     return files
 
 
-def build(service, support, normalization, core, out):
+def build(service, support, normalization, core, verifier, out):
     review = HERE.parents[1]
     for role, tree in (("service", service), ("support", support),
-                       ("normalization", normalization), ("core", core)):
+                       ("normalization", normalization), ("core", core), ("verifier", verifier)):
         revision = subprocess.check_output(["git", "-C", tree, "rev-parse", "HEAD"], text=True).strip()
-        require(revision == PINS[role], f"wrong {role} checkout")
+        expected = VERIFIER_PIN if role == "verifier" else PINS[role]
+        require(revision == expected, f"wrong {role} checkout")
     base = {"service/"+WORKER: source(service, "service", WORKER)}
     for role, tree in (("service", service), ("support", support)):
         for module in MODULES[role].split():
@@ -189,8 +195,12 @@ def build(service, support, normalization, core, out):
     for name, data in overlay.items():
         if name.startswith("tools/core_custody_epoch4/") and name.endswith(".py"):
             candidate["service/"+name] = data
-        elif name.startswith("tests/"):
+        elif name.startswith("tests/") and name != OBSERVER_TEST:
             put(out, name, data)
+    require(sha(candidate[f"service/{OBSERVER}"]) == OBSERVER_BASE_SHA, "base observer drift")
+    require(OBSERVER_TEST in overlay, "missing base observer tests")
+    candidate[f"service/{OBSERVER}"] = source(verifier, "verifier", OBSERVER)
+    put(out, OBSERVER_TEST, source(verifier, "verifier", OBSERVER_TEST))
     auth = "tests/test_strix_ordinary_core_auth_image.py"
     put(out, auth, source(normalization, "normalization", auth))
     put(out, "tests/test_fleet_state.py", source(support, "support", "tests/test_fleet_state.py"))
@@ -205,7 +215,7 @@ def build(service, support, normalization, core, out):
 
 LOCK = {
     "rollback": "07370248d05e2aa259d0f046af2809de6fe0dde1e6ae4e5eadfa450a278904df",
-    "candidate": "ce4863a44fb9c2ec82bc5f895215a002390ec4beef047c5d08b2cb93852cc8f2",
+    "candidate": "06feb6a6ea53d1ef4f2aafdf4e8018fe363f4d9cabae465619954e3368a6d139",
 }
 if __name__ == "__main__":
     build(*(Path(p).resolve() for p in sys.argv[1:]))

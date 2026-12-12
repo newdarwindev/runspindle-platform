@@ -1,8 +1,10 @@
-# Core ordinary serial recovery • source review
+# Core ordinary serial recovery: integrated source review
 
 Request `strix-core-closure-20261211T2058Z`. This is an inert source candidate and
 a reconstruction of the old source for comparison. Neither archive is a
-release for installation. The review does not grant execution, retry, image
+release for installation. This revision combines the pinned serial closure with
+the separately reviewed host, audience, and freshness checks in the retry observer.
+The review does not grant execution, retry, image
 publication or cleanup authority. No CI, installation, protected readback,
 host inspection, signer operation, service change or guest execution occurred.
 
@@ -10,13 +12,13 @@ host inspection, signer operation, service change or guest execution occurred.
 
 Use the read-only service, support, normalization and Core checkouts identified
 in [the candidate manifest](candidate.json). Run from this branch with those
-paths in the four shell variables below. Both outputs must be new directories.
+paths in the five shell variables below (the fifth checkout is the verifier pin). Both outputs must be new directories.
 Only the recipe, tests, inventories and review notes belong in Git.
 
 ```sh
 scratch=$(mktemp -d)
-python3 -IBS tools/serial_review/verify.py "$service" "$support" "$normalization" "$core" "$scratch/normal"
-python3 -IBS -O tools/serial_review/verify.py "$service" "$support" "$normalization" "$core" "$scratch/optimized"
+python3 -IBS tools/serial_review/verify.py "$service" "$support" "$normalization" "$core" "$verifier" "$scratch/normal"
+python3 -IBS -O tools/serial_review/verify.py "$service" "$support" "$normalization" "$core" "$verifier" "$scratch/optimized"
 for role in candidate rollback; do
   cmp "$scratch/normal/$role.tar" "$scratch/optimized/$role.tar"
   cmp "docs/core-serial-review/$role.json" "$scratch/normal/$role/manifest.json"
@@ -31,7 +33,10 @@ its versioned reservation seam and six retry modules. The overlay's internal
 `e67e3c126f7a6cac8dc6ff8dcf254ba7eeb3cff273dfb3b5cd45e9f7a64f8a95`.
 It uses the f885069 worker with that single function replaced, updates the
 source launcher's pilot hash and adapts the inactive hook to the support
-transaction. The service State stays byte-identical. No issuer, signer,
+transaction. The service State stays byte-identical. Only the candidate then
+replaces the observer and its tests with the exact reviewed `7251f52a` Git
+objects after checking the base observer digest. The original rollback archive
+remains byte-for-byte unchanged. No issuer, signer,
 executor, workflow or protected policy changes are included.
 
 Each sorted USTAR uses mode 0444, zero UID/GID and zero mtime. The detached
@@ -46,9 +51,9 @@ replacement of checked paths.
 
 | Artifact | Source leaves | Bytes including manifest | SHA-256 |
 |---|---:|---:|---|
-| candidate.tar | 48 | 716800 | `ce4863a44fb9c2ec82bc5f895215a002390ec4beef047c5d08b2cb93852cc8f2` |
+| candidate.tar | 48 | 716800 | `06feb6a6ea53d1ef4f2aafdf4e8018fe363f4d9cabae465619954e3368a6d139` |
 | rollback.tar | 42 | 686080 | `07370248d05e2aa259d0f046af2809de6fe0dde1e6ae4e5eadfa450a278904df` |
-| candidate.json | | | `90ea4cab9f60f00eb3523c181a105493dd15360f3c040851bc7103d8adce0738` |
+| candidate.json | | | `4ef758a4b29765178f91994b82f224c53ecb3e422ab04c5524f69b35072d5546` |
 | [rollback.json](rollback.json) | | | `8e6a757fe0ad855e07d4cd33e9e346bcc20bbfaa85d147cab94dcf3cb9a57efe` |
 
 ## What the serial path loads
@@ -101,7 +106,9 @@ All eight pins come from the latter, including image
 The eleven roots are quality, component, rust, mutation_1, mutation_3,
 mutation_4 and auth_1 through auth_5. All five auth receipts precede
 mutation_2. The seven partitions feed strix-linux-x64. The terminal run
-is rejected. Separate queue fixtures exercise each stage. For example,
+is rejected. A later authenticated attempt-specific readback separately
+confirmed all 13 historical job IDs and exact generated labels. It proved
+no new attempt or authorization. Separate queue fixtures exercise each stage. For example,
 job 149039841933 remains `validation / auth_2` with label
 `runspindle-strix-direct-48514187992-1-auth_2`. Only the policy and manifest
 checks use `validation / mutation_2`. Both exact-head policy reads still occur.
@@ -113,15 +120,20 @@ uncertainty or cross-run fairness guarantee was added.
 
 ## Evidence and remaining gates
 
-CPython 3.14.8 passed 84 test executions per mode, normal and -O, with
+CPython 3.14.8 passed 85 test executions per mode, normal and -O, with
 byte-identical archives. Each mode ran eight baseline cases, eight candidate
-cases, 60 candidate regressions and the same eight cases after rollback.
-The 60 comprise evidence 10, gate 9, observer 11, support registration 9
+cases, 61 candidate regressions and the same eight cases after rollback.
+The 61 comprise evidence 10, gate 9, observer 12, support registration 9
 (including one added atomicity check), fleet State 5, companion 8 and
 f885069 image tests 8. Scaffold structure passed separately. Negative
 cases cover workflow, head, attempt, label, policy, eight manifest pins,
 wrong image, wrong module, incomplete source, truncation, custody drift,
-duplicate reservation and rollback. No live acceptance is inferred.
+duplicate reservation and rollback. No live acceptance is inferred. The observer's freshness floor is a per-check
+source constraint, not a signed lifetime for a full serial run. Before any
+protected rollout, independently verify the trusted signer, pinned code and
+policy/receipt pair, and allowed attempt lifetime. Do not wait for downstream
+jobs to exist before verifying the first ready roots; bind and verify any
+delayed jobs against the exact workflow as they are materialized.
 
 The launcher runs with fixture ownership and paths. The harness intercepts
 watch and drives the wired serial function synchronously, without a child
@@ -131,6 +143,32 @@ source identities are checked separately. Synthetic teardown records an
 uncertain pilot_result first and a later direct_recovery in a separate
 destroyed event. Both survive reopening SQLite. Physical checks are mocked.
 No historical teardown chronology is asserted from GitHub conclusions.
+
+## Read-only review of the retry phases
+
+The separate `review_preflight.py` fixture cannot authorize a rerun or start a
+runner. Before dispatch, it requires proof of the exact canceled predecessor,
+a complete prior job ID inventory, and verified absence of the successor.
+Only readbacks evaluated by independently trusted approval, artifact, and bundle
+verifiers could be used in a future protected operator. No such operator or
+signer is implemented here.
+
+After materialization, a complete observed API snapshot is distinct from the
+permitted full cohort. Require the workflow's 11 initially available jobs, and
+verify each observed name, label, fresh ID, and attempt. Do not require
+`mutation_2` or the aggregate before their dependencies run. The synthetic
+phase fixture uses a small graph to test this distinction, not real approval
+or GitHub job IDs. Both phases issue review receipts with `authority=False`.
+
+```sh
+python3 -B -m unittest discover -s tools/serial_review -p test_review_preflight.py
+python3 -B -O -m unittest discover -s tools/serial_review -p test_review_preflight.py
+```
+
+All 10 phase fixture tests passed in each mode. The separately pinned worker and
+rollback replay passed 85 test executions per mode. These are offline checks,
+not as-run CI evidence, permission to dispatch or a replacement for cleanup
+receipts. This commit changes no workflow, protected policy or live host.
 
 ## Rollback and independent readback checklist
 

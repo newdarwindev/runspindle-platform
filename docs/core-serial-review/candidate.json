@@ -8,7 +8,7 @@
     "service/tools/core_custody_epoch4/core_retry_gate_v1.py": "f0c7e0415624217df08cc30edf301c83f4bdf56fbe1d5c4fa2f05fc76b834760",
     "service/tools/core_custody_epoch4/core_retry_hooks_v1.py": "7771f793d2d875e29615213f67d512fb9dbedd404313a6ce00f3c6f58c7ca53a",
     "service/tools/core_custody_epoch4/core_retry_native_v1.py": "96940fbe0a2b7684ad5f6468a1819067df561677a4f520d7ea30bfb229ed26c9",
-    "service/tools/core_custody_epoch4/core_retry_observer_v1.py": "17455ee7bfee67df1d85fe36a12772a132874010e5b1143867320368dcbb09e4",
+    "service/tools/core_custody_epoch4/core_retry_observer_v1.py": "7011a4f68e675ebf4ab3cd05514c784103e6d9fcd9fcef39c385a7fd16d0b19c",
     "service/tools/core_custody_epoch4/core_retry_registration_v1.py": "d33169060c4c704f0de042e7bb9867fd7fbe4560453af513658f76341630ec6a",
     "service/tools/runner_fleet/__init__.py": "416eac6c46f5f0e5ecfac849245ddcc80c7a97b267cf44be13cba4cde09af75c",
     "service/tools/runner_fleet/backend.py": "3bb663c47729e3da4d1afbdc0736cf0ee4976a172245d30ffa3400109daa9931",
@@ -57,6 +57,7 @@
     "normalization": "f885069c62962a741e140a3704759918deefa446",
     "review": "3dd78ad7b671d8f0965cf6878928ec0b65acef83",
     "service": "b155cfb035236cdc308e268c52ed97c0f4b0e304",
-    "support": "ca221100fa41117f9d8e1b98b05acef885b0e7ff"
+    "support": "ca221100fa41117f9d8e1b98b05acef885b0e7ff",
+    "verifier": "7251f52ab44e11c62938e00b5041e2a7cff7405d"
   }
 }
