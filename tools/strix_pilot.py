@@ -1588,6 +1588,45 @@ def stop_and_verify_direct_guest(helper, slot, identity, report):
         raise RuntimeError("Guest service termination uncertain")
 
 
+def saved_serial_sha(state, resource):
+    """Read committed disposal evidence for this exact cleaning resource."""
+    row = state.db.execute(
+        "SELECT details FROM resources WHERE id=? AND slot=? AND requested_job=? "
+        "AND repository=? AND runner_name=? AND phase='cleaning'",
+        tuple(resource[k] for k in (
+            "id", "slot", "requested_job", "repository", "runner_name",
+        )),
+    ).fetchone()
+    if row is None:
+        raise RuntimeError("Missing direct disposal row")
+
+    details = json.loads(row[0])
+    intent = details["guest_payload_disposal"]
+    files = intent["files"]
+    if (
+        details.get("guest_payload_disposal_complete") is not True
+        or details.get("retention_custody_verified") is not True
+        or details.get("image_retained_dependencies_v1") != []
+        or type(files) is not dict
+        or not files.keys() <= {"disk.qcow2", "seed.iso", "serial.log"}
+    ):
+        raise RuntimeError("Incomplete direct disposal evidence")
+
+    if "serial.log" not in files and "serial_sha256" not in intent:
+        return None
+
+    serial = files.get("serial.log")
+    sha = intent.get("serial_sha256")
+    if (
+        type(serial) is not list or len(serial) != 3
+        or not all(type(n) is int and n >= 0 for n in serial)
+        or type(sha) is not str
+        or not re.fullmatch(r"[0-9a-f]{64}", sha)
+    ):
+        raise RuntimeError("Invalid serial disposal evidence")
+    return sha
+
+
 def cleanup_direct_guest(state, resource, backend, helper, slot_path, repo, label, runner_id, report):
     """Do not touch payload/custody/registration without fresh, explicit stop proof."""
     identity, slot = resource["id"], resource["slot"]
@@ -1604,8 +1643,7 @@ def cleanup_direct_guest(state, resource, backend, helper, slot_path, repo, labe
         return steps, [f"guest stop: {type(error).__name__}"]
     try:
         dispose_stopped_payload(state, resource, slot_path(), backend)
-        intent = resource["details"].get("guest_payload_disposal", {})
-        seal_retained_archive(helper, backend, resource, intent.get("serial_sha256"))
+        seal_retained_archive(helper, backend, resource, saved_serial_sha(state, resource))
         steps["guest_payload_disposal"] = "verified"
     except Exception as error:
         steps["guest_payload_disposal"] = "uncertain"

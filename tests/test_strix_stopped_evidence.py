@@ -222,3 +222,87 @@ class DirectSlotTests(unittest.TestCase):
         for action in (slot_path, dispose, archive, runner):
             action.assert_not_called()
         self.assert_slot_held(self.first)
+
+    def test_initial_cleanup_seals_committed_serial_digest(self):
+        import hashlib
+
+        resource = self.first
+        slot = self.backend.ROOT / "slots" / str(resource["slot"])
+        archive = self.backend.ROOT / "retained" / resource["id"]
+        archive.mkdir(mode=0o700, parents=True)
+
+        payload = b"synthetic serial\n"
+        expected = hashlib.sha256(payload).hexdigest()
+        (slot / "serial.log").write_bytes(payload)
+        self.backend.digest.side_effect = (
+            lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+        )
+        self.assertNotIn("guest_payload_disposal", resource["details"])
+
+        def verify_seal(helper, backend, record, digest):
+            saved = next(
+                row for row in self.state.active()
+                if row["id"] == record["id"]
+            )
+            intent = saved["details"]["guest_payload_disposal"]
+            self.assertEqual(saved["phase"], "cleaning")
+            self.assertEqual(intent["serial_sha256"], expected)
+            self.assertEqual(digest, intent["serial_sha256"])
+            self.assertEqual((archive / "serial.log").read_bytes(), payload)
+            self.assertNotIn("guest_payload_disposal", record["details"])
+
+        with (
+            patch.object(strix_pilot, "stop_and_verify_direct_guest"),
+            patch.object(
+                strix_pilot, "seal_retained_archive",
+                side_effect=verify_seal,
+            ) as seal,
+            patch.object(strix_pilot, "remove_owned_runner") as runner,
+        ):
+            steps, errors = strix_pilot.cleanup_direct_guest(
+                self.state, resource, self.backend, Mock(), lambda: slot,
+                "newdarwindev/runspindle-core",
+                self.job(101)["labels"][0], None, {},
+            )
+
+        seal.assert_called_once()
+        self.assertEqual(seal.call_args.args[3], expected)
+        self.assertEqual(errors, [])
+        self.assertEqual(steps["guest_payload_disposal"], "verified")
+        self.assertEqual(steps["runner_registration_removal"], "verified")
+        runner.assert_called_once()
+        self.assertFalse((slot / "serial.log").exists())
+        self.assertEqual((archive / "serial.log").read_bytes(), payload)
+
+    def test_saved_serial_proof_fails_closed_on_bad_or_other_resource(self):
+        resource = self.first
+        ok = {
+            "guest_payload_disposal_complete": True,
+            "retention_custody_verified": True,
+            "image_retained_dependencies_v1": [],
+        }
+        for intent in (
+            {"files": {"serial.log": [1, 2, 15]}},
+            {"files": {"serial.log": [1, 2, 15]}, "serial_sha256": "f" * 63},
+            {"files": {"serial.log": [1, False, 15]}, "serial_sha256": "f" * 64},
+            {"files": {"seed.iso": [1, 2, 15]}, "serial_sha256": "f" * 64},
+        ):
+            with self.subTest(intent=intent):
+                self.state.update(resource, "cleaning", **ok, guest_payload_disposal=intent)
+                with self.assertRaisesRegex(RuntimeError, "Invalid serial disposal evidence"):
+                    strix_pilot.saved_serial_sha(self.state, resource)
+        self.state.update(resource, "cleaning", **ok, guest_payload_disposal={
+            "files": {"serial.log": [1, 2, 15]}, "serial_sha256": "f" * 64,
+        })
+        with self.assertRaisesRegex(RuntimeError, "Missing direct disposal row"):
+            strix_pilot.saved_serial_sha(self.state, resource | {"requested_job": 999})
+
+    def test_saved_serial_proof_accepts_only_explicit_no_serial_record(self):
+        resource = self.first
+        self.state.update(resource, "cleaning", guest_payload_disposal_complete=True,
+            retention_custody_verified=True, image_retained_dependencies_v1=[],
+            guest_payload_disposal={"files": {"seed.iso": [1, 2, 15]}})
+        self.assertIsNone(strix_pilot.saved_serial_sha(self.state, resource))
+        self.state.update(resource, "cleaning", retention_custody_verified=False)
+        with self.assertRaisesRegex(RuntimeError, "Incomplete direct disposal evidence"):
+            strix_pilot.saved_serial_sha(self.state, resource)
