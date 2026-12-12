@@ -47,6 +47,23 @@ class Recipe(unittest.TestCase):
             with self.assertRaises(ValueError):
                 img.verify_package(pin, data, body)
 
+    def test_busybox_control_epoch(self):
+        busybox, = (pin for pin in img.INPUTS if pin[1] == "busybox-static")
+        body = b"synthetic BusyBox package"
+        # Only size and digest change for this in-memory fixture.
+        pin = (*busybox[:4], len(body), img.sha(body), busybox[-1])
+        row = ("Package: busybox-static\nSource: busybox (1:1.37.0-6)\n"
+               "Version: 1:1.37.0-6+b9\nArchitecture: amd64\n"
+               "Filename: pool/main/b/busybox/busybox-static_1.37.0-6+b9_amd64.deb\n"
+               f"Size: {len(body)}\nSHA256: {img.sha(body)}\n\n".encode())
+        img.verify_package(pin, row, body)
+        for old, new in ((b"Version: 1:", b"Version: "),
+                         (b"Version: 1:", b"Version: 2:"),
+                         (b"busybox-static_1.37", b"busybox-static_1:1.37"),
+                         (b"_amd64.deb", b"_arm64.deb")):
+            with self.subTest(change=new), self.assertRaisesRegex(ValueError, "wrong package record"):
+                img.verify_package(pin, row.replace(old, new), body)
+
     def test_newc_independent_reader(self):
         raw = img.ramfs(b"fixture")
         self.assertEqual(raw, img.ramfs(b"fixture"))

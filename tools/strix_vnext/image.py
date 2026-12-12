@@ -17,7 +17,7 @@ INPUTS = (
      "pool/updates/main/l/linux-signed-amd64/linux-image-" + KERNEL + "_6.12.118-1_amd64.deb",
      34699820, "07f23ba1de88377d700e1e2f5b2ee495ff89b0d0bb73fdbd3eac8f6b27609b9a",
      ("./boot/vmlinuz-" + KERNEL,)),
-    ("trixie", "busybox-static", "1.37.0-6+b9",
+    ("trixie", "busybox-static", "1:1.37.0-6+b9",
      "pool/main/b/busybox/busybox-static_1.37.0-6+b9_amd64.deb",
      955316, "598a3fd92bdafc34cd81196b2952ad36e910e47a4ecf162f8ce5e8e262598e53",
      ("./usr/bin/busybox", "./bin/busybox")),

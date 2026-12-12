@@ -34,7 +34,7 @@ No software is installed into the host. No packages are redistributed.
 | Origin | Exact binary | SHA-256 |
 | --- | --- | --- |
 | [Debian security](https://packages.debian.org/trixie/amd64/linux-image-6.12.118%2Bdeb13-cloud-amd64/download) | linux-image-6.12.118+deb13-cloud-amd64 6.12.118-1 | `07f23ba1de88377d700e1e2f5b2ee495ff89b0d0bb73fdbd3eac8f6b27609b9a` |
-| [Debian](https://packages.debian.org/trixie/amd64/busybox-static/download) | busybox-static 1.37.0-6+b9 | `598a3fd92bdafc34cd81196b2952ad36e910e47a4ecf162f8ce5e8e262598e53` |
+| [Debian](https://packages.debian.org/trixie/amd64/busybox-static/download) | busybox-static 1:1.37.0-6+b9 | `598a3fd92bdafc34cd81196b2952ad36e910e47a4ecf162f8ce5e8e262598e53` |
 
 Use one private input directory, with subdirectories trixie-security and
 trixie. For each repository retain dists/SUITE/InRelease,
