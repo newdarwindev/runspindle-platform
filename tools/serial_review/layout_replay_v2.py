@@ -25,9 +25,16 @@ require(r.ROOT.parent == layout.ROOT and os.environ.get("HOME") == str(r.ROOT)
 REPORT = json.loads(layout.REVIEW.read_bytes())
 r.build.LOCK["v2"] = REPORT["archive_sha256"]
 r.check_tree()
+HANDOFF = sys.argv[1:] == ["v2", "handoff"]
 
 
 def offline(event, args):
+    # Only the separate handoff fixture has a complete, disposable Git tree.
+    if (HANDOFF and event == "subprocess.Popen" and args[0] == "git"
+            and r.SUPPORT == r.ROOT / "successor" and args[2:] == (None, None)
+            and args[1] in (["git", "-C", str(r.SUPPORT), "rev-parse", "HEAD"],
+                            ["git", "-C", str(r.SUPPORT), "status", "--porcelain"])):
+        return
     if event in ("subprocess.Popen", "os.system", "os.fork", "socket.connect", "socket.bind"):
         raise RuntimeError("external operation in offline replay")
     if event == "open" and not isinstance(args[0], int):
@@ -196,10 +203,12 @@ class Signed(unittest.TestCase):
         lock.write_bytes(maintenance.LOCK_BYTES_PREFIX + b"1"*32 + b"\n")
         lock.chmod(0o660)
         st = lock.stat()
+        external = (maintenance.source_fingerprints()["archive_overlays"]
+                    if r.SUPPORT == r.ROOT / "successor" else "b"*64)
         self.policy = dict(protocol=maintenance.PROTOCOL, version=maintenance.VERSION, lock_path=str(lock),
             lock_identity=dict(device=st.st_dev, inode=st.st_ino, uid=st.st_uid, gid=st.st_gid,
                                mode=0o660, sha256=sha(lock.read_bytes())),
-            external_participants={key: "b"*64 for key in maintenance.EXTERNAL_PARTICIPANTS},
+            external_participants={key: external for key in maintenance.EXTERNAL_PARTICIPANTS},
             source_participants=maintenance.source_fingerprints() | {"dispatcher": sha(Path(d.__file__).read_bytes())})
         self.seal(policy, generation.canonical(self.policy))
         with self.m.locked(exclusive=False, participant="state"):
@@ -271,7 +280,8 @@ class Signed(unittest.TestCase):
             self.assertEqual(args[:3], ["git", "-C", str(r.SUPPORT)])
             self.assertIn(args[3:], (["rev-parse", "HEAD"], ["status", "--porcelain"]))
             return d.SUPPORT_SHA if args[3] == "rev-parse" else ""
-        self.mock(d.subprocess, "check_output", support_git)
+        if r.SUPPORT == r.TREE / "support":
+            self.mock(d.subprocess, "check_output", support_git)
         for flag in ("third_ordinary_slot_enabled", "light_slot_enabled", "mixed_slots_enabled"):
             self.mock(d, flag, lambda: False)
         for name in ("manager_stopped", "validate_state_directory", "verify_host_lifetime_policy"):
