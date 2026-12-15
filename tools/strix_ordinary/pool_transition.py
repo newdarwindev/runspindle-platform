@@ -10,7 +10,7 @@ HELPER = "29cdfc1a8f10372af78ceb77f34070aa405b0dcc5ffd2f106cf85752aebf3943"
 PRESERVED = "image_sha256 image_identity manifest_sha256 manifest_identity directory_identity custody_lock legacy_boundary".split()
 
 
-def policy(qualified, refill=None):
+def policy(qualified, refill=None, *, continuous=False):
     require(v2.digest(qualified), "missing serialized qualification")
     result = dict(
         scope=SCOPE,
@@ -31,6 +31,9 @@ def policy(qualified, refill=None):
             "missing original capacity trials",
         )
         result["refill"] = dict(refill)
+    if continuous:
+        require(continuous is True and refill, "unqualified rolling slots")
+        result["continuous"] = dict(version=1, slots=4, runs=6, ordinary=True)
     return result
 
 
@@ -41,7 +44,8 @@ def authorized(package):
     config = package["pool"]
     require(
         canonical(package["slots"]) == canonical(list(SLOTS))
-        and canonical(config) == canonical(policy(config["qualified"], config.get("refill")))
+        and canonical(config)
+        == canonical(policy(config["qualified"], config.get("refill"), continuous="continuous" in config))
         and package["files"]["tools/runner_fleet/host_helper.py"] == HELPER
         and package["transition"]["scope"] == SCOPE
         and package["transition"]["version"] == 3
@@ -74,7 +78,9 @@ def verify_worker_transition(selection, raw, receipt, observed, job):
     policy_bytes = canonical(observed["pool"])
     config = observed["pool"]
     require(
-        policy_bytes == canonical(policy(config["qualified"], config.get("refill"))), "pool policy changed"
+        policy_bytes
+        == canonical(policy(config["qualified"], config.get("refill"), continuous="continuous" in config)),
+        "pool policy changed",
     )
     expected = {
         "scope": SCOPE,

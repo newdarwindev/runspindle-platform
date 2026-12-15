@@ -301,6 +301,7 @@ class EvidenceTests(TestCase):
 
     def test_unregistered_external_worker_cannot_be_a_peer(self):
         g = object.__new__(admission.PoolAdmission)
+        g.book = None
         g.state = Mock()
         g.plan = dict(layout=[])
         g.state.active.return_value = [dict(slot=2, details=dict(serial_claim={}))]

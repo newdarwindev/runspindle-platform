@@ -170,7 +170,7 @@ class Coordinator:
         self.no_job_since = {}
         self.last_idle = 0
 
-    def remember(self, state, current, completed):
+    def remember(self, state, current, completed, *, stream=None):
         key = "strix-qualified:" + current.key
         record = dict(
             repo=current.route.repository,
@@ -180,8 +180,11 @@ class Coordinator:
             attempt=current.attempt,
             jobs=completed,
         )
-        with state.lock(), state.transaction():
-            require(not state.active(), "unresolved capacity after run")
+        with stream.lock() if stream is not None else state.lock(), state.transaction():
+            if stream is None:
+                require(not state.active(), "unresolved capacity after run")
+            else:
+                stream.others(current.route, current.run_id)
             previous = state.get(key)
             if previous is None:
                 state.db.execute("INSERT INTO control VALUES(?,?)", (key, rel.canonical(record).decode()))
@@ -285,12 +288,12 @@ class Coordinator:
             self.stopping.wait(8)
         return False
 
-    def submit(self, state, route, number, head):
+    def submit(self, state, route, number, head, *, stream=None):
         cfg = self.package["repos"][route.repository]
         intent = pr.intent_for(route, head)
         if not intent:
             require(not self.stopping.is_set(), "draining")
-            intent = pr.publish(state, api, route, number, head, cfg, capacity)
+            intent = pr.publish(state, api, route, number, head, cfg, capacity, stream=stream)
             log(
                 "submitted",
                 repo=route.repository,

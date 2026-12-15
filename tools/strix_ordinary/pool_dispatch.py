@@ -9,12 +9,12 @@ from .pool_admission import PoolAdmission, host
 from .release import require
 
 
-def execute(package, route, job, workflow, plan, slot, barrier):
+def execute(package, route, job, workflow, plan, slot, barrier, book=None):
     from .supervisor import launch, log
 
     guard = None
     try:
-        guard = PoolAdmission(route, job, workflow, plan, slot, barrier)
+        guard = PoolAdmission(route, job, workflow, plan, slot, barrier, book)
         require(guard.package == package, "selected release changed")
         launch(route, job, package, guard)
     except Exception as exc:
@@ -86,6 +86,11 @@ def dispatch(coordinator, state, route, jobs, workflow, log, capacity):
         not inventory(pilot.api, f"/repos/{route.repository}/actions/runners", "runners"), "unexpected runner"
     )
     if package["pool"].get("refill") and coordinator.tether_done and pilot.is_shared_validation_route(route):
+        if package["pool"].get("continuous"):
+            from . import pool_stream
+
+            if pool_stream.shareable(route, jobs[0]):
+                return pool_stream.Stream(coordinator, state, log).run(route, jobs, workflow)
         from . import pool_refill
 
         return pool_refill.dispatch(coordinator, state, route, jobs, workflow, log)

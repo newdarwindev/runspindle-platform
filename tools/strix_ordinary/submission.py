@@ -1,5 +1,6 @@
 """Reconcile trusted PR heads to single-use direct refs. Never execute PR code here."""
 
+from contextlib import nullcontext
 import json
 import re
 import sqlite3
@@ -267,12 +268,18 @@ def record_intent(db, route, pr, base, blob, branch):
     return value
 
 
-def publish(state, api, route, number, head, config, capacity):
+def publish(state, api, route, number, head, config, capacity, *, stream=None):
     """A durable intent precedes the one create-only request. Never retry an uncertain write."""
     branch = branch_for(number, head)
-    with state.lock():
-        require(not state.active(), "capacity already in use")
-        capacity()
+    with state.lock() if stream is None else nullcontext():
+        if stream is None:
+            require(not state.active(), "capacity already in use")
+            capacity()
+        else:
+            from .pool_stream import Stream
+
+            require(type(stream) is Stream and stream.state is state, "unknown publisher")
+            stream.authorize(route, head)
         start = time.monotonic()
         base, pr = current(api, route, number, head, config)
         blob = workflow(api, route, head, config["workflows"])
@@ -306,8 +313,15 @@ def publish(state, api, route, number, head, config, capacity):
             and time.monotonic() - start < 45,
             "stale submission observation",
         )
-        with state.transaction():
-            require(not state.active(), "reservation raced submission")
+        with stream.lock() if stream is not None else nullcontext(), state.transaction():
+            if stream is None:
+                require(not state.active(), "reservation raced submission")
+            else:
+                stream.authorize(route, head)
+                require(
+                    pr["autoMergeRequest"] is None and time.monotonic() - start < 45,
+                    "changed rolling publication",
+                )
             intent = record_intent(state.db, route, pr, base, blob, branch)
         create_ref(route, branch, head)
         require(get_ref(api, route, branch) == head, "committed ref did not match")

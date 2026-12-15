@@ -123,7 +123,7 @@ def reserve(state, guard, job, details):
 
 
 class PoolAdmission(admission.SerialAdmission):
-    def __init__(self, route, job, workflow, plan, slot, barrier):
+    def __init__(self, route, job, workflow, plan, slot, barrier, book=None):
         super().__init__(route, job, workflow, self.exact, ordinary=pilot.is_shared_validation_route(route))
         require(schedule.authorized(self.package), "pool not selected")
         self.plan = plan
@@ -137,6 +137,12 @@ class PoolAdmission(admission.SerialAdmission):
         )
         layout = plan["layout"]
         self.layout_hash = rel.sha(rel.canonical(plan))
+        self.book = book
+        if "continuous" in plan or book is not None:
+            from .pool_slots import Book
+
+            require(type(book) is Book and "refill" in plan, "unbound rolling slot")
+            book.member(self)
         if "refill" in plan:
             from . import pool_refill
 
@@ -211,6 +217,10 @@ class PoolAdmission(admission.SerialAdmission):
         result = {}
         from . import pool_refill
 
+        if self.book is not None:
+            self.book.member(self)
+            return self.book.rows(self.state, self.package, self.release_sha)
+
         for r in self.state.active():
             d = r["details"]
             scope = d["serial_claim"]
@@ -254,7 +264,7 @@ class PoolAdmission(admission.SerialAdmission):
         peers = {
             r["requested_job"]: r
             for s, r in self.peers().items()
-            if s != self.slot and r["details"]["run_id"] == job["run_id"]
+            if s != self.slot and r["repository"] == self.repo and r["details"]["run_id"] == job["run_id"]
         }
         cohort.live_job(pilot.api, route, job, workflow, self.package, peers=peers)
 
@@ -284,7 +294,8 @@ class PoolAdmission(admission.SerialAdmission):
             rel.sha(rel.canonical(self.plan)) == self.layout_hash, "capacity plan changed before reservation"
         )
         live = self.peers()
-        require(self.slot not in live and len(live) < min(4, len(self.plan["layout"])), "slot occupied")
+        maximum = 4 if self.book is not None else min(4, len(self.plan["layout"]))
+        require(self.slot not in live and len(live) < maximum, "slot occupied")
         snap = rel.observe("peers", *(f"{s}={r['id']}" for s, r in live.items()))
         self.check_slots(state, snap, live)
         self.budget = self.assess(live)
@@ -302,7 +313,9 @@ class PoolAdmission(admission.SerialAdmission):
             limits = [self.limit] + [r["details"]["memory_limit_bytes"] for r in live.values()]
         else:
             limits = [x["limit"] for x in self.plan["layout"]]
-        disk = schedule.require_budget(budget, limits, pilot.guest_disk_plan(self.route)[1], credit)
+        from .pool_slots import disk_extra
+
+        disk = schedule.require_budget(budget, limits, disk_extra(self.route, live.values()), credit)
         return budget, disk, set(live)
 
     def observe_vm(self, phase, resource):

@@ -107,6 +107,45 @@ that page and recheck it during the next inventory. Scan healthy statuses
 independently. Recheck older active runs that no longer appear in the
 recent results. Every hint still needs fresh proof before dispatch.
 
+## Continuous use of four slots
+
+The separately signed `continuous` policy requires all three original
+capacity proofs. It extends refill across independent ordinary attempts.
+It accepts four simultaneous slots and up to six open runs. Keep each run
+in its own repository, at its exact head and workflow revision. Schedule
+the component tier before composition. Preserve separate handling for
+auto-merge requests, original CI refs and auxiliary images.
+
+The single foreground coordinator writes one plan digest per physical
+slot. Forked workers compare that shared record with their selected
+release and their own exact job. They reconstruct each peer's plan
+from the ledger, check both durable claim keys, and match the live VM
+with its independent start record. Every admission repeats capacity
+checks. Price all starting workers and use the largest disk allowance
+present. When another large job would leave fewer slots available, use
+compatible smaller jobs to fill the pool. Start with the oldest runnable
+job when empty.
+
+While guests run, collect new work through the same exclusive coordinator.
+Verify the entire active set before committing a publication intent.
+Only the non-merging tier can publish during a stream. Verify the exact
+ref and permissions again and poll the read-only publication path during
+GitHub indexing. Never reuse a slot on worker exit alone. Verify the
+assignment and physical teardown, clear that one plan digest and admit
+another job without waiting for unrelated slots. Check all predecessors
+of an attempt before admitting its dependent jobs. Other registered
+runners must match a different controlled attempt. Preserve failures.
+
+If an auxiliary run is waiting, stop adding new ordinary runs after
+30 minutes and drain the current attempts. All guests must finish on
+shutdown. Unknown custody blocks reuse. The next coordinator starts from
+the durable claims and fresh GitHub inventory.
+
+The `occupancy` event counts workers including startup. Measure running
+guests separately using the four VM service cgroups. Use distinct
+GitHub runner IDs and overlapping job intervals for actual Actions
+concurrency. These three counts differ during boot and teardown.
+
 ## Recovery and evidence
 
 Select a single Platform follow-up blob per inventory. Keep the old

@@ -314,12 +314,14 @@ def terminal_check(api, route, aggregate):
     )
 
 
-def reconcile(api, route, run_id, package, *, terminal=False):
+def reconcile(api, route, run_id, package, *, terminal=False, stream=None):
     current, ready, roster = validation(api, route, run_id, package, terminal=terminal)
-    require(
-        not inventory(api, f"/repos/{route.repository}/actions/runners", "runners"),
-        "a repository runner remains",
-    )
+    registered = inventory(api, f"/repos/{route.repository}/actions/runners", "runners")
+    if stream is None:
+        require(not registered, "a repository runner remains")
+    else:
+        owners = stream.others(route, run_id)
+        require(all((r["name"], r["id"]) in owners for r in registered), "unknown repository runner")
     order = proof.pool_order if "pool" in package else proof.serial_order
     done = order(
         [
