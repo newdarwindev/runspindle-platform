@@ -45,6 +45,22 @@ hashes as product pins.
   These are dictionary-backed file, process and service adapters, not target
   binaries, OS services, or native install/uninstall tests.
 
+## Supplemental macOS metadata check
+
+On macOS arm64 with CPython 3.13.18, one focused test passed in both
+directions. For each of `darwin/arm64` and `darwin/amd64`, the same validator
+accepted a matching synthetic bundle, rejected a separately checksummed
+bundle for the other architecture with `wrong architecture or OS`, then
+accepted the original bundle unchanged. The fake adapter state stayed intact.
+
+These two cases are separate from the 23 Linux tests and seven mutations
+above. They exercise metadata validation only. No package was installed.
+Run the focused test from the repository root with the following command.
+
+```sh
+python3.13 -B -m unittest discover -s tests -p test_disposable_harness.py -k test_darwin_architecture_refusal_preserves_manifest -v
+```
+
 ## Still required for issue completion
 
 Select and record exact upstream versions, source revisions, artifact digests,
