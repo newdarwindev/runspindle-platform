@@ -114,22 +114,37 @@ class Inbox:
         # repository's changes. Protect the payload of all transport errors.
         hints, ready, issues, observations = [], [], [], {}
         try:
-            first, _, _ = self.page(repo, "per_page=50")
+            first, size, total = self.page(repo, "per_page=50")
             hints.extend(first)
+            if size < min(50, total):
+                self.cache.pop(f"/repos/{repo}/actions/runs?per_page=50", None)
+                issues.append(("recent", "IncompletePage"))
+                deep = True
+            elif total > size:
+                # A rerun may be older than the newest fifty pushes. Re-read
+                # active pages instead of dropping a previously observed hint.
+                recent = {(h.index, h.run) for h in first}
+                deep = deep or any(
+                    self.routes[h.index].repository == repo and (h.index, h.run) not in recent
+                    for h in self.queue
+                )
         except Exception as exc:
             issues.append(("recent", type(exc).__name__))
-        if deep and not issues:
+        retry = any(name == repo and source in (*ACTIVE, "recent") for name, source, _ in self.failures)
+        if (deep or retry) and (not issues or issues == [("recent", "IncompletePage")]):
             for status in ACTIVE:
                 try:
                     for page in range(1, 11):
-                        seq, size, total = self.page(repo, f"status={status}&per_page=100&page={page}")
+                        query = f"status={status}&per_page=100&page={page}"
+                        seq, size, total = self.page(repo, query)
                         hints.extend(seq)
+                        if size != min(100, total - (page - 1) * 100) or total > 1000:
+                            self.cache.pop(f"/repos/{repo}/actions/runs?{query}", None)
+                            raise ValueError("incomplete active queue")
                         if page * 100 >= total:
                             break
-                        require(size == 100 and total <= 1000, "incomplete active queue")
                 except Exception as exc:
                     issues.append((status, type(exc).__name__))
-                    break
         cfg = self.package["repos"].get(repo)
         if cfg:
             route = self.routes[self.by_repo[repo][cfg["workflow_id"]]]

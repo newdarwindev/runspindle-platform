@@ -247,18 +247,19 @@ class EvidenceTests(TestCase):
         state = Mock()
         recorded = {}
         state.get.side_effect = recorded.get
-        digest = release.sha(release.canonical({}))
+        package = {"pool": {}}
+        digest = release.sha(release.canonical(package))
         with patch.object(schedule, "bound_serial"), patch.object(schedule, "confirm") as confirm:
-            self.assertEqual(schedule.ceiling(state, {}), 2)
+            self.assertEqual(schedule.ceiling(state, package), 2)
             recorded[schedule.key(digest, 3)] = {"evidence": "later"}
-            self.assertEqual(schedule.ceiling(state, {}), 2)
+            self.assertEqual(schedule.ceiling(state, package), 2)
             confirm.assert_not_called()
             recorded[schedule.key(digest, 2)] = {"evidence": "prior"}
-            self.assertEqual(schedule.ceiling(state, {}), 4)
+            self.assertEqual(schedule.ceiling(state, package), 4)
             self.assertEqual(confirm.call_count, 2)
             confirm.side_effect = ValueError
             with self.assertRaises(ValueError):
-                schedule.ceiling(state, {})
+                schedule.ceiling(state, package)
 
     def test_failed_sibling_does_not_advance(self):
         bad = [report(0), report(1, conclusion="failure")]

@@ -62,6 +62,37 @@ is 2 GiB. Defer on memory or I/O pressure. Budget every full overlay plus
 overhead, a shared 24 GiB disk reserve and the 30 GiB root floor. Check the
 mounted filesystem and underlying thin pool separately at each reservation.
 
+## Reusing released slots
+
+Once the original two, three and four job trials succeed, a successor can
+bind their release digest and the digest of all three reports in the signed
+pool policy. Verify every report against its original job assignments,
+cgroup peaks, physical receipts and disposal records before enabling refill.
+The independent capacity verifier repeats this comparison at admission.
+Missing or changed evidence blocks the transition.
+
+Keep a group to one repository and workflow blob, at most four comparable
+PRs and at most sixteen already independent jobs. Each additional PR must
+target the same protected base, have auto-merge disabled, and pass the usual
+publication and source checks. Select it through its own exact ref and
+durable intent. Keep main, existing source refs and PRs with auto-merge
+enabled separate. All source checks run again in the worker and before
+listener startup. A later aggregate or a dependent partition requires a
+fresh group and verified prior results.
+
+When a worker exits, match its job, runner, wave, sealed stop and release
+record before reusing that slot. Continue to charge the other active and
+starting guests. Recheck all physical owners and available resources inside
+the locked reservation. A failed preflight can be deferred only if neither
+of its two claim keys, a reservation, nor a live resource exists for it.
+It contributes no result. A failed assigned job retains its actual GitHub
+conclusion. Stop admitting during a drain and wait for every worker.
+
+If a GitHub status page lists fewer runs than it advertises, invalidate
+that page and recheck it during the next inventory. Scan healthy statuses
+independently. Recheck older active runs that no longer appear in the
+recent results. Every hint still needs fresh proof before dispatch.
+
 ## Recovery and evidence
 
 Read `inventory`, `queue_change`, `pr_changed`, `wave`, `pickup`, `released`
@@ -78,6 +109,7 @@ decisions still apply. If the trial changed an owner the prior release held,
 issue a fresh signed reconciliation for the rollback source. Keep the newer
 records, previous activations and all protected logs intact.
 
-Run `tests/test_strix_pool.py` and `tests/test_strix_pool_claims.py`
+Run `tests/test_strix_pool.py`, `tests/test_strix_pool_claims.py`
+and `tests/test_strix_pool_refill.py`
 alongside the serial, queue, routing and image binding tests. A successful
 test suite alone cannot promote a slot.

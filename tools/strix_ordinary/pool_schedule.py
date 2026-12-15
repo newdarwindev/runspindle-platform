@@ -139,6 +139,17 @@ def confirm(state, report, level, digest):
 
 def ceiling(state, package):
     bound_serial(state, package)
+    prior = package["pool"].get("refill")
+    if prior is not None:
+        digest = prior["release"]
+        reports = [state.get(key(digest, level)) for level in range(2, 5)]
+        require(
+            digest != sha(canonical(package)) and all(reports) and sha(canonical(reports)) == prior["trials"],
+            "unproven capacity carryover",
+        )
+        for level, report in enumerate(reports, 2):
+            confirm(state, report, level, digest)
+        return 4
     digest = sha(canonical(package))
     for level in range(2, 5):
         report = state.get(key(digest, level))
@@ -149,6 +160,8 @@ def ceiling(state, package):
 
 
 def advance(state, package, records, log):
+    if package["pool"].get("refill") is not None:
+        return
     digest = sha(canonical(package))
     n = len(records)
     if n < 2 or state.get(key(digest, n)) is not None:

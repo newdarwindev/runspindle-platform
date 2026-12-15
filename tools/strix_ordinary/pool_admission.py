@@ -136,6 +136,12 @@ class PoolAdmission(admission.SerialAdmission):
             else pilot.STANDARD_GUEST_MEMORY_LIMIT
         )
         layout = plan["layout"]
+        self.layout_hash = rel.sha(rel.canonical(plan))
+        if "refill" in plan:
+            from . import pool_refill
+
+            pool_refill.member(self)
+            return
         require(
             type(slot) is int
             and 0 <= slot < len(layout)
@@ -149,7 +155,6 @@ class PoolAdmission(admission.SerialAdmission):
             and (self.ordinary or len(layout) == 1),
             "changed capacity plan",
         )
-        self.layout_hash = rel.sha(rel.canonical(plan))
 
     def scope(self):
         return super().scope() | dict(
@@ -187,13 +192,15 @@ class PoolAdmission(admission.SerialAdmission):
 
     def peers(self):
         result = {}
+        from . import pool_refill
+
         for r in self.state.active():
             d = r["details"]
             scope = d["serial_claim"]
             s = r["slot"]
             require(
                 type(s) is int
-                and 0 <= s < len(self.plan["layout"])
+                and 0 <= s < (4 if "refill" in self.plan else len(self.plan["layout"]))
                 and s not in result
                 and r["phase"] in ("reserved", "starting", "isolated", "registered", "cleaning")
                 and r["repository"] == self.repo
@@ -201,15 +208,25 @@ class PoolAdmission(admission.SerialAdmission):
                 and scope["wave"] == self.plan["wave"]
                 and scope["layout"] == self.layout_hash
                 and scope["workflow"] == self.workflow
-                and scope["run_id"] == self.identity["run_id"]
-                and scope["attempt"] == self.identity["attempt"]
-                and scope["head_sha"] == self.identity["head_sha"]
+                and scope["workflow_id"] == d["workflow_id"] == self.route.workflow_id
+                and scope["run_id"] == d["run_id"]
                 and scope["slot"] == s
                 and scope["limit"] == d["memory_limit_bytes"]
                 and scope["id"] == r["requested_job"]
-                and self.plan["layout"][s]
-                == dict(
-                    slot=s, job=scope["id"], label=scope["label"], name=scope["name"], limit=scope["limit"]
+                and (
+                    pool_refill.peer(self.plan, scope)
+                    if "refill" in self.plan
+                    else scope["run_id"] == self.identity["run_id"]
+                    and scope["attempt"] == self.identity["attempt"]
+                    and scope["head_sha"] == self.identity["head_sha"]
+                    and self.plan["layout"][s]
+                    == dict(
+                        slot=s,
+                        job=scope["id"],
+                        label=scope["label"],
+                        name=scope["name"],
+                        limit=scope["limit"],
+                    )
                 ),
                 "unexpected active guest",
             )
@@ -217,7 +234,11 @@ class PoolAdmission(admission.SerialAdmission):
         return result
 
     def exact(self, route, job, workflow):
-        peers = {r["requested_job"]: r for s, r in self.peers().items() if s != self.slot}
+        peers = {
+            r["requested_job"]: r
+            for s, r in self.peers().items()
+            if s != self.slot and r["details"]["run_id"] == job["run_id"]
+        }
         cohort.live_job(pilot.api, route, job, workflow, self.package, peers=peers)
 
     def check_peer(self, row, current, slot):
@@ -246,7 +267,7 @@ class PoolAdmission(admission.SerialAdmission):
             rel.sha(rel.canonical(self.plan)) == self.layout_hash, "capacity plan changed before reservation"
         )
         live = self.peers()
-        require(self.slot not in live and len(live) < len(self.plan["layout"]), "slot occupied")
+        require(self.slot not in live and len(live) < min(4, len(self.plan["layout"])), "slot occupied")
         snap = rel.observe("peers", *(f"{s}={r['id']}" for s, r in live.items()))
         self.check_slots(state, snap, live)
         self.budget = self.assess(live)
@@ -257,9 +278,14 @@ class PoolAdmission(admission.SerialAdmission):
         schedule.pressure()
         credit = sum(memory(s, r["details"]["memory_limit_bytes"]) for s, r in live.items())
         budget = pilot.observe_capacity(rel.STATE, storage_identity)
-        disk = schedule.require_budget(
-            budget, [x["limit"] for x in self.plan["layout"]], pilot.guest_disk_plan(self.route)[1], credit
-        )
+        if "refill" in self.plan:
+            from . import pool_refill
+
+            pool_refill.member(self)
+            limits = [self.limit] + [r["details"]["memory_limit_bytes"] for r in live.values()]
+        else:
+            limits = [x["limit"] for x in self.plan["layout"]]
+        disk = schedule.require_budget(budget, limits, pilot.guest_disk_plan(self.route)[1], credit)
         return budget, disk, set(live)
 
     def observe_vm(self, phase, resource):

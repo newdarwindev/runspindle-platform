@@ -12,10 +12,17 @@ from .release import require
 def execute(package, route, job, workflow, plan, slot, barrier):
     from .supervisor import launch
 
+    guard = None
     try:
         guard = PoolAdmission(route, job, workflow, plan, slot, barrier)
         require(guard.package == package, "selected release changed")
         launch(route, job, package, guard)
+    except Exception:
+        # The parent must independently check the ledger for both claims and
+        # the resource before treating an unreserved job as deferred.
+        if guard is not None and guard.reservation_id is None and "refill" in plan:
+            raise SystemExit(75) from None
+        raise
     finally:
         # A peer that fails before reaching registration must not strand an
         # independent job, even if that job has not reached the barrier yet.
@@ -45,10 +52,15 @@ def verify_done(package, route, job, workflow, exitcode, plan, slot):
     )
     pins = package["pins"] if pilot.is_shared_validation_route(route) else None
     result = proof.teardown(route, live, workflow, pins, package=package, allow_failure=True)
+    if "refill" in plan:
+        (entry,) = [item for item in plan["layout"] if item["job"] == job["id"]]
+    else:
+        entry = plan["layout"][slot]
     require(
         result["slot"] == slot
         and result["wave"] == plan["wave"]
-        and result["limit"] == plan["layout"][slot]["limit"],
+        and result["limit"] == entry["limit"]
+        and entry["job"] == job["id"],
         "slot or wave receipt changed",
     )
     return result
@@ -63,6 +75,10 @@ def dispatch(coordinator, state, route, jobs, workflow, log, capacity):
     require(
         not inventory(pilot.api, f"/repos/{route.repository}/actions/runners", "runners"), "unexpected runner"
     )
+    if package["pool"].get("refill") and coordinator.tether_done and pilot.is_shared_validation_route(route):
+        from . import pool_refill
+
+        return pool_refill.dispatch(coordinator, state, route, jobs, workflow, log)
     chosen, plan = schedule.plan(state, package, route, jobs, workflow)
     if pilot.github_rate_limit_delay(0, reserve=520 + 130 * len(chosen)):
         raise pilot.GitHubRateLimited("reserve per active worker")

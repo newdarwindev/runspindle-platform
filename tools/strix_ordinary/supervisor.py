@@ -352,7 +352,7 @@ class Coordinator:
         now = time.monotonic()
         self.recheck = {key: value for key, value in self.recheck.items() if value > now}
         trial = None
-        if "pool" in self.package:
+        if "pool" in self.package and not self.package["pool"].get("refill"):
             from . import pool_schedule
 
             digest = rel.sha(rel.canonical(self.package))

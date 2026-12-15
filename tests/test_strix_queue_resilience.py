@@ -72,6 +72,46 @@ class InboundTests(TestCase):
         self.clock = 51
         self.assertEqual([r.run for r in box.available(0, {(0, 13): 50})], [13, 14, 9])
 
+    def test_short_status_page_does_not_hide_the_next_status_and_is_refetched(self):
+        reads = []
+
+        def read(path, tag):
+            if CORE.repository in path and "status=queued" in path:
+                reads.append(tag)
+                if not self.clock:
+                    return dict(total_count=1, workflow_runs=[]), '"short"'
+                return listing(run(CORE, 16)), '"ok"'
+            if CORE.repository in path and "status=in_progress" in path:
+                return listing(run(CORE, 19, status="in_progress")), None
+            return listing(), None
+
+        box = self.reader(read)
+        box.sample()
+        self.assertIn((CORE.repository, "queued", "ValueError"), box.failures)
+        self.assertEqual([h.run for h in box.queue], [19])
+        self.clock = 55
+        box.sample()
+        self.assertEqual(reads, [None, None])
+        self.assertEqual([h.run for h in box.queue], [16, 19])
+        self.assertFalse(box.failures)
+
+    def test_older_active_run_is_revalidated_between_deep_scans(self):
+        def read(path, tag):
+            if CORE.repository in path:
+                if "per_page=50" in path:
+                    return dict(
+                        total_count=93,
+                        workflow_runs=[run(CORE, n + 100, status="completed") for n in range(50)],
+                    ), None
+                if "status=queued" in path and self.clock < 100:
+                    return listing(run(CORE, 6)), None
+            return listing(), None
+
+        box = self.reader(read)
+        for self.clock in [0, 55, 110]:
+            box.sample()
+            self.assertEqual([h.run for h in box.queue], [6] if self.clock < 100 else [])
+
     def test_conditionals_revalidate_and_supersede_old_queue(self):
         def read(path, tag):
             if self.clock == 0:
