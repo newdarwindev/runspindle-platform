@@ -25,10 +25,15 @@ class EntryTests(TestCase):
         entry = runpy.run_path(pool_host.__file__)["main"]
         self.assertFalse(entry.__globals__["__package__"])
         identity = "1" * 32
-        sha = "0" * 40
+        sha = {
+            "runspindle-core": "744358f5cf2653f7bb39d38323b9331271967e7d",
+            "runspindle-browser": "ef7080f2f8d334f5e9353e06fe187afd8e1065b1",
+            "runspindle-console": "dcd890f5ade00e4c9a77cf511d6cedac38303597",
+            "runspindle-tether": "ad80e49b7eb14a02eb57bfc1e554b92f58c0203a",
+        }[repo]
         package = dict(
             image=rel.IMAGE,
-            pool=dict(continuous=dict(small_mib=2048, core_build_mib=6400)),
+            pool=dict(continuous=dict(small_mib=1856, core_build_mib=6400, compact_mib=1600, build_mib=3584)),
             repos={"newdarwindev/" + repo: dict(workflow_id=7, workflows={sha: dict(jobs=[name])})},
         )
         c = dict(
@@ -96,8 +101,9 @@ class EntryTests(TestCase):
         for args in [
             (0, 6400, "runspindle-core", "rust"),
             (1, 6400, "runspindle-core", "auth_2"),
-            (2, 2048, "runspindle-browser", "quality"),
-            (3, 2048, "runspindle-console", "mutation_1"),
+            (2, 1856, "runspindle-browser", "quality"),
+            (3, 1600, "runspindle-console", "mutation_1"),
+            (1, 3584, "runspindle-tether", "quality"),
         ]:
             with self.subTest(args=args):
                 self.exercise(*args)
@@ -112,7 +118,15 @@ class EntryTests(TestCase):
             dict(limit=3072 << 20),
         ]:
             with self.subTest(change=change), self.assertRaises(ValueError):
-                self.exercise(3, 2048, "runspindle-browser", "quality", change=change)
+                self.exercise(3, 1856, "runspindle-browser", "quality", change=change)
+        for slot, mib, repo, name in [
+            (0, 1600, "runspindle-browser", "quality"),
+            (2, 1856, "runspindle-core", "auth_2"),
+            (3, 3584, "runspindle-tether", "quality"),
+            (0, 3584, "runspindle-console", "quality"),
+        ]:
+            with self.assertRaises(ValueError):
+                self.exercise(slot, mib, repo, name)
         for slot, repo in [(3, "runspindle-core"), (0, "runspindle-tether")]:
             with self.assertRaises(ValueError):
                 self.exercise(slot, 6400, repo, "rust")

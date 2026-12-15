@@ -9,7 +9,7 @@ import uuid
 from tools import strix_pilot as pilot
 from . import release as rel, proof
 from .release import sha, canonical, require
-from .pool_transition import authorized, CORE_BUILD_MIB, SMALL_MIB
+from .pool_transition import authorized, CORE_BUILD_MIB, SMALL_MIB, COMPACT_MIB, BUILD_MIB
 from .witness import STORE, check_stop
 
 
@@ -199,14 +199,36 @@ def pressure():
 
 
 SMALL_LIMIT = SMALL_MIB << 20
+COMPACT_LIMIT = COMPACT_MIB << 20
+BUILD_LIMIT = BUILD_MIB << 20
 CORE_BUILD_LIMIT = CORE_BUILD_MIB << 20
 
 
 def continuous_limit(route, job, workflow):
-    """Keep the chosen VM RAM and vCPU count. Budget the enforced cgroup limit."""
+    """Only an exact measured workflow and job can use a reduced ceiling."""
     prior = pilot.mixed_job_memory(route, job, workflow)
+    key = (route.repository, workflow)
     if prior == pilot.MIXED_SLIM_LIMIT:
+        # The signed legacy sizing table above already checks the exact
+        # repository, blob and job. Never infer a mutation profile by prefix.
+        if job["name"] == "validation / strix-linux-x64" or (
+            route.repository
+            in (
+                "newdarwindev/runspindle-refinery",
+                "newdarwindev/runspindle-console",
+                "newdarwindev/runspindle-platform",
+            )
+            and job["name"] in {f"validation / mutation_{n}" for n in (1, 2, 4)}
+        ):
+            return COMPACT_LIMIT
         return SMALL_LIMIT
+    if prior == pilot.MIXED_MEDIUM_LIMIT and key in {
+        ("newdarwindev/runspindle-host", "244fc947a89a5fe03e04bc1a761842647da24148"),
+        ("newdarwindev/runspindle-platform", "a51298381a2e33978053017b4124b808c8921f7b"),
+        ("newdarwindev/runspindle-platform", "8172c1ec7f9c028c8f1281d7756541a17982f911"),
+        ("newdarwindev/runspindle-tether", "ad80e49b7eb14a02eb57bfc1e554b92f58c0203a"),
+    }:
+        return BUILD_LIMIT
     if (
         route.repository == "newdarwindev/runspindle-core"
         and workflow
@@ -237,6 +259,8 @@ def require_budget(budget, limits, disk_extra, credit=0):
                 pilot.MIXED_SLIM_LIMIT,
                 pilot.STANDARD_GUEST_MEMORY_LIMIT,
                 SMALL_LIMIT,
+                COMPACT_LIMIT,
+                BUILD_LIMIT,
                 CORE_BUILD_LIMIT,
             )
             for x in limits

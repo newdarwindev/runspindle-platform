@@ -185,8 +185,10 @@ class HostInventory(TestCase):
             filesystem_free=150 * gib,
             pool_metadata_percent=5,
         )
-        self.assertEqual(budget["available_memory"], 4 * gib)
-        pool_schedule.require_budget(budget, [pool_schedule.SMALL_LIMIT], 0)
+        self.assertEqual(budget["available_memory"], 3648 << 20)
+        pool_schedule.require_budget(budget, [pool_schedule.COMPACT_LIMIT], 0)
+        with self.assertRaises(pilot.CapacityUnavailable):
+            pool_schedule.require_budget(budget, [pool_schedule.SMALL_LIMIT], 0)
         with self.assertRaises(pilot.CapacityUnavailable):
             pool_schedule.require_budget(budget, [pool_schedule.CORE_BUILD_LIMIT], 0)
         with self.assertRaises(pilot.CapacityUnavailable):

@@ -28,9 +28,9 @@ PLATFORM_ROUTE = route("runspindle-platform", PLATFORM)
 
 class CapacityTests(TestCase):
     def test_exact_ceiling_keeps_full_host_reserve_even_after_credit(self):
-        limits = [6400 << 20] * 2 + [2048 << 20] * 2
+        limits = [6400 << 20] * 2 + [1856 << 20] * 2
         for charged in (0, 2 << 30, 7 << 30, 11 << 30):
-            need = (18944 << 20) - charged
+            need = (18560 << 20) - charged
             self.assertEqual(
                 schedule.require_budget(budget(available_memory=need), limits, 0, charged), 124 << 30
             )
@@ -39,20 +39,42 @@ class CapacityTests(TestCase):
         with self.assertRaises(pilot.CapacityUnavailable):
             schedule.require_budget(budget(available_memory=20 << 30), [7168 << 20] * 2 + [2304 << 20] * 2, 0)
 
+    def test_price_four_mixed_jobs_at_the_exact_boundary(self):
+        limits = [1856 << 20, 1856 << 20, 1600 << 20, 1600 << 20]
+        for charged in (0, 1551 << 20, 4231 << 20):
+            amount = (8960 << 20) - charged
+            self.assertEqual(
+                schedule.require_budget(budget(available_memory=amount), limits, 0, charged), 124 << 30
+            )
+            with self.assertRaises(pilot.CapacityUnavailable):
+                schedule.require_budget(budget(available_memory=amount - 1), limits, 0, charged)
+        with self.assertRaises(ValueError):
+            schedule.require_budget(budget(), [1408 << 20], 0)
+
+    def test_compact_jobs_and_builds_are_bound_to_the_exact_partition(self):
+        self.assertEqual(schedule.continuous_limit(PLATFORM_ROUTE, job("mutation_2"), PLATFORM), 1600 << 20)
+        self.assertEqual(schedule.continuous_limit(PLATFORM_ROUTE, job("component"), PLATFORM), 3584 << 20)
+        self.assertEqual(schedule.continuous_limit(CORE_ROUTE, job("mutation_2"), CORE), 6400 << 20)
+        for task in ("component", "mutation_2", "strix-linux-x64"):
+            self.assertEqual(schedule.continuous_limit(PLATFORM_ROUTE, job(task), "0" * 40), 7168 << 20)
+            self.assertEqual(schedule.continuous_limit(CORE_ROUTE, job(task), PLATFORM), 7168 << 20)
+        with self.assertRaises(ValueError):
+            pool_slots.plan("d" * 32, 3, PLATFORM_ROUTE, PLATFORM, job("component"))
+
     def test_sized_core_needs_exact_route_and_name(self):
         heavy = job("auth_4")
         self.assertEqual(schedule.continuous_limit(CORE_ROUTE, heavy, CORE), 6400 << 20)
         self.assertEqual(schedule.continuous_limit(CORE_ROUTE, heavy, "a" * 40), 7168 << 20)
         self.assertEqual(schedule.continuous_limit(PLATFORM_ROUTE, heavy, CORE), 7168 << 20)
         self.assertEqual(schedule.continuous_limit(CORE_ROUTE, job("auth_6"), CORE), 7168 << 20)
-        self.assertEqual(schedule.continuous_limit(CORE_ROUTE, job("quality"), CORE), 2048 << 20)
+        self.assertEqual(schedule.continuous_limit(CORE_ROUTE, job("quality"), CORE), 1856 << 20)
         with self.assertRaises(ValueError):
             pool_slots.plan("a" * 32, 3, CORE_ROUTE, CORE, heavy)
         self.assertEqual(
             pool_slots.plan("a" * 32, 0, CORE_ROUTE, CORE, heavy)["layout"][0]["limit"], 6400 << 20
         )
 
-    def test_unchanged_guest_inputs_and_isolation(self):
+    def test_guest_profiles_preserve_isolation(self):
         self.assertEqual(rel.sha(Path(host_helper.__file__).read_bytes()), transition.HELPER)
         with (
             TemporaryDirectory() as name,
@@ -67,9 +89,11 @@ class CapacityTests(TestCase):
             patch.object(host_helper.os, "chown"),
             patch.object(host_helper, "run") as run,
         ):
-            for slot, prior, new, old, cap in [
-                (0, "ordinary", "core-build", "7G", "6400M"),
-                (3, "slim", "small", "2304M", "2048M"),
+            for slot, prior, new, old, cap, ram in [
+                (0, "ordinary", "core-build", "7G", "6400M", "6144"),
+                (1, "medium", "build", "4608M", "3584M", "3328"),
+                (2, "slim", "small", "2304M", "1856M", "1664"),
+                (3, "slim", "compact", "2304M", "1600M", "1408"),
             ]:
                 folder = Path(name) / "slots" / str(slot)
                 folder.mkdir(parents=True)
@@ -79,10 +103,10 @@ class CapacityTests(TestCase):
                 args = run.call_args.args
                 self.assertIn("MemoryMax=" + old, args)
                 host_helper.start(slot, "a" * 32, profile=new)
-                self.assertEqual(
-                    run.call_args.args,
-                    tuple(("MemoryMax=" + cap if x == "MemoryMax=" + old else x) for x in args),
-                )
+                expected = list(args)
+                expected[expected.index("MemoryMax=" + old)] = "MemoryMax=" + cap
+                expected[expected.index("-m") + 1] = ram
+                self.assertEqual(run.call_args.args, tuple(expected))
             with self.assertRaises(RuntimeError):
                 host_helper.start(3, "a" * 32, profile="core-build")
 
@@ -152,7 +176,7 @@ class CapacityTests(TestCase):
 
     def test_lookahead_and_fairness_when_identical_repositories_share_registration(self):
         g = sample()
-        g.workers = {i: Obj(route=CORE_ROUTE, limit=2048 << 20) for i in range(4)}
+        g.workers = {i: Obj(route=CORE_ROUTE, limit=1856 << 20) for i in range(4)}
         g.waiting = [(CORE_ROUTE, job("auth_1", k), CORE) for k in range(12)]
         self.assertTrue(g.needs_work())
         g.waiting = [(CORE_ROUTE, job("component"), CORE), (PLATFORM_ROUTE, job("quality", 1), PLATFORM)]

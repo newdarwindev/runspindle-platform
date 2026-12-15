@@ -69,7 +69,7 @@ def preference(waiting, workers):
     return sorted(positions, key=rank) if workers else list(positions)
 
 
-def pick(waiting, workers, budget, credit):
+def pick(waiting, workers, budget, credit, *, oldest=False):
     # Long jobs are useful on flexible slots. Keep slot three available for
     # small profiles. Prefer older runs and finish their dependency checks.
     free = set(range(4)) - set(workers)
@@ -81,7 +81,17 @@ def pick(waiting, workers, budget, credit):
     ]
     smallest = sorted(profiles)
     best, width = None, 0
-    for index in preference(waiting, workers):
+    if oldest and profiles:
+        # Bound bypasses. Drain for an older job only when a fresh observation
+        # suggests it can run alone. No predicted credit enters the launch.
+        value, overlay, _ = profiles[0]
+        try:
+            schedule.require_budget(
+                budget | {"available_memory": budget["available_memory"] + credit}, [value], overlay
+            )
+        except pilot.CapacityUnavailable:
+            oldest = False
+    for index in [0] if oldest and profiles else preference(waiting, workers):
         limit, disk, pos = profiles[index]
         usable = [s for s in sorted(free) if refill.permitted(s, limit)]
         if not usable:
@@ -93,8 +103,8 @@ def pick(waiting, workers, budget, credit):
         except pilot.CapacityUnavailable:
             continue
         slot = 3 if 3 in usable else usable[0]
-        # Avoid a second large job crowding out multiple ready small jobs.
-        # Keep the first available job on an empty pool to bound starvation.
+        # Maximize the number of independent jobs that fit, even at startup.
+        # FIFO breaks equal-width ties when no workers are running.
         left = free - {slot}
         for value, overlay, other in smallest:
             if not left:
@@ -113,7 +123,7 @@ def pick(waiting, workers, budget, credit):
             left.remove(3 if 3 in choices else choices[0])
         if len(proposed) > width:
             best, width = (pos, slot, limit), len(proposed)
-        if width == 4 or not workers:
+        if width == 4:
             break
     return best
 
@@ -138,6 +148,7 @@ class Stream:
         self.credit = 0
         self.composition = None
         self.last_report = None
+        self.skipped = 0
 
     def compatible(self, route):
         return (
@@ -322,8 +333,8 @@ class Stream:
             return True
         return False
 
-    def supply(self):
-        """Open at most one new run per iteration. Ready work always has priority."""
+    def supply(self, *, queued_only=False):
+        """Open at most one new run per iteration. Prefetch only existing runs."""
         from .supervisor import rank
 
         now = time.monotonic()
@@ -346,6 +357,8 @@ class Stream:
             self.check(route, hint.run, hint.head, hint.attempt)
             return True
 
+        if queued_only:
+            return False
         for route, row in sorted(self.owner.inbox.heads, key=lambda pair: rank(*pair)):
             if not self.compatible(route) or row["autoMergeRequest"] is not None:
                 continue
@@ -403,7 +416,7 @@ class Stream:
                     except FileNotFoundError:
                         continue
             budget = pilot.observe_capacity(rel.STATE, storage_identity)
-            return pick(self.waiting, self.workers, budget, credit)
+            return pick(self.waiting, self.workers, budget, credit, oldest=self.skipped >= 6)
         except pilot.CapacityUnavailable:
             return None
 
@@ -425,6 +438,7 @@ class Stream:
         self.book.publish(spec)
         child.start()
         self.workers[slot] = Worker(child, route, j, workflow, spec, limit)
+        self.skipped = self.skipped + 1 if index else 0
         del self.waiting[index]
         self.admitted.add(j["id"])
         self.log(
@@ -486,6 +500,26 @@ class Stream:
                 runs=snapshot[2],
                 wave=self.book.wave,
             )
+
+    def prefetch(self):
+        # An initial Core run can have nine builds and no small jobs. Look
+        # across a bounded number of already queued runs before committing
+        # the first slot. Never publish another head during this lookahead.
+        until = time.monotonic() + 12
+        for _ in range(5):
+            ready = [
+                r.repository
+                for r, j, w in self.waiting
+                if schedule.continuous_limit(r, j, w) <= schedule.SMALL_LIMIT
+            ]
+            if (
+                self.owner.stopping.is_set()
+                or time.monotonic() >= until
+                or (len(ready) >= 4 and len(set(ready)) >= 2)
+                or pilot.github_rate_limit_delay(0, reserve=1200)
+                or not self.supply(queued_only=True)
+            ):
+                return
 
     def loop(self):
         idle_since = None
@@ -556,6 +590,7 @@ class Stream:
         self.composition = root(route)
         self.add(route, jobs, workflow)
         try:
+            self.prefetch()
             self.loop()
         finally:
             # Never abandon a worker on SIGTERM, unavailable API or a bad hint.

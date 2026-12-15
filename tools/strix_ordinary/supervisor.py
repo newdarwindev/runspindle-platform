@@ -54,9 +54,9 @@ def discovery_floor(package):
     # Discovery is allowed if one small VM could fit. Admission still charges
     # each selected VM's full limit plus the reserve, including during refill.
     if package and "host_guests" in package and package.get("pool", {}).get("continuous"):
-        from .pool_schedule import SMALL_LIMIT
+        from .pool_schedule import COMPACT_LIMIT
 
-        return SMALL_LIMIT + pilot.PARALLEL_HOST_MEMORY_RESERVE
+        return COMPACT_LIMIT + pilot.PARALLEL_HOST_MEMORY_RESERVE
     return 9 * pilot.GIB
 
 

@@ -82,15 +82,25 @@ is 2 GiB. Defer on memory or I/O pressure. Budget every full overlay plus
 overhead, a shared 24 GiB disk reserve and the 30 GiB root floor. Check the
 mounted filesystem and underlying thin pool separately at each reservation.
 
-The continuous scheduler has two additional signed cgroup limits. The
-1,792 MiB two-vCPU guest has a 2,048 MiB ceiling. For measured Core Rust,
-auth and mutation jobs the 6,144 MiB four-vCPU guest has a 6,400 MiB
-ceiling. Only workflow revisions `744358f5cf2653f7bb39d38323b9331271967e7d`
-and `df2d28230a3388c4b7e8e007f080551bfbfcd9cb` qualify for that Core
-profile. Both limits include 256 MiB for QEMU. A pair of each requires
-18,944 MiB including the host reserve. Enforce and read back the actual
+The signed continuous policy version 2 uses the following measured
+profiles. The host helper repeats the workflow and job lookup before
+starting the guest. A match on the job name alone cannot reduce a limit.
+
+| Profile | Guest MiB | Cgroup MiB | vCPUs | Eligible workload |
+| --- | ---: | ---: | ---: | --- |
+| compact | 1,408 | 1,600 | 2 | Measured slim aggregates and specific Console, Refinery and Platform mutations |
+| small | 1,664 | 1,856 | 2 | Other measured slim validations |
+| build | 3,328 | 3,584 | 4 | Exact measured medium Host, Platform and Tether partitions |
+| core-build | 6,144 | 6,400 | 4 | Measured Core Rust, auth and mutation jobs |
+
+Only workflow revisions `744358f5cf2653f7bb39d38323b9331271967e7d`
+and `df2d28230a3388c4b7e8e007f080551bfbfcd9cb` qualify for the Core
+build profile. Keep all legacy and auxiliary limits unchanged. Two
+compact and two small guests require 8,960 MiB including the host reserve.
+Four small guests require 9,472 MiB. Enforce and read back the actual
 limits at boot. The helper test compares the entire launch command for
-each pair of profiles, including isolation flags.
+each pair of profiles, including isolation flags. Any proposed increase
+in parallelism still needs overlapping Actions intervals and teardown proof.
 
 ## Reusing released slots
 
@@ -153,8 +163,12 @@ from the ledger, check both durable claim keys, and match the live VM
 with its independent start record. Every admission repeats capacity
 checks. Price all starting workers and use the largest disk allowance
 present. When another large job would leave fewer slots available, use
-compatible smaller jobs to fill the pool. Start with the oldest runnable
-job when empty.
+compatible smaller jobs to fill the pool. At startup, look ahead across
+up to five more queued runs for at most 12 seconds between reads within
+the same tier. This step cannot publish new heads. Maximize the number
+of jobs that fit and use FIFO to break ties on an empty pool. After six
+bypasses give the first job priority and allow the pool to drain for it
+when it could run alone. Repeat all capacity checks before reservation.
 
 While guests run, collect new work through the same exclusive coordinator.
 Verify the entire active set before committing a publication intent.

@@ -12,7 +12,16 @@ import sys
 
 BASE = Path(__file__).resolve().parents[2]
 SUPPORT = Path("/opt/runspindle-fleet/tools")
-PROFILES = {7168: "ordinary", 4608: "medium", 3072: "light", 2304: "slim", 6400: "core-build", 2048: "small"}
+PROFILES = {
+    7168: "ordinary",
+    4608: "medium",
+    3072: "light",
+    2304: "slim",
+    6400: "core-build",
+    1856: "small",
+    1600: "compact",
+    3584: "build",
+}
 
 
 def check(ok):
@@ -66,7 +75,7 @@ def profile(row, slot, identity, digest):
         and scope["limit"] == limit
         and d["isolated_direct_pilot"] is True
         and d["direct_batch"] is None
-        and (slot < 3 or result in ("slim", "light", "small"))
+        and (slot < 3 or result in ("slim", "light", "small", "compact"))
     )
     return result
 
@@ -77,8 +86,10 @@ def bound_profile(row, slot, identity, package):
     from tools.strix_ordinary import release as rel
 
     selected = profile(row, slot, identity, rel.sha(rel.canonical(package)))
-    if selected in ("core-build", "small"):
-        from tools.strix_ordinary.pool_transition import CORE_BUILD_MIB, SMALL_MIB
+    if selected in ("core-build", "small", "build", "compact"):
+        from types import SimpleNamespace
+        from tools.strix_ordinary.pool_schedule import continuous_limit
+        from tools.strix_ordinary.pool_transition import CORE_BUILD_MIB, SMALL_MIB, COMPACT_MIB, BUILD_MIB
 
         sizing = package["pool"]["continuous"]
         claim = row["details"]["serial_claim"]
@@ -87,6 +98,9 @@ def bound_profile(row, slot, identity, package):
         check(
             sizing["core_build_mib"] == CORE_BUILD_MIB
             and sizing["small_mib"] == SMALL_MIB
+            and sizing["compact_mib"] == COMPACT_MIB
+            and sizing["build_mib"] == BUILD_MIB
+            and continuous_limit(SimpleNamespace(repository=repo), claim, claim["workflow"]) == claim["limit"]
             and (selected != "core-build" or repo == "newdarwindev/runspindle-core")
             and claim["repository"] == row["repository"]
             and claim["name"].startswith("validation / ")

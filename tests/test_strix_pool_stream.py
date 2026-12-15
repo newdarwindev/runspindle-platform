@@ -278,6 +278,41 @@ class SchedulingTests(TestCase):
         self.assertEqual((1, 3, SLIM), stream.pick(ready, workers, budget(), 0))
         self.assertEqual((0, 0, schedule.CORE_BUILD_LIMIT), stream.pick(ready, {}, budget(), 0))
 
+    def test_fill_four_from_cold_start_then_bound_large_job_bypasses(self):
+        ready = [(CORE_ROUTE, sibling("rust", 1, 8), CORE)]
+        ready.extend((PLATFORM_ROUTE, sibling("quality", k, k), PLATFORM) for k in range(10, 14))
+        exact = budget(available_memory=9472 << 20)
+        self.assertEqual(stream.pick(ready, {}, exact, 0), (1, 3, SLIM))
+        self.assertEqual(stream.pick(ready, {}, exact, 0, oldest=True), (0, 0, schedule.CORE_BUILD_LIMIT))
+        workers = {3: Obj(route=PLATFORM_ROUTE, limit=SLIM)}
+        partial = budget(available_memory=8000 << 20)
+        self.assertIsNone(stream.pick(ready, workers, partial, 1472 << 20, oldest=True))
+        self.assertEqual(stream.pick(ready, workers, partial, 1472 << 20), (1, 0, SLIM))
+        # If the oldest job cannot run even after a drain, keep taking smaller work.
+        self.assertEqual(stream.pick(ready, workers, partial, 0, oldest=True), (1, 0, SLIM))
+
+    def test_startup_lookahead_is_bounded_and_never_publishes(self):
+        g = sample()
+        g.owner.submit = Mock()
+        g.owner.inbox.heads = [
+            (CORE_ROUTE, dict(headRefOid="c" * 40, number=21, baseRefOid="d" * 40, autoMergeRequest=None))
+        ]
+        with patch.object(pilot, "github_rate_limit_delay", return_value=0):
+            g.prefetch()
+            g.owner.submit.assert_not_called()
+            with patch.object(g, "supply", return_value=True) as supply:
+                g.prefetch()
+                self.assertEqual(supply.call_count, 5)
+                self.assertTrue(all(call.kwargs == {"queued_only": True} for call in supply.call_args_list))
+                g.owner.stopping.set()
+                g.prefetch()
+                self.assertEqual(supply.call_count, 5)
+        with patch.object(g, "supply") as supply:
+            g.owner.stopping.clear()
+            with patch.object(pilot, "github_rate_limit_delay", return_value=30):
+                g.prefetch()
+            supply.assert_not_called()
+
     def test_failure_does_not_permit_slot_reuse(self):
         g = sample()
         j = sibling("quality", 1, 9)
@@ -343,7 +378,15 @@ class SchedulingTests(TestCase):
             transition=dict(scope=transition.SCOPE, version=3, pool_sha256=rel.sha(rel.canonical(policy))),
         )
         self.assertTrue(transition.authorized(pkg))
-        for field, value in (("slots", 5), ("ordinary", False), ("runs", 7), ("version", 2)):
+        for field, value in (
+            ("slots", 5),
+            ("ordinary", False),
+            ("runs", 7),
+            ("version", 1),
+            ("compact_mib", 1500),
+            ("small_mib", 1600),
+            ("build_mib", 3072),
+        ):
             changed = deepcopy(pkg)
             changed["pool"]["continuous"][field] = value
             changed["transition"]["pool_sha256"] = rel.sha(rel.canonical(changed["pool"]))
