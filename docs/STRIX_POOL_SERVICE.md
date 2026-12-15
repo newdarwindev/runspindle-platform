@@ -25,7 +25,7 @@ method for an explicit slot. Mixed legacy enablement flags remain off.
 
 Use `--staged-inspect` to compare the inactive release with live Core
 results and the original reservation and teardown evidence. Apply the
-network only offline through the existing system network unit. Its
+network through the existing system network unit with all CI guests stopped. Its
 `pool_network.py` entry point takes exclusive custody and refuses an occupied
 slot. The dispatcher only verifies that topology. The selected `--check`
 requires all the dedicated interfaces, service accounts, proxies and canaries.
@@ -39,8 +39,32 @@ The runtime observer double-checks each separate desktop VM against the exact
 unit, user and group IDs, cgroup membership, service invocation, QEMU binary,
 argument digest and both media identities. A missing or changed binding for
 a running guest prevents admission. Host runner processes remain prohibited.
-The release, image and network handoff still require every guest to be down.
 The runtime observation cannot issue a start, stop or writer receipt.
+Image maintenance and general release changes still require every guest to be down.
+
+The network service may restore its four dedicated TAPs while verified
+desktop guests are running. It repeats the signed runtime checks before
+and after setup. The boot, slot owners, desktop PIDs, service invocations
+and process and cgroup identities must remain stable. Every CI slot must
+be empty and released in the ledger. A guest outside the signed inventory,
+an unknown TAP owner, a leftover disk or a live listener still blocks startup.
+Releases without a desktop inventory require an empty host.
+
+For a network-only repair with desktops online, bind the signed
+`network_predecessor` to the current release digest and its rollback
+record. The inactive release's `--staged-inspect` uses an independent
+read-only observer. It verifies both signatures, the measured network and
+inspection code, unchanged routes, physical owners, guest media, commands,
+capacity policy, host helper and image. A reviewed desktop unit revision
+requires a new exact digest. Ordinary staging keeps the empty-host check.
+Verify all desktops again after network setup and use `--check` before
+starting the dispatcher.
+
+If a shutdown interrupted an assignment, first reconcile its actual
+GitHub conclusion, registration absence, original claim, host boot,
+PID 1 invocation and stop event. Verify disposal, archive custody and
+image release before reusing the slot. An absent process by itself does
+not establish a clean stop. Preserve failed job results.
 
 With this policy, queue discovery needs room for the smallest approved
 guest plus the host reserve. A worker still has to fit its own profile and
@@ -49,8 +73,8 @@ consume host memory and never count as fleet credit. The read-only
 `strix-ci-slots --json` view is suitable for the continuous Conky panel.
 It distinguishes live cgroups from recent matching Actions assignments.
 
-Run `tests/test_strix_host_inventory.py` for identity, media, process,
-turnover, strict offline and memory admission cases.
+Run `PYTHONPATH=.:tools python3 -B -m unittest discover -s tests -p 'test_strix*.py'`
+for the host inventory, network handoff, startup and admission checks.
 
 ## Load trials
 

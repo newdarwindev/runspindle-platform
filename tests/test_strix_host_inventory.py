@@ -8,7 +8,14 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from tools import strix_pilot as pilot
-from tools.strix_ordinary import host_inventory as host, pool_schedule, release as rel, supervisor, witness
+from tools.strix_ordinary import (
+    host_inventory as host,
+    pool_network,
+    pool_schedule,
+    release as rel,
+    supervisor,
+    witness,
+)
 
 
 class HostInventory(TestCase):
@@ -160,6 +167,45 @@ class HostInventory(TestCase):
             (other / "comm").write_text("qemu-system-x86")
             with self.assertRaisesRegex(ValueError, "duplicate"):
                 witness.snapshot({}, host_probe=lambda p: (self.name, p.name, "id"))
+
+    def test_network_start_checks_real_process_media_and_empty_slots(self):
+        for slot in range(4):
+            (self.tmp / "slots" / str(slot)).mkdir(parents=True)
+        package = {"host_guests": self.policy}
+        with (
+            patch.multiple(
+                witness,
+                ROOT=self.tmp,
+                marker=Mock(return_value=["a" * 32]),
+                absent=Mock(),
+                Path=Mock(return_value=self.proc),
+                BOOT=Mock(read_text=lambda: "boot"),
+            ),
+            patch.object(host, "contract", return_value=self.policy),
+        ):
+            view = pool_network.network_idle(package)
+            self.assertEqual(view["desktops"][self.name][:3], (self.name, "171", "a" * 32))
+            # A separate release without a signed VM inventory stays strict.
+            with self.assertRaisesRegex(ValueError, "guest or runner"):
+                pool_network.network_idle({})
+            with self.assertRaisesRegex(ValueError, "guest or runner"):
+                witness.idle()
+            payload = self.tmp / "slots/2/seed.iso"
+            payload.touch()
+            with self.assertRaisesRegex(ValueError, "payload"):
+                pool_network.network_idle(package)
+            payload.unlink()
+            with patch.object(witness, "absent", side_effect=ValueError("active VM")):
+                with self.assertRaisesRegex(ValueError, "active VM"):
+                    pool_network.network_idle(package)
+            with patch.dict(self.props, {"NeedDaemonReload": "yes"}), self.assertRaises(ValueError):
+                pool_network.network_idle(package)
+            (self.guest / "cmdline").write_bytes(self.args + b"-extra\0")
+            with self.assertRaisesRegex(ValueError, "arguments"):
+                pool_network.network_idle(package)
+            (self.guest / "comm").write_text("Runner.Worker")
+            with self.assertRaisesRegex(ValueError, "guest or runner"):
+                pool_network.network_idle(package)
 
     def test_live_probe_has_no_writer_or_receipt_mode(self):
         package = {"host_guests": {}}

@@ -301,6 +301,34 @@ def main(args):
     require(os.geteuid() == 0 and sys.flags.isolated, "isolated observer required")
     os.umask(0o077)
     probe = None
+    if args == ["staged-network-idle"]:
+        base = Path(__file__).resolve().parents[2]
+        require(
+            sys.flags.dont_write_bytecode and base.parent == Path("/opt/runspindle-fleet/serial-releases"),
+            "invalid staged inspection",
+        )
+        sys.path[:0] = [str(base), "/opt/runspindle-fleet/tools"]
+        from tools.strix_ordinary import pool_network, release
+
+        package = release.verify(startup=True, staged=release.RUNTIME / (base.name + ".staged.json"))
+        selected = release.read(release.SELECTOR)
+        selector = release.parse(selected)
+        require(
+            selector["digest"] == package["network_predecessor"]
+            and selector["release"] == package["rollback"]["previous"]
+            and re.fullmatch(r"pool-[0-9]{10}-[a-f0-9]{12}", selector["release"]),
+            "staged network predecessor changed",
+        )
+        previous = release.RELEASES / selector["release"]
+        incumbent = release.verify_signature(
+            selector, release.read(previous / "release.json"), release.read(previous / "release.sig")
+        )
+        pool_network.verify_handoff(incumbent, package)
+        observed = pool_network.network_idle(package)
+        require(release.read(release.SELECTOR) == selected, "selection changed during inspection")
+        result = dict(digest=release.sha(canonical(package)), owners=observed["owners"])
+        print(canonical(result).decode(), end="")
+        return
     if args[:1] == ["runtime"]:
         args = args[1:]
         base = Path(__file__).resolve().parents[2]

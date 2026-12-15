@@ -23,7 +23,7 @@ def log(event, **fields):
     print(json.dumps(dict(event=event, **fields), sort_keys=True), flush=True)
 
 
-def capacity(package=None):
+def capacity(package=None, *, staged=False):
     from runner_fleet.single_probe import (
         STATE_DIRECTORY,
         manager_stopped,
@@ -44,7 +44,16 @@ def capacity(package=None):
         ),
         "expanded capacity is not qualified",
     )
-    rel.live_snapshot(package, "idle")
+    if staged and package and "network_predecessor" in package:
+        observed = rel.observe("staged-network-idle")
+        require(
+            observed["digest"] == rel.sha(rel.canonical(package))
+            and observed["owners"]
+            == rel.parse(rel.read(rel.RUNTIME / package["recovery"]["file"]))["owners"],
+            "staged network inventory changed",
+        )
+    else:
+        rel.live_snapshot(None if staged else package, "idle")
     return pilot.admission_budget(
         STATE_DIRECTORY, [], 0, storage_identity, minimum_memory=discovery_floor(package)
     )

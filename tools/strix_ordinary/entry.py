@@ -10,7 +10,7 @@ BASE = Path(__file__).resolve().parents[2]
 SUPPORT = Path("/opt/runspindle-fleet/tools")
 
 
-def inspect(package):
+def inspect(package, *, staged=False):
     from runner_fleet.image_maintenance import ImageMaintenance, sha256_file
     from runner_fleet.stage_image import ReadOnlyStagingLedger
     from tools.runner_fleet.custody_transition import verify_worker_transition, verify_reservation_transition
@@ -18,7 +18,10 @@ def inspect(package):
     from tools import strix_pilot as pilot
 
     rel.require(rel.STATE.stat().st_uid == os.geteuid(), "wrong service identity")
-    budget, reserve = supervisor.capacity()
+    if "network_predecessor" in package:
+        budget, reserve = supervisor.capacity(package, staged=staged)
+    else:
+        budget, reserve = supervisor.capacity()
     ledger = ReadOnlyStagingLedger(rel.STATE)
     ledger.image_maintenance = ImageMaintenance.production()
     image = pilot.ROOT_VALIDATION_IMAGE
@@ -176,7 +179,7 @@ def main(args):
     elif args == ["watch"]:
         supervisor.watch(package)
     else:
-        inspect(package)
+        inspect(package, staged=staged is not None)
 
 
 if __name__ == "__main__":
