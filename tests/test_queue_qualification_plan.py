@@ -1,6 +1,7 @@
 """Qualification scope must not inherit authority from an observation plan."""
 
 import unittest
+from typing import Any
 from unittest.mock import patch
 
 from tests.test_candidate_campaign import plan as observation_plan
@@ -15,7 +16,7 @@ from tools.runner_fleet.queue_qualification import (
 )
 
 
-def qualification_plan():
+def qualification_plan() -> dict[str, Any]:
     observation = observation_plan()
     return observation | {
         "purpose": "strix-candidate-image-qualification-v1",
@@ -25,9 +26,15 @@ def qualification_plan():
         "image_manifest_sha256": "b" * 64,
         "workload_revisions": {
             repository: {
-                "ref": "ci/strix-push-validation" if repository.endswith("/runspindle-platform") else "main",
+                "ref": "ci/strix-push-validation"
+                if repository.endswith("/runspindle-platform")
+                else "main",
                 "sha": "a" * 40,
-                "workflow_path": ".github/workflows/candidate-fleet-qualification.yml" if repository.endswith(("/technical-explainer-video", "/runspindle-tether")) else ".github/workflows/fleet-qualification.yml",
+                "workflow_path": ".github/workflows/candidate-fleet-qualification.yml"
+                if repository.endswith(
+                    ("/technical-explainer-video", "/runspindle-tether")
+                )
+                else ".github/workflows/fleet-qualification.yml",
             }
             for repository in observation["repositories"]
         },
@@ -35,14 +42,14 @@ def qualification_plan():
 
 
 class QualificationPlanTests(unittest.TestCase):
-    def test_observation_plan_has_no_qualification_authority(self):
+    def test_observation_plan_has_no_qualification_authority(self) -> None:
         with self.assertRaisesRegex(ValueError, "Distinct queue qualification"):
             validate_qualification_plan(observation_plan(), config())
 
-    def test_exact_scope(self):
+    def test_exact_scope(self) -> None:
         p = qualification_plan()
         self.assertIs(validate_qualification_plan(p, config()), p)
-        for changed in (
+        changes: tuple[dict[str, object], ...] = (
             {"purpose": "candidate-queue-observation"},
             {"assignment_scope": "exact-run"},
             {"qualification_scenarios": p["qualification_scenarios"][:-1]},
@@ -52,18 +59,35 @@ class QualificationPlanTests(unittest.TestCase):
             {"image_sha256": "0"},
             {"image_manifest_sha256": "z" * 64},
             {"workload_revisions": {}},
-            {"workload_revisions": {**p["workload_revisions"], p["repositories"][-1]: {**p["workload_revisions"][p["repositories"][-1]], "workflow_path": ".github/workflows/fleet-qualification.yml"}}},
+            {
+                "workload_revisions": {
+                    **p["workload_revisions"],
+                    p["repositories"][-1]: {
+                        **p["workload_revisions"][p["repositories"][-1]],
+                        "workflow_path": ".github/workflows/fleet-qualification.yml",
+                    },
+                }
+            },
             {"unreviewed_override": True},
-        ):
+        )
+        for changed in changes:
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 validate_qualification_plan(p | changed, config())
 
-    def test_inspection_checks_real_bindings_and_never_qualifies(self):
+    def test_inspection_checks_real_bindings_and_never_qualifies(self) -> None:
         p = qualification_plan()
         with (
-            patch("tools.runner_fleet.queue_qualification.verify_qualified_candidate") as image,
-            patch("tools.runner_fleet.queue_qualification.verify_executor", return_value={"source_sha": "1" * 40}) as executor,
-            patch("tools.runner_fleet.queue_qualification.protected_images", return_value=p["qualified_pair_sha256"]) as protected,
+            patch(
+                "tools.runner_fleet.queue_qualification.verify_qualified_candidate"
+            ) as image,
+            patch(
+                "tools.runner_fleet.queue_qualification.verify_executor",
+                return_value={"source_sha": "1" * 40},
+            ) as executor,
+            patch(
+                "tools.runner_fleet.queue_qualification.protected_images",
+                return_value=p["qualified_pair_sha256"],
+            ) as protected,
         ):
             report = inspect_qualification_plan(p, config(), "/private/state")
             image.assert_called_once()
@@ -72,55 +96,88 @@ class QualificationPlanTests(unittest.TestCase):
         self.assertEqual(report["qualification"], "blocked_pending_live_acceptance")
         self.assertEqual(report["image_sha256"], p["image_sha256"])
 
-    def test_inspection_rejects_changed_rollback_pair(self):
+    def test_inspection_rejects_changed_rollback_pair(self) -> None:
         p = qualification_plan()
         with (
             patch("tools.runner_fleet.queue_qualification.verify_qualified_candidate"),
             patch("tools.runner_fleet.queue_qualification.verify_executor"),
-            patch("tools.runner_fleet.queue_qualification.protected_images", return_value={}),
+            patch(
+                "tools.runner_fleet.queue_qualification.protected_images",
+                return_value={},
+            ),
         ):
             with self.assertRaisesRegex(ValueError, "rollback pair changed"):
                 inspect_qualification_plan(p, config(), "/private/state")
 
-    def test_exact_manifest_is_source_named_and_checked_before_image(self):
+    def test_exact_manifest_is_source_named_and_checked_before_image(self) -> None:
         p = qualification_plan()
         with (
-            patch("tools.runner_fleet.queue_qualification.Path.is_symlink", return_value=False),
-            patch("tools.runner_fleet.queue_qualification.Path.is_file", return_value=True),
-            patch("tools.runner_fleet.queue_qualification.Path.stat", return_value=type("S", (), {"st_uid": 0, "st_mode": 0o444})()),
-            patch("tools.runner_fleet.queue_qualification.digest", side_effect=["0" * 64]) as sha,
+            patch(
+                "tools.runner_fleet.queue_qualification.Path.is_symlink",
+                return_value=False,
+            ),
+            patch(
+                "tools.runner_fleet.queue_qualification.Path.is_file", return_value=True
+            ),
+            patch(
+                "tools.runner_fleet.queue_qualification.Path.stat",
+                return_value=type("S", (), {"st_uid": 0, "st_mode": 0o444})(),
+            ),
+            patch(
+                "tools.runner_fleet.queue_qualification.digest", side_effect=["0" * 64]
+            ) as sha,
             patch("tools.runner_fleet.queue_qualification.image_binding") as binding,
         ):
             with self.assertRaisesRegex(ValueError, "manifest changed"):
                 verify_qualified_candidate(p, "/private/state")
-            self.assertEqual(sha.call_args.args[0].name, "candidate-" + p["image_source_sha"] + ".json")
+            self.assertEqual(
+                sha.call_args.args[0].name,
+                "candidate-" + p["image_source_sha"] + ".json",
+            )
             binding.assert_not_called()
 
-    def test_live_campaign_requires_both_acknowledgments_before_reads(self):
+    def test_live_campaign_requires_both_acknowledgments_before_reads(self) -> None:
         p = qualification_plan()
         with (
-            patch("tools.runner_fleet.queue_qualification.inspect_qualification_plan") as inspect,
+            patch(
+                "tools.runner_fleet.queue_qualification.inspect_qualification_plan"
+            ) as inspect,
             patch("tools.runner_fleet.queue_qualification.run_campaign") as campaign,
         ):
             for queue, scope in ((False, True), (True, False), (False, False)):
-                with self.subTest(queue=queue, scope=scope), self.assertRaises(ValueError):
+                with (
+                    self.subTest(queue=queue, scope=scope),
+                    self.assertRaises(ValueError),
+                ):
                     execute_qualification_campaign(
-                        p, config(), "/private/state",
+                        p,
+                        config(),
+                        "/private/state",
                         acknowledge_repository_queue=queue,
                         acknowledge_qualification_scope=scope,
                     )
             inspect.assert_not_called()
             campaign.assert_not_called()
 
-    def test_passing_raw_campaign_still_blocks_qualification(self):
+    def test_passing_raw_campaign_still_blocks_qualification(self) -> None:
         p = qualification_plan()
         with (
-            patch("tools.runner_fleet.queue_qualification.inspect_qualification_plan") as inspect,
-            patch("tools.runner_fleet.queue_qualification.run_campaign", return_value={"status": "passed", "campaign_id": "synthetic"}) as campaign,
-            patch("tools.runner_fleet.queue_workflow_preflight.inspect_remote_workflows", return_value={"status": "source_preflight_passed"}) as preflight,
+            patch(
+                "tools.runner_fleet.queue_qualification.inspect_qualification_plan"
+            ) as inspect,
+            patch(
+                "tools.runner_fleet.queue_qualification.run_campaign",
+                return_value={"status": "passed", "campaign_id": "synthetic"},
+            ) as campaign,
+            patch(
+                "tools.runner_fleet.queue_workflow_preflight.inspect_remote_workflows",
+                return_value={"status": "source_preflight_passed"},
+            ) as preflight,
         ):
             report = execute_qualification_campaign(
-                p, config(), "/private/state",
+                p,
+                config(),
+                "/private/state",
                 acknowledge_repository_queue=True,
                 acknowledge_qualification_scope=True,
             )
@@ -131,16 +188,23 @@ class QualificationPlanTests(unittest.TestCase):
         self.assertEqual(report["observation_status"], "passed")
         self.assertEqual(report["qualification"], "blocked_pending_live_acceptance")
 
-    def test_cleanup_fault_hold_needs_separate_ack_and_stays_bounded(self):
+    def test_cleanup_fault_hold_needs_separate_ack_and_stays_bounded(self) -> None:
         p = qualification_plan()
         with (
-            patch("tools.runner_fleet.queue_qualification.inspect_qualification_plan") as inspect,
+            patch(
+                "tools.runner_fleet.queue_qualification.inspect_qualification_plan"
+            ) as inspect,
             patch("tools.runner_fleet.queue_qualification.run_campaign") as campaign,
         ):
             for seconds, ack in ((90, False), (91, True), (0, True), (-1, True)):
-                with self.subTest(seconds=seconds, ack=ack), self.assertRaises(ValueError):
+                with (
+                    self.subTest(seconds=seconds, ack=ack),
+                    self.assertRaises(ValueError),
+                ):
                     execute_qualification_campaign(
-                        p, config(), "/private/state",
+                        p,
+                        config(),
+                        "/private/state",
                         acknowledge_repository_queue=True,
                         acknowledge_qualification_scope=True,
                         cleanup_hold_seconds=seconds,
@@ -150,13 +214,19 @@ class QualificationPlanTests(unittest.TestCase):
             campaign.assert_not_called()
         with (
             patch("tools.runner_fleet.queue_qualification.inspect_qualification_plan"),
-            patch("tools.runner_fleet.queue_workflow_preflight.inspect_remote_workflows",
-                  return_value={"status": "source_preflight_passed"}),
-            patch("tools.runner_fleet.queue_qualification.run_campaign",
-                  return_value={"status": "blocked", "campaign_id": "synthetic"}) as campaign,
+            patch(
+                "tools.runner_fleet.queue_workflow_preflight.inspect_remote_workflows",
+                return_value={"status": "source_preflight_passed"},
+            ),
+            patch(
+                "tools.runner_fleet.queue_qualification.run_campaign",
+                return_value={"status": "blocked", "campaign_id": "synthetic"},
+            ) as campaign,
         ):
             execute_qualification_campaign(
-                p, config(), "/private/state",
+                p,
+                config(),
+                "/private/state",
                 acknowledge_repository_queue=True,
                 acknowledge_qualification_scope=True,
                 cleanup_hold_seconds=60,
@@ -164,16 +234,23 @@ class QualificationPlanTests(unittest.TestCase):
             )
             self.assertEqual(campaign.call_args.kwargs["cleanup_hold_seconds"], 60)
 
-    def test_single_reservation_trial_requires_separate_ack(self):
+    def test_single_reservation_trial_requires_separate_ack(self) -> None:
         p = qualification_plan()
         with (
-            patch("tools.runner_fleet.queue_qualification.inspect_qualification_plan") as inspect,
+            patch(
+                "tools.runner_fleet.queue_qualification.inspect_qualification_plan"
+            ) as inspect,
             patch("tools.runner_fleet.queue_qualification.run_campaign") as campaign,
         ):
             for trial, ack in ((True, False), (False, True)):
-                with self.subTest(trial=trial, ack=ack), self.assertRaisesRegex(ValueError, "single-reservation"):
+                with (
+                    self.subTest(trial=trial, ack=ack),
+                    self.assertRaisesRegex(ValueError, "single-reservation"),
+                ):
                     execute_qualification_campaign(
-                        p, config(), "/private/state",
+                        p,
+                        config(),
+                        "/private/state",
                         acknowledge_repository_queue=True,
                         acknowledge_qualification_scope=True,
                         single_reservation_trial=trial,
@@ -183,13 +260,19 @@ class QualificationPlanTests(unittest.TestCase):
             campaign.assert_not_called()
         with (
             patch("tools.runner_fleet.queue_qualification.inspect_qualification_plan"),
-            patch("tools.runner_fleet.queue_workflow_preflight.inspect_remote_workflows",
-                  return_value={"status": "source_preflight_passed"}),
-            patch("tools.runner_fleet.queue_qualification.run_campaign",
-                  return_value={"status": "blocked", "campaign_id": "synthetic"}) as campaign,
+            patch(
+                "tools.runner_fleet.queue_workflow_preflight.inspect_remote_workflows",
+                return_value={"status": "source_preflight_passed"},
+            ),
+            patch(
+                "tools.runner_fleet.queue_qualification.run_campaign",
+                return_value={"status": "blocked", "campaign_id": "synthetic"},
+            ) as campaign,
         ):
             execute_qualification_campaign(
-                p, config(), "/private/state",
+                p,
+                config(),
+                "/private/state",
                 acknowledge_repository_queue=True,
                 acknowledge_qualification_scope=True,
                 single_reservation_trial=True,
@@ -197,16 +280,23 @@ class QualificationPlanTests(unittest.TestCase):
             )
             self.assertEqual(campaign.call_args.kwargs["max_reservations"], 1)
 
-    def test_blocked_remote_sources_never_register_candidate_runners(self):
+    def test_blocked_remote_sources_never_register_candidate_runners(self) -> None:
         p = qualification_plan()
         with (
             patch("tools.runner_fleet.queue_qualification.inspect_qualification_plan"),
-            patch("tools.runner_fleet.queue_workflow_preflight.inspect_remote_workflows", return_value={"status": "blocked"}),
+            patch(
+                "tools.runner_fleet.queue_workflow_preflight.inspect_remote_workflows",
+                return_value={"status": "blocked"},
+            ),
             patch("tools.runner_fleet.queue_qualification.run_campaign") as campaign,
         ):
-            with self.assertRaisesRegex(ValueError, "remote qualification workflow preflight blocked"):
+            with self.assertRaisesRegex(
+                ValueError, "remote qualification workflow preflight blocked"
+            ):
                 execute_qualification_campaign(
-                    p, config(), "/private/state",
+                    p,
+                    config(),
+                    "/private/state",
                     acknowledge_repository_queue=True,
                     acknowledge_qualification_scope=True,
                 )
