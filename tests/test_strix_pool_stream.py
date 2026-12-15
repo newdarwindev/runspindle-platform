@@ -171,7 +171,7 @@ class RegistryTests(TestCase):
             with self.assertRaises(ValueError):
                 self.g.book.member(Obj(**(vars(guard) | delta)))
         with self.assertRaises(ValueError):
-            slots.plan(self.g.book.wave, 3, CORE_ROUTE, CORE, sibling("rust", 1, 9))
+            slots.plan(self.g.book.wave, 3, CORE_ROUTE, CORE, sibling("future_build", 1, 9))
 
     def test_forked_reader_observes_a_later_replacement(self):
         ctx = pilot.get_context("fork")
@@ -266,24 +266,29 @@ class SchedulingTests(TestCase):
             1: Obj(route=CORE_ROUTE, limit=pilot.STANDARD_GUEST_MEMORY_LIMIT),
             2: Obj(route=CORE_ROUTE, limit=SLIM),
         }
-        items = [(CORE_ROUTE, sibling("rust", 1, 4), CORE), (CORE_ROUTE, sibling("quality", 4, 8), CORE)]
+        items = [
+            (CORE_ROUTE, sibling("future_build", 1, 4), CORE),
+            (CORE_ROUTE, sibling("quality", 4, 8), CORE),
+        ]
         self.assertIsNone(stream.pick(items, workers, budget(filesystem_free=219 * G), 0))
         self.assertIsNone(stream.pick(items, workers, budget(available_memory=15 * G), 0))
         self.assertEqual((1, 3, SLIM), stream.pick(items, workers, budget(), 2 * G))
 
     def test_fill_four_before_adding_another_large_guest(self):
         workers = {0: Obj(route=CORE_ROUTE, limit=pilot.STANDARD_GUEST_MEMORY_LIMIT)}
-        ready = [(CORE_ROUTE, sibling("rust", 1, 8), CORE)]
+        ready = [(CORE_ROUTE, sibling("future_build", 1, 8), CORE)]
         ready.extend((PLATFORM_ROUTE, sibling("quality", k, k), PLATFORM) for k in (10, 11, 12))
         self.assertEqual((1, 3, SLIM), stream.pick(ready, workers, budget(), 0))
-        self.assertEqual((0, 0, schedule.CORE_BUILD_LIMIT), stream.pick(ready, {}, budget(), 0))
+        self.assertEqual((0, 0, pilot.STANDARD_GUEST_MEMORY_LIMIT), stream.pick(ready, {}, budget(), 0))
 
     def test_fill_four_from_cold_start_then_bound_large_job_bypasses(self):
-        ready = [(CORE_ROUTE, sibling("rust", 1, 8), CORE)]
+        ready = [(CORE_ROUTE, sibling("future_build", 1, 8), CORE)]
         ready.extend((PLATFORM_ROUTE, sibling("quality", k, k), PLATFORM) for k in range(10, 14))
         exact = budget(available_memory=9472 << 20)
         self.assertEqual(stream.pick(ready, {}, exact, 0), (1, 3, SLIM))
-        self.assertEqual(stream.pick(ready, {}, exact, 0, oldest=True), (0, 0, schedule.CORE_BUILD_LIMIT))
+        self.assertEqual(
+            stream.pick(ready, {}, exact, 0, oldest=True), (0, 0, pilot.STANDARD_GUEST_MEMORY_LIMIT)
+        )
         workers = {3: Obj(route=PLATFORM_ROUTE, limit=SLIM)}
         partial = budget(available_memory=8000 << 20)
         self.assertIsNone(stream.pick(ready, workers, partial, 1472 << 20, oldest=True))

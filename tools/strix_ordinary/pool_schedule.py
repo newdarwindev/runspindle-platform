@@ -9,7 +9,15 @@ import uuid
 from tools import strix_pilot as pilot
 from . import release as rel, proof
 from .release import sha, canonical, require
-from .pool_transition import authorized, CORE_BUILD_MIB, SMALL_MIB, COMPACT_MIB, BUILD_MIB
+from .pool_transition import (
+    authorized,
+    CORE_BUILD_MIB,
+    CORE_RUST_MIB,
+    CORE_RUST_DISK_GIB,
+    SMALL_MIB,
+    COMPACT_MIB,
+    BUILD_MIB,
+)
 from .witness import STORE, check_stop
 
 
@@ -202,6 +210,8 @@ SMALL_LIMIT = SMALL_MIB << 20
 COMPACT_LIMIT = COMPACT_MIB << 20
 BUILD_LIMIT = BUILD_MIB << 20
 CORE_BUILD_LIMIT = CORE_BUILD_MIB << 20
+CORE_RUST_LIMIT = CORE_RUST_MIB << 20
+CORE_LIMITS = (CORE_BUILD_LIMIT, CORE_RUST_LIMIT)
 
 
 def continuous_limit(route, job, workflow):
@@ -241,7 +251,7 @@ def continuous_limit(route, job, workflow):
             *(f"validation / auth_{i}" for i in range(1, 6)),
         }
     ):
-        return CORE_BUILD_LIMIT
+        return CORE_RUST_LIMIT if job["name"] == "validation / rust" else CORE_BUILD_LIMIT
     return prior
 
 
@@ -261,7 +271,7 @@ def require_budget(budget, limits, disk_extra, credit=0):
                 SMALL_LIMIT,
                 COMPACT_LIMIT,
                 BUILD_LIMIT,
-                CORE_BUILD_LIMIT,
+                *CORE_LIMITS,
             )
             for x in limits
         )
@@ -270,6 +280,11 @@ def require_budget(budget, limits, disk_extra, credit=0):
         "unknown budget",
     )
     disk = (25 * n + 24) * gib + n * disk_extra
+    # The larger Platform reservation already covers every overlay at 48 GiB.
+    if not disk_extra:
+        disk += (
+            limits.count(CORE_RUST_LIMIT) * (CORE_RUST_DISK_GIB - pilot.fleet_backend.GUEST_DISK_GIB) * gib
+        )
     if (
         sum(limits) > pilot.MIXED_FLEET_MEMORY_LIMIT
         or budget["available_memory"] + credit < sum(limits) + pilot.PARALLEL_HOST_MEMORY_RESERVE

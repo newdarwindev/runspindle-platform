@@ -33,7 +33,18 @@ class EntryTests(TestCase):
         }[repo]
         package = dict(
             image=rel.IMAGE,
-            pool=dict(continuous=dict(small_mib=1856, core_build_mib=6400, compact_mib=1600, build_mib=3584)),
+            pool=dict(
+                continuous=dict(
+                    version=3,
+                    small_mib=1856,
+                    core_build_mib=2240,
+                    core_rust_mib=2944,
+                    core_rust_disk_gib=26,
+                    core_swap_mib=2048,
+                    compact_mib=1600,
+                    build_mib=3584,
+                )
+            ),
             repos={"newdarwindev/" + repo: dict(workflow_id=7, workflows={sha: dict(jobs=[name])})},
         )
         c = dict(
@@ -46,6 +57,8 @@ class EntryTests(TestCase):
             release=digest(package),
             limit=mib << 20,
         )
+        if mib in (2240, 2944):
+            c["guest_swap_mib"] = 2048
         c.update(change or {})
         row = dict(
             id=identity,
@@ -57,6 +70,7 @@ class EntryTests(TestCase):
             details=dict(
                 image_sha256=rel.IMAGE,
                 memory_limit_bytes=mib << 20,
+                guest_disk_gib=26 if mib == 2944 else 24,
                 workflow_id=7,
                 serial_claim=c,
                 direct_batch=None,
@@ -99,8 +113,10 @@ class EntryTests(TestCase):
 
     def test_regular_pathname_launch_and_teardown(self):
         for args in [
-            (0, 6400, "runspindle-core", "rust"),
-            (1, 6400, "runspindle-core", "auth_2"),
+            (0, 2944, "runspindle-core", "rust"),
+            (3, 2944, "runspindle-core", "rust"),
+            (1, 2240, "runspindle-core", "auth_2"),
+            (3, 2240, "runspindle-core", "mutation_1"),
             (2, 1856, "runspindle-browser", "quality"),
             (3, 1600, "runspindle-console", "mutation_1"),
             (1, 3584, "runspindle-tether", "quality"),
@@ -116,6 +132,7 @@ class EntryTests(TestCase):
             dict(name="validation / other"),
             dict(release="e" * 64),
             dict(limit=3072 << 20),
+            dict(guest_swap_mib=2048),
         ]:
             with self.subTest(change=change), self.assertRaises(ValueError):
                 self.exercise(3, 1856, "runspindle-browser", "quality", change=change)
@@ -124,9 +141,16 @@ class EntryTests(TestCase):
             (2, 1856, "runspindle-core", "auth_2"),
             (3, 3584, "runspindle-tether", "quality"),
             (0, 3584, "runspindle-console", "quality"),
+            (0, 2240, "runspindle-tether", "rust"),
+            (3, 2240, "runspindle-core", "rust"),
+            (3, 2944, "runspindle-core", "auth_3"),
+            (3, 2240, "runspindle-core", "auth_6"),
         ]:
             with self.assertRaises(ValueError):
                 self.exercise(slot, mib, repo, name)
+        for size in (None, 4096, 2048.0):
+            with self.assertRaises(ValueError):
+                self.exercise(3, 2944, "runspindle-core", "rust", change=dict(guest_swap_mib=size))
         for slot, repo in [(3, "runspindle-core"), (0, "runspindle-tether")]:
             with self.assertRaises(ValueError):
                 self.exercise(slot, 6400, repo, "rust")

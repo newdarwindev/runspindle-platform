@@ -17,7 +17,8 @@ PROFILES = {
     4608: "medium",
     3072: "light",
     2304: "slim",
-    6400: "core-build",
+    2240: "core-build",
+    2944: "core-rust",
     1856: "small",
     1600: "compact",
     3584: "build",
@@ -65,9 +66,10 @@ def profile(row, slot, identity, digest):
     scope = d["serial_claim"]
     limit = d["memory_limit_bytes"]
     check(type(limit) is int and limit % (1 << 20) == 0)
-    result = PROFILES[limit >> 20]
+    result = PROFILES.get(limit >> 20)
     check(
-        row["slot"] == scope["slot"] == slot
+        result is not None
+        and row["slot"] == scope["slot"] == slot
         and row["id"] == identity
         and row["runner_name"] == "runspindle-fleet-" + identity
         and row["requested_job"] == scope["id"]
@@ -75,7 +77,8 @@ def profile(row, slot, identity, digest):
         and scope["limit"] == limit
         and d["isolated_direct_pilot"] is True
         and d["direct_batch"] is None
-        and (slot < 3 or result in ("slim", "light", "small", "compact"))
+        and (slot < 3 or result in ("slim", "light", "small", "compact", "core-build", "core-rust"))
+        and ("guest_swap_mib" in scope) == (result in ("core-build", "core-rust"))
     )
     return result
 
@@ -86,22 +89,43 @@ def bound_profile(row, slot, identity, package):
     from tools.strix_ordinary import release as rel
 
     selected = profile(row, slot, identity, rel.sha(rel.canonical(package)))
-    if selected in ("core-build", "small", "build", "compact"):
+    if selected in ("core-build", "core-rust", "small", "build", "compact"):
         from types import SimpleNamespace
         from tools.strix_ordinary.pool_schedule import continuous_limit
-        from tools.strix_ordinary.pool_transition import CORE_BUILD_MIB, SMALL_MIB, COMPACT_MIB, BUILD_MIB
+        from tools.strix_ordinary.pool_transition import (
+            CORE_BUILD_MIB,
+            CORE_RUST_MIB,
+            CORE_RUST_DISK_GIB,
+            CORE_SWAP_MIB,
+            SMALL_MIB,
+            COMPACT_MIB,
+            BUILD_MIB,
+        )
 
         sizing = package["pool"]["continuous"]
         claim = row["details"]["serial_claim"]
         repo = "newdarwindev/" + row["repository"]
         cfg = package["repos"][repo]
         check(
-            sizing["core_build_mib"] == CORE_BUILD_MIB
+            sizing["version"] == 3
+            and sizing["core_build_mib"] == CORE_BUILD_MIB
+            and sizing["core_rust_mib"] == CORE_RUST_MIB
+            and sizing["core_rust_disk_gib"] == CORE_RUST_DISK_GIB
+            and sizing["core_swap_mib"] == CORE_SWAP_MIB
             and sizing["small_mib"] == SMALL_MIB
             and sizing["compact_mib"] == COMPACT_MIB
             and sizing["build_mib"] == BUILD_MIB
             and continuous_limit(SimpleNamespace(repository=repo), claim, claim["workflow"]) == claim["limit"]
-            and (selected != "core-build" or repo == "newdarwindev/runspindle-core")
+            and (
+                selected not in ("core-build", "core-rust")
+                or (
+                    repo == "newdarwindev/runspindle-core"
+                    and type(claim["guest_swap_mib"]) is int
+                    and claim["guest_swap_mib"] == CORE_SWAP_MIB
+                    and row["details"].get("guest_disk_gib", 24)
+                    == (CORE_RUST_DISK_GIB if selected == "core-rust" else 24)
+                )
+            )
             and claim["repository"] == row["repository"]
             and claim["name"].startswith("validation / ")
             and claim["workflow_id"] == row["details"]["workflow_id"] == cfg["workflow_id"]

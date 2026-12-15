@@ -303,9 +303,11 @@ def start(slot: int, identity: str, *, profile="ordinary") -> None:
     slots = configured_slots()
     if (
         slot not in slots
-        or profile not in ("ordinary", "medium", "light", "slim", "core-build", "small", "compact", "build")
+        or profile not in (
+            "ordinary", "medium", "light", "slim", "core-build", "core-rust", "small", "compact", "build"
+        )
         or (profile != "ordinary" and len(slots) != 4)
-        or (slot == 3 and profile not in ("light", "slim", "small", "compact"))
+        or (slot == 3 and profile not in ("light", "slim", "small", "compact", "core-build", "core-rust"))
     ):
         raise RuntimeError("Invalid slot or memory profile")
     ram_mib, cgroup_limit, vcpus = {
@@ -315,7 +317,8 @@ def start(slot: int, identity: str, *, profile="ordinary") -> None:
         "slim": ("1792", "2304M", "2"),
         # Signed continuous profiles include 192 MiB for the two-vCPU
         # guests and 256 MiB for four-vCPU builds in the enforced limit.
-        "core-build": ("6144", "6400M", "4"),
+        "core-build": ("2048", "2240M", "2"),
+        "core-rust": ("2688", "2944M", "4"),
         "build": ("3328", "3584M", "4"),
         "small": ("1664", "1856M", "2"),
         "compact": ("1408", "1600M", "2"),

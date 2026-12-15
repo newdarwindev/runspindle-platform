@@ -530,6 +530,14 @@ class Backend:
                 raise RuntimeError("Reserved image identity differs from verified receipt")
         else:
             image_sha = digest(self.image)
+        boot_commands = [["sysctl", "-w", "net.ipv6.conf.all.disable_ipv6=1"]]
+        claim = resource.get("details", {}).get("serial_claim") or {}
+        if "guest_swap_mib" in claim:
+            if prepare or network_mode != "verify" or image_receipt is None:
+                raise ValueError("Guest paging requires a verified disposable VM")
+            from tools.strix_ordinary.pool_admission import core_swap_command
+
+            boot_commands.append(core_swap_command(resource))
         directory = self.directory(resource)
         slot = self.slot(resource)
         instance = {
@@ -632,7 +640,7 @@ class Backend:
                     "content": f"http_proxy={proxy}\nhttps_proxy={proxy}\nHTTP_PROXY={proxy}\nHTTPS_PROXY={proxy}\nno_proxy=localhost,127.0.0.1\nNO_PROXY=localhost,127.0.0.1\n",
                 },
             ],
-            "runcmd": [["sysctl", "-w", "net.ipv6.conf.all.disable_ipv6=1"]],
+            "runcmd": boot_commands,
         }
         if prepare:
             source = Path(__file__).resolve().parents[2]

@@ -44,13 +44,14 @@ def capacity(package=None, *, staged=False):
         ),
         "expanded capacity is not qualified",
     )
-    if staged and package and "network_predecessor" in package:
-        observed = rel.observe("staged-network-idle")
+    if staged and package and ("network_predecessor" in package or "sizing_predecessor" in package):
+        mode = "staged-sizing-idle" if "sizing_predecessor" in package else "staged-network-idle"
+        observed = rel.observe(mode)
         require(
             observed["digest"] == rel.sha(rel.canonical(package))
             and observed["owners"]
             == rel.parse(rel.read(rel.RUNTIME / package["recovery"]["file"]))["owners"],
-            "staged network inventory changed",
+            "staged inventory changed",
         )
     else:
         rel.live_snapshot(None if staged else package, "idle")

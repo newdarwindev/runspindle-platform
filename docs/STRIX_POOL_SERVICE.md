@@ -60,6 +60,16 @@ requires a new exact digest. Ordinary staging keeps the empty-host check.
 Verify all desktops again after network setup and use `--check` before
 starting the dispatcher.
 
+The Core sizing upgrade has a separate `sizing_predecessor` check. Drain
+all workers, verify the last assignments and their disposal, then stage
+the signed version 3 policy against the selected version 2 release. The
+read-only observer checks both signatures and the rollback digest. It
+requires identical desktop units, network, routes, image, qualification
+receipts, host reserve and fleet cap. Only the Core profile, its boot and
+verification code and the staging checks may change. Compare all desktop
+and slot identities again before selection. Keep the previous sealed
+release and both service pins for rollback.
+
 If a shutdown interrupted an assignment, first reconcile its actual
 GitHub conclusion, registration absence, original claim, host boot,
 PID 1 invocation and stop event. Verify disposal, archive custody and
@@ -106,7 +116,7 @@ is 2 GiB. Defer on memory or I/O pressure. Budget every full overlay plus
 overhead, a shared 24 GiB disk reserve and the 30 GiB root floor. Check the
 mounted filesystem and underlying thin pool separately at each reservation.
 
-The signed continuous policy version 2 uses the following measured
+The signed continuous policy version 3 uses the following measured
 profiles. The host helper repeats the workflow and job lookup before
 starting the guest. A match on the job name alone cannot reduce a limit.
 
@@ -115,11 +125,34 @@ starting the guest. A match on the job name alone cannot reduce a limit.
 | compact | 1,408 | 1,600 | 2 | Measured slim aggregates and specific Console, Refinery and Platform mutations |
 | small | 1,664 | 1,856 | 2 | Other measured slim validations |
 | build | 3,328 | 3,584 | 4 | Exact measured medium Host, Platform and Tether partitions |
-| core-build | 6,144 | 6,400 | 4 | Measured Core Rust, auth and mutation jobs |
+| core-build | 2,048 | 2,240 | 2 | Core `auth_1` through `auth_5` and `mutation_1` through `mutation_4` |
+| core-rust | 2,688 | 2,944 | 4 | Core `rust` |
 
 Only workflow revisions `744358f5cf2653f7bb39d38323b9331271967e7d`
 and `df2d28230a3388c4b7e8e007f080551bfbfcd9cb` qualify for the Core
-build profile. Keep all legacy and auxiliary limits unchanged. Two
+build profiles. The old 6,400 MiB allocation excluded slot 3 and required
+14,848 MiB to admit even two builds. Four auth or mutation jobs now need
+11,008 MiB including the full 2,048 MiB host reserve. Substituting a Rust
+job adds 704 MiB and 2 GiB of overlay space per substitution. For example,
+two Rust and two mutation jobs need 12,416 MiB of memory and 128 GiB free
+on both the fleet filesystem and the thin pool.
+
+Both profiles use a 2,048 MiB root-only swap file inside the disposable
+overlay. Rust gets a 26 GiB overlay to retain space for test and Clippy
+build outputs. The other Core partitions keep their 24 GiB overlays.
+Boot checks require an empty swap inventory and at least 8,704 MiB left
+after allocation for Rust, or 4,400 MiB for auth and mutation. Before
+registration the worker verifies the exact active
+file and usable size inside the isolated VM. Disposal removes the overlay.
+The sealed image and host swap configuration stay unchanged.
+
+For sizing changes, first exercise the pinned partitions concurrently
+in isolated guests with the same limits and space for the runner. Check
+timeouts, peak paging, free disk and host pressure. Verify the selected
+release against real GitHub job and runner IDs, overlapping execution,
+disposal records and independent refill on each slot.
+
+Keep all legacy and auxiliary limits unchanged. Two
 compact and two small guests require 8,960 MiB including the host reserve.
 Four small guests require 9,472 MiB. Enforce and read back the actual
 limits at boot. The helper test compares the entire launch command for

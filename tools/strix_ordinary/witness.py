@@ -301,7 +301,7 @@ def main(args):
     require(os.geteuid() == 0 and sys.flags.isolated, "isolated observer required")
     os.umask(0o077)
     probe = None
-    if args == ["staged-network-idle"]:
+    if args in (["staged-network-idle"], ["staged-sizing-idle"]):
         base = Path(__file__).resolve().parents[2]
         require(
             sys.flags.dont_write_bytecode and base.parent == Path("/opt/runspindle-fleet/serial-releases"),
@@ -309,21 +309,27 @@ def main(args):
         )
         sys.path[:0] = [str(base), "/opt/runspindle-fleet/tools"]
         from tools.strix_ordinary import pool_network, release
+        from tools.strix_ordinary.pool_transition import verify_sizing_handoff
 
         package = release.verify(startup=True, staged=release.RUNTIME / (base.name + ".staged.json"))
         selected = release.read(release.SELECTOR)
         selector = release.parse(selected)
+        sizing = args == ["staged-sizing-idle"]
+        field = "sizing_predecessor" if sizing else "network_predecessor"
         require(
-            selector["digest"] == package["network_predecessor"]
+            selector["digest"] == package[field]
             and selector["release"] == package["rollback"]["previous"]
             and re.fullmatch(r"pool-[0-9]{10}-[a-f0-9]{12}", selector["release"]),
-            "staged network predecessor changed",
+            "staged predecessor changed",
         )
         previous = release.RELEASES / selector["release"]
         incumbent = release.verify_signature(
             selector, release.read(previous / "release.json"), release.read(previous / "release.sig")
         )
-        pool_network.verify_handoff(incumbent, package)
+        if sizing:
+            verify_sizing_handoff(incumbent, package)
+        else:
+            pool_network.verify_handoff(incumbent, package)
         observed = pool_network.network_idle(package)
         require(release.read(release.SELECTOR) == selected, "selection changed during inspection")
         result = dict(digest=release.sha(canonical(package)), owners=observed["owners"])

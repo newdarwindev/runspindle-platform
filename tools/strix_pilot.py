@@ -2079,7 +2079,9 @@ def run(args, *, serial=None):
                 )
             else:
                 pinned_base, selected_sha, manifest = pinned_job_image(route)
-            guest_disk_gib, current_disk_extra = guest_disk_plan(route, exact_smoke=bool(smoke))
+            guest_disk_gib, current_disk_extra = (
+                serial.disk_plan() if pooled else guest_disk_plan(route, exact_smoke=bool(smoke))
+            )
             if not shared_validation:
                 try:
                     backing_links = pinned_base.lstat().st_nlink

@@ -60,7 +60,7 @@ def preference(waiting, workers):
         limit = schedule.continuous_limit(route, job, workflow)
         return (
             job["name"] != "validation / strix-linux-x64",
-            limit not in (schedule.CORE_BUILD_LIMIT, pilot.STANDARD_GUEST_MEMORY_LIMIT),
+            limit not in (*schedule.CORE_LIMITS, pilot.STANDARD_GUEST_MEMORY_LIMIT),
             route.repository in current,
             job["name"] != "validation / component",
         )

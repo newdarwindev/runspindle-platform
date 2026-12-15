@@ -5,7 +5,12 @@ import json
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from tools.strix_ordinary import pool_network as network, release as rel, witness
+from tools.strix_ordinary import (
+    pool_network as network,
+    pool_transition as transition,
+    release as rel,
+    witness,
+)
 
 
 class NetworkStartup(TestCase):
@@ -123,8 +128,53 @@ class NetworkHandoff(TestCase):
             patch.object(witness, "record") as record,
             patch.object(witness, "observe") as observe,
         ):
-            for args in (["staged-network-idle", "writers"], ["staged-network-idle", "/tmp"]):
-                with self.assertRaises(ValueError):
-                    witness.main(args)
+            for mode in ("staged-network-idle", "staged-sizing-idle"):
+                for arg in ("writers", "/tmp"):
+                    with self.assertRaises(ValueError):
+                        witness.main([mode, arg])
             record.assert_not_called()
             observe.assert_not_called()
+
+    def test_sizing_handoff_retains_every_desktop_and_network_pin(self):
+        old_helper = "d110da7d8c385d5c0088adf04f2479694c833e17f6e304f3312caa37255e2fa2"
+        path = "tools/runner_fleet/host_helper.py"
+        policy = transition.policy("a" * 64, dict(release="b" * 64, trials="c" * 64), continuous=True)
+        previous = deepcopy(self.before)
+        previous["files"][path] = old_helper
+        previous["files"].update({k: pins[0] for k, pins in transition.SIZING_CHANGES.items()})
+        previous["pool"] = deepcopy(policy) | dict(helper=old_helper)
+        sizing = previous["pool"]["continuous"]
+        del sizing["core_swap_mib"]
+        del sizing["core_rust_mib"]
+        del sizing["core_rust_disk_gib"]
+        sizing.update(version=2, core_build_mib=6400)
+        digest = rel.sha(rel.canonical(previous))
+        candidate = deepcopy(previous) | dict(
+            release="new",
+            epoch=2,
+            sizing_predecessor=digest,
+            pool=policy,
+            rollback=dict(previous="old", previous_digest=digest),
+            transition=dict(scope=transition.SCOPE, version=3, pool_sha256=rel.sha(rel.canonical(policy))),
+            files=previous["files"]
+            | {path: transition.HELPER}
+            | {k: pins[1] for k, pins in transition.SIZING_CHANGES.items()},
+        )
+        transition.verify_sizing_handoff(previous, candidate)
+        for change in (
+            dict(network_predecessor=digest),
+            dict(sizing_predecessor="wrong"),
+            dict(epoch=1),
+            dict(rollback=dict(previous="other", previous_digest=digest)),
+            dict(host_guests=self.after["host_guests"]),
+            dict(files=candidate["files"] | {"tools/strix_ordinary/pool_network.py": "other"}),
+            dict(files=candidate["files"] | {"tools/strix_pilot.py": "other"}),
+            dict(files=candidate["files"] | {"tools/runner_fleet/backend.py": "other"}),
+            dict(files=previous["files"]),
+            dict(routes="other"),
+            dict(image="other"),
+            dict(pool=policy | {"host_reserve_mib": 0}),
+            dict(pool=policy | {"continuous": policy["continuous"] | {"core_swap_mib": 1024}}),
+        ):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                transition.verify_sizing_handoff(previous, candidate | change)

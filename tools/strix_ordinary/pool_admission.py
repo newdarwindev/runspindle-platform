@@ -10,10 +10,52 @@ import uuid
 
 from tools import strix_pilot as pilot
 from . import admission, release as rel, pool_schedule as schedule, cohort
+from .pool_transition import CORE_SWAP_MIB
 from .witness import STORE
 from .release import require
 
 HOST = rel.BASE / "tools/strix_ordinary/pool_host.py"
+SWAP_PATH = "/var/lib/strix-build.swap"
+
+
+def core_swap_command(resource):
+    """Fixed cloud-init command for the signed Core profile, inside the disposable overlay."""
+    from types import SimpleNamespace
+
+    details = resource["details"]
+    claim = details["serial_claim"]
+    route = SimpleNamespace(repository="newdarwindev/" + claim["repository"])
+    require(
+        details["isolated_direct_pilot"] is True
+        and details["direct_batch"] is None
+        and details["image_sha256"] == rel.IMAGE
+        and claim["slot"] == resource["slot"]
+        and claim["id"] == resource["requested_job"]
+        and claim["repository"] == resource["repository"] == "runspindle-core"
+        and type(claim["guest_swap_mib"]) is int
+        and claim["guest_swap_mib"] == CORE_SWAP_MIB
+        and details["memory_limit_bytes"] == claim["limit"] in schedule.CORE_LIMITS
+        and schedule.continuous_limit(route, claim, claim["workflow"]) == claim["limit"]
+        and pilot.fleet_backend.resource_guest_disk_gib(resource)
+        == (schedule.CORE_RUST_DISK_GIB if claim["limit"] == schedule.CORE_RUST_LIMIT else 24),
+        "unbound Core paging request",
+    )
+    # Use only release constants in root's guest script. Check usable space
+    # after growing the Rust root filesystem, before allocating any swap.
+    minimum_free_mib = 8704 if claim["limit"] == schedule.CORE_RUST_LIMIT else 4400
+    script = f"""import os, shutil, subprocess
+from pathlib import Path
+path = {SWAP_PATH!r}
+size = {CORE_SWAP_MIB} << 20
+if len(Path('/proc/swaps').read_text().splitlines()) != 1 or shutil.disk_usage('/').free < size + ({minimum_free_mib} << 20):
+    raise RuntimeError('unexpected paging or disk space')
+with open(path, 'xb') as stream:
+    os.fchmod(stream.fileno(), 0o600)
+    os.posix_fallocate(stream.fileno(), 0, size)
+subprocess.run(['/sbin/mkswap', path], check=True)
+subprocess.run(['/sbin/swapon', path], check=True)
+"""
+    return ["/usr/bin/python3", "-IB", "-c", script]
 
 
 def host(command, *args):
@@ -165,9 +207,29 @@ class PoolAdmission(admission.SerialAdmission):
         )
 
     def scope(self):
-        return super().scope() | dict(
+        scope = super().scope() | dict(
             slot=self.slot, wave=self.plan["wave"], limit=self.limit, layout=self.layout_hash
         )
+        if self.limit in schedule.CORE_LIMITS:
+            scope["guest_swap_mib"] = CORE_SWAP_MIB
+        return scope
+
+    def disk_plan(self):
+        if self.limit == schedule.CORE_RUST_LIMIT:
+            size = schedule.CORE_RUST_DISK_GIB
+            return size, (size - pilot.fleet_backend.GUEST_DISK_GIB) * pilot.GIB
+        return pilot.guest_disk_plan(self.route)
+
+    def guest_readback(self, machine, resource, pins):
+        if self.limit in schedule.CORE_LIMITS:
+            # cloud-init's boot-finished marker alone cannot prove swapon succeeded.
+            response = machine.ssh(resource, "cat /proc/swaps\n", timeout=30)
+            rows = response.stdout.splitlines()
+            require(
+                len(rows) == 2 and rows[1].split()[:3] == [SWAP_PATH, "file", str(CORE_SWAP_MIB * 1024 - 4)],
+                "Core guest paging differs",
+            )
+        return super().guest_readback(machine, resource, pins)
 
     def state_type(self, base):
         require(

@@ -18,7 +18,7 @@ def inspect(package, *, staged=False):
     from tools import strix_pilot as pilot
 
     rel.require(rel.STATE.stat().st_uid == os.geteuid(), "wrong service identity")
-    if "network_predecessor" in package:
+    if "network_predecessor" in package or "sizing_predecessor" in package:
         budget, reserve = supervisor.capacity(package, staged=staged)
     else:
         budget, reserve = supervisor.capacity()
