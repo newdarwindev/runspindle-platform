@@ -13,7 +13,7 @@ from .witness import STORE, check_stop
 CHECKER_SHA = "04c324416e087b1439ede79d4ab514f7587a0101d8cb51358e7de8fccbce218f"
 
 
-def ledger_row(route, job):
+def ledger_row(route, job, package=None, *, pending=False):
     repo = route.repository.removeprefix("newdarwindev/")
     with closing(sqlite3.connect((rel.STATE / "fleet.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
@@ -46,24 +46,72 @@ def ledger_row(route, job):
             db.execute(
                 "SELECT count(*) FROM events WHERE resource=? AND kind='destroyed'", (row["id"],)
             ).fetchone()[0]
-            == 1,
+            == (0 if pending else 1),
             "missing original release event",
         )
         receipt = claim | {"resource": row["id"], "reservation": event[0]}
-        for name in remaining_keys(db, key, job["name"], repo, earlier, rel.verify() if earlier else {}):
+        for name in remaining_keys(
+            db, key, job["name"], repo, earlier, (package or rel.verify()) if earlier else {}
+        ):
             (saved,) = db.execute("SELECT value FROM control WHERE key=?", (name,)).fetchone()
             require(json.loads(saved) == receipt, "claim index changed")
         return data, receipt
 
 
-def check_result(row, claim, job, workflow, pins):
+def registration_pending(row):
+    details = row["details"]
+    result = details["pilot_result"]
+    steps = result["cleanup_outcome"]["steps"]
+    return (
+        result["cleanup"] == result["cleanup_outcome"]["status"] == "uncertain"
+        and steps
+        == dict(
+            guest_stop="verified", guest_payload_disposal="verified", runner_registration_removal="uncertain"
+        )
+        and len(result["cleanup_errors"]) == 1
+        and result["cleanup_errors"][0]
+        in {
+            "runner cleanup: GitHubRateLimited",
+            "runner cleanup: GitHubUnavailable",
+            "runner cleanup: GitHubRejected",
+            "runner cleanup: RunnerCleanupPending",
+        }
+        and result.get("job", {}).get("runner_id") == details.get("runner_id")
+        and type(details.get("runner_id")) is int
+        and details["runner_id"] > 0
+    )
+
+
+def cleanup_verified(row):
+    details = row["details"]
+    result = details["pilot_result"]
+    if result["cleanup"] == result["cleanup_outcome"]["status"] == "verified":
+        return result["cleanup_errors"] == [] and result["cleanup_outcome"]["steps"] == dict(
+            guest_stop="verified", guest_payload_disposal="verified", runner_registration_removal="verified"
+        )
+    return registration_pending(row) and details.get("registration_recovery") == {
+        "runner_id": details["runner_id"],
+        "runner_name": row["runner_name"],
+        "job_id": row["requested_job"],
+        "resource": row["id"],
+        "absent": True,
+        "generation": details["serial_claim"]["generation"],
+        "invocation": result["vm_stop"]["invocation"],
+        "original_report": rel.sha(rel.canonical(result)),
+    }
+
+
+def check_result(row, claim, job, workflow, pins, *, allow_failure=False, pending=False):
     details = row["details"]
     result = details["pilot_result"]
     require(
-        row["phase"] == "destroyed"
+        row["phase"] == ("uncertain" if pending else "destroyed")
         and row["slot"] == 0
         and job["status"] == "completed"
-        and job["conclusion"] == "success"
+        and (
+            job["conclusion"] == "success"
+            or (allow_failure and job["conclusion"] in ("failure", "timed_out", "cancelled"))
+        )
         and job["runner_id"] == details["runner_id"] > 0
         and job["runner_name"] == row["runner_name"] == "runspindle-fleet-" + row["id"]
         and result["workflow_blob"] == workflow == claim["workflow"]
@@ -76,17 +124,12 @@ def check_result(row, claim, job, workflow, pins):
         "assignment or execution not confirmed",
     )
     require(
-        result["cleanup"] == result["cleanup_outcome"]["status"] == "verified"
-        and result["cleanup_errors"] == []
-        and result["cleanup_outcome"]["steps"]
-        == dict(
-            guest_stop="verified", guest_payload_disposal="verified", runner_registration_removal="verified"
-        )
+        (registration_pending(row) if pending else cleanup_verified(row))
         and details["retention_custody_verified"] is True
         and details["guest_payload_disposal_complete"] is True
         and details["image_retained_dependencies_v1"] == []
-        and details["image_reference_v1"]["state"] == "released"
-        and details["image_reference_audit"] is True,
+        and details["image_reference_v1"]["state"] == ("uncertain" if pending else "released")
+        and (pending or details["image_reference_audit"] is True),
         "cleanup not verified",
     )
     if pins is not None:
@@ -115,15 +158,21 @@ def check_result(row, claim, job, workflow, pins):
     check_stop(start, stop, stop["events"])
 
 
-def teardown(route, job, workflow, pins):
-    row, claim = ledger_row(route, job)
-    check_result(row, claim, job, workflow, pins)
+def sealed_payload(row):
     result = row["details"]["pilot_result"]
     for phase in ("start", "stop"):
         path = STORE / (row["id"] + "." + phase + ".json")
         require(rel.read(path) == rel.canonical(result["vm_" + phase]), "independent witness changed")
     serial = row["details"]["guest_payload_disposal"]["serial_sha256"]
     verify_record(row, serial, lambda resource: privileged_receipt(resource, CHECKER_SHA))
+    return serial
+
+
+def teardown(route, job, workflow, pins, *, package=None, allow_failure=False):
+    row, claim = ledger_row(route, job, package)
+    check_result(row, claim, job, workflow, pins, allow_failure=allow_failure)
+    result = row["details"]["pilot_result"]
+    serial = sealed_payload(row)
     return dict(
         job=job["id"],
         name=job["name"],

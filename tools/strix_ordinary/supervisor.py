@@ -5,25 +5,14 @@ import fcntl
 import json
 import os
 import signal
-import sqlite3
-import subprocess
 import time
-from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
-from runner_fleet.single_probe import (
-    STATE_DIRECTORY,
-    manager_stopped,
-    validate_state_directory,
-    verify_deployed_guard,
-    verify_host_lifetime_policy,
-)
-from runner_fleet.state import State
 from tools import strix_pilot as pilot
 from tools.runner_fleet.direct_routing import queued_jobs
 from tools.runner_fleet.github_jobs import inventory
-from tools.runner_fleet.storage_identity import storage_identity
 from . import cohort, submission as pr, release as rel, proof
+from .inbox import Inbox
 from .admission import SerialAdmission
 from .release import OWNER, require
 
@@ -35,6 +24,16 @@ def log(event, **fields):
 
 
 def capacity():
+    from runner_fleet.single_probe import (
+        STATE_DIRECTORY,
+        manager_stopped,
+        validate_state_directory,
+        verify_deployed_guard,
+        verify_host_lifetime_policy,
+    )
+    from tools.runner_fleet.storage_identity import storage_identity
+
+    require(STATE_DIRECTORY == rel.STATE, "native state directory changed")
     manager_stopped()
     verify_host_lifetime_policy()
     verify_deployed_guard()
@@ -68,6 +67,58 @@ def worker(route, job, workflow, package):
     raise SystemExit(pilot.run(args, serial=admission))
 
 
+def recover_registration(state, routes, package):
+    """Retry only a known offline registration after independent physical teardown."""
+    with state.lock():
+        (row,) = state.active()
+        require(
+            row["phase"] == "uncertain" and row["slot"] == 0 and proof.registration_pending(row),
+            "capacity is still in use or requires physical review",
+        )
+        details = row["details"]
+        scope = details["serial_claim"]
+        repo = "newdarwindev/" + row["repository"]
+        (route,) = [r for r in routes if r.repository == repo and r.workflow_id == scope["workflow_id"]]
+        require(
+            scope["release"] == rel.sha(rel.canonical(package))
+            and rel.verify() == package
+            and scope["workflow"] in (route.workflow_blob, *route.additional_workflow_blobs)
+            and scope["id"] == row["requested_job"],
+            "different registration scope",
+        )
+        result = details["pilot_result"]
+        require(rel.observe("idle")["owners"][0] == result["vm_stop"]["owner"], "VM owner changed")
+        job = api("GET", f"/repos/{repo}/actions/jobs/{row['requested_job']}")
+        observed, claim = proof.ledger_row(route, job, package, pending=True)
+        require(observed == row, "durable recovery identity changed")
+        pins = package["pins"] if pilot.is_shared_validation_route(route) else None
+        proof.check_result(row, claim, job, scope["workflow"], pins, allow_failure=True, pending=True)
+        proof.sealed_payload(row)
+        # remove_owned_runner checks the name, ID, label and idle/offline state
+        # immediately before any removal, including after a lost response.
+        pilot.remove_owned_runner(repo, row["runner_name"], scope["label"], details["runner_id"])
+        require(not inventory(api, f"/repos/{repo}/actions/runners", "runners"), "registration remains")
+        require(
+            state.active() == [row]
+            and rel.observe("idle")["owners"][0] == result["vm_stop"]["owner"]
+            and rel.verify() == package,
+            "changed state during reconciliation",
+        )
+        receipt = dict(
+            runner_id=details["runner_id"],
+            runner_name=row["runner_name"],
+            job_id=row["requested_job"],
+            resource=row["id"],
+            absent=True,
+            generation=scope["generation"],
+            invocation=result["vm_stop"]["invocation"],
+            original_report=rel.sha(rel.canonical(result)),
+        )
+        state.update(row, "destroyed", registration_recovery=receipt)
+        proof.teardown(route, job, scope["workflow"], pins, package=package, allow_failure=True)
+        log("registration_recovered", repo=repo, job=job["id"], runner_id=details["runner_id"])
+
+
 def rank(route, row):
     # All component validation precedes composition. Preserve explicitly enabled
     # auto-merge and process it after the heads that share the current main.
@@ -99,6 +150,10 @@ class Coordinator:
         self.pending = None
         self.cursor = 0
         self.held = {}
+        self.recheck = {}
+        self.inbox = Inbox(self.routes, package, log)
+        self.turn_for_pr = False
+        self.no_job_since = {}
         self.last_idle = 0
 
     def remember(self, state, current, completed):
@@ -144,16 +199,35 @@ class Coordinator:
         child = pilot.get_context("fork").Process(target=worker, args=(route, job, workflow, self.package))
         child.start()
         try:
-            child.join()
+            while child.is_alive():
+                child.join(15)
+                if child.is_alive() and not self.stopping.is_set():
+                    try:
+                        if self.inbox.next <= time.monotonic() and not pilot.github_rate_limit_delay(
+                            0, reserve=650
+                        ):
+                            self.inbox.sample()
+                    except Exception as exc:
+                        log("inventory_deferred", reason=type(exc).__name__)
         finally:
             child.join()
         # Process status alone never releases another job.
-        require(child.exitcode == 0, "worker stopped without a verified success")
+        require(child.exitcode in (0, 1), "interrupted worker requires reconciliation")
         job = api("GET", f"/repos/{route.repository}/actions/jobs/{job['id']}")
         rel.observe("idle")
         require(not inventory(api, f"/repos/{route.repository}/actions/runners", "runners"), "runner remains")
         pins = self.package["pins"] if pilot.is_shared_validation_route(route) else None
-        log("released", **proof.teardown(route, job, workflow, pins))
+        require((child.exitcode == 0) == (job["conclusion"] == "success"), "worker and terminal job disagree")
+        result = proof.teardown(route, job, workflow, pins, package=self.package, allow_failure=True)
+        log("released", repo=route.repository, conclusion=job["conclusion"], **result)
+        if job["conclusion"] != "success":
+            log(
+                "failed_job",
+                repo=route.repository,
+                run=job["run_id"],
+                job=job["id"],
+                result=job["conclusion"],
+            )
 
     def progress(self, state, route, run, *, expected=None):
         if expected:
@@ -174,10 +248,15 @@ class Coordinator:
             rel.observe("idle")
             self.remember(state, current, completed)
             self.follow = None
+            self.no_job_since.pop((route.repository, run["id"]), None)
             return True
         if ready:
+            self.no_job_since.pop((route.repository, run["id"]), None)
             self.dispatch(route, ready[0], current.workflow_blob)
         else:
+            stamp = self.no_job_since.setdefault((route.repository, run["id"]), time.monotonic())
+            if expected is None:
+                require(time.monotonic() - stamp < 90, "no job ready on this run")
             self.stopping.wait(8)
         return False
 
@@ -245,119 +324,172 @@ class Coordinator:
             )
 
     def next_pr(self, state):
-        candidates = []
-
-        def scan(route):
-            try:
-                base, rows = pr.rows(route)
-                cfg = self.package["repos"][route.repository]
-                return [(route, p) for p in rows if pr.eligible(route, p, base, exceptional=cfg.get("retry"))]
-            except (KeyError, ValueError, TypeError, subprocess.SubprocessError) as exc:
-                log("pr_read_held", repo=route.repository, reason=type(exc).__name__)
-                return []
-
-        with ThreadPoolExecutor(max_workers=2) as pool:
-            for group in pool.map(scan, self.ordinary.values()):
-                candidates.extend(group)
-        for route, row in sorted(candidates, key=lambda x: rank(*x)):
+        now = time.monotonic()
+        self.recheck = {key: value for key, value in self.recheck.items() if value > now}
+        for route, row in sorted(self.inbox.heads, key=lambda x: rank(*x)):
             if self.stopping.is_set():
                 return False
             number, head = row["number"], row["headRefOid"]
-            if pr.intent_for(route, head) is not None:
+            key = (route.repository, number, head, row["baseRefOid"])
+            if key in self.recheck:
                 continue
             try:
+                # An uncertain write is read back by its recorded immutable ref.
+                # submit never creates a second ref if an intent already exists.
                 run = self.submit(state, route, number, head)
-                self.pending = (route, number, head, time.monotonic())
+                if run is not None and run["status"] == "completed":
+                    self.recheck[key] = now + 300
+                    continue
+                self.pending = (route, number, head, time.monotonic()) if run is None else None
                 if run:
                     self.follow = (route, run["id"])
-                    self.pending = None
+                self.turn_for_pr = False
                 return True
-            except (ValueError, pilot.RoutingError, pilot.GitHubRejected) as exc:
-                log("submission_held", repo=route.repository, pr=number, head=head, reason=str(exc)[:140])
+            except pilot.GitHubRateLimited:
+                raise
+            except Exception as exc:
+                self.recheck[key] = now + 180
+                log("submission_held", repo=route.repository, pr=number, head=head, reason=type(exc).__name__)
         return False
+
+    def refuse(self, route, run_id, exc):
+        self.held[self.routes.index(route), run_id] = time.monotonic() + 120
+        self.no_job_since.pop((route.repository, run_id), None)
+        if self.follow == (route, run_id):
+            self.follow = None
+        log("run_held", repo=route.repository, run=run_id, reason=type(exc).__name__)
 
     def poll(self, state):
         if self.pending:
             route, number, head, since = self.pending
-            run = self.submit(state, route, number, head)
-            if run is not None:
-                self.follow = (route, run["id"])
+            try:
+                run = self.submit(state, route, number, head)
+                if run is not None:
+                    self.follow = (route, run["id"])
+                    self.pending = None
+                elif time.monotonic() - since >= 120:
+                    log("unconfirmed_submission", repo=route.repository, pr=number, head=head)
+                    self.pending = None
+                    # Do not wait indefinitely on the first missing event.
+                    for r, row in self.inbox.heads:
+                        if r == route and row["number"] == number:
+                            self.recheck[(r.repository, number, head, row["baseRefOid"])] = (
+                                time.monotonic() + 300
+                            )
+                else:
+                    self.stopping.wait(8)
+                    return
+            except Exception:
                 self.pending = None
-            elif time.monotonic() - since > 120:
-                log("unconfirmed_submission", repo=route.repository, pr=number, head=head)
-                self.pending = None
-            else:
-                self.stopping.wait(8)
-                return
+                raise
         if self.follow:
             route, run_id = self.follow
             run = api("GET", f"/repos/{route.repository}/actions/runs/{run_id}")
             if run["status"] == "completed" and run["conclusion"] != "success":
                 log("failed_run", run=run_id, repo=route.repository, result=run["conclusion"])
                 self.follow = None
+                self.inbox.next = 0
                 return
-            self.progress(state, route, run)
+            if self.progress(state, route, run):
+                self.inbox.next = 0
             return
-        # Refresh all native queue routes, with a bounded exclusion of refused
-        # jobs. A refused job must never monopolize the next scan.
-        self.held = {k: t for k, t in self.held.items() if t > time.monotonic()}
-        selected = pilot.next_queued_job(self.routes, self.cursor, active_single_runs=self.held)
-        if selected:
-            index, run_id, job_id = selected
-            route = self.routes[index]
-            self.cursor = (index + 1) % len(self.routes)
+
+        self.held = {key: stamp for key, stamp in self.held.items() if stamp > time.monotonic()}
+        if self.turn_for_pr and self.next_pr(state):
+            return
+        for hint in self.inbox.available(self.cursor, self.held):
+            if self.stopping.is_set():
+                return
+            route = self.routes[hint.index]
+            self.cursor = (hint.index + 1) % len(self.routes)
             try:
                 if pilot.is_shared_validation_route(route):
-                    run = api("GET", f"/repos/{route.repository}/actions/runs/{run_id}")
+                    run = api("GET", f"/repos/{route.repository}/actions/runs/{hint.run}")
+                    require(
+                        run["run_attempt"] == hint.attempt
+                        and run["head_sha"] == hint.head
+                        and run["status"] in cohort.LIVE,
+                        "expired run hint",
+                    )
+                    self.follow = (route, hint.run)
                     self.progress(state, route, run)
-                    if run["status"] != "completed":
-                        self.follow = (route, run_id)
                 else:
-                    attempt, jobs = queued_jobs(api, route, run_id, actor_ids={OWNER})
-                    (job,) = [item for item in jobs if item["id"] == job_id]
-                    self.dispatch(route, job, attempt.workflow_blob)
+                    attempt, jobs = queued_jobs(api, route, hint.run, actor_ids={OWNER})
+                    require(
+                        attempt.attempt == hint.attempt and attempt.sha == hint.head and jobs,
+                        "stale or empty direct run",
+                    )
+                    self.dispatch(route, min(jobs, key=lambda job: job["id"]), attempt.workflow_blob)
+                self.turn_for_pr = True
                 return
-            except (ValueError, KeyError, TypeError, pilot.GitHubRejected) as exc:
-                self.held[index, run_id] = time.monotonic() + 300
-                log("job_held", repo=route.repository, run=run_id, job=job_id, reason=str(exc)[:140])
+            except pilot.GitHubRateLimited:
+                raise
+            except Exception as exc:
+                self.refuse(route, hint.run, exc)
+                # Keep rotations fair, but never continue through a capacity hold.
+                if state.active():
+                    raise
         if not self.next_pr(state):
             if time.monotonic() - self.last_idle > 600:
-                log("idle", eligible=0)
+                log(
+                    "waiting",
+                    live=len(self.inbox.queue),
+                    candidates=len(self.inbox.heads),
+                    unavailable=len(self.inbox.failures),
+                    held=len(self.held),
+                )
                 self.last_idle = time.monotonic()
-            self.stopping.wait(45)
+            self.stopping.wait(min(45, max(1, self.inbox.next - time.monotonic())))
+
+    def tick(self, state):
+        require(rel.verify() == self.package, "release changed")
+        if pilot.github_rate_limit_delay(0, reserve=500):
+            raise pilot.GitHubRateLimited("reserve for observation and cleanup")
+        # Always observe changes, even while waiting for a qualification or
+        # operational hold. These snapshots have no authority to run anything.
+        self.inbox.sample()
+        if self.stopping.is_set():
+            return
+        if state.active():
+            recover_registration(state, self.routes, self.package)
+            require(not state.active(), "unresolved guest or reservation")
+        if not self.tether_done:
+            self.qualify(state)
+        else:
+            self.poll(state)
+
+    def loop(self, state):
+        consecutive = 0
+        while not self.stopping.is_set():
+            try:
+                self.tick(state)
+                consecutive = 0
+            except Exception as exc:
+                # Fail closed for this iteration. Never admit the next job on
+                # unknown state, never drop the watcher on a malformed response.
+                consecutive = min(consecutive + 1, 6)
+                if self.follow:
+                    self.refuse(*self.follow, exc)
+                if isinstance(exc, pilot.GitHubRateLimited):
+                    wait = max(30, min(300, pilot.github_rate_limit_delay(60, reserve=500)))
+                else:
+                    wait = min(60, 2**consecutive)
+                log(
+                    "hold",
+                    reason=type(exc).__name__,
+                    delay=wait,
+                    phase=(
+                        "core" if not self.core_done else "tether" if not self.tether_done else "dispatch"
+                    ),
+                )
+                self.stopping.wait(wait)
 
     def watch(self):
-        state = State(STATE_DIRECTORY)
+        from runner_fleet.state import State
+
+        state = State(rel.STATE)
         try:
-            while not self.stopping.is_set():
-                try:
-                    require(rel.verify() == self.package, "release changed")
-                    require(not state.active(), "unresolved guest or reservation")
-                    if pilot.github_rate_limit_delay(0, reserve=400):
-                        raise pilot.GitHubRateLimited("reserve for cleanup")
-                    if not self.tether_done:
-                        self.qualify(state)
-                    else:
-                        self.poll(state)
-                except (
-                    pilot.GitHubRateLimited,
-                    pilot.GitHubUnavailable,
-                    pilot.GitHubRejected,
-                    pilot.CapacityUnavailable,
-                    ValueError,
-                    KeyError,
-                    TypeError,
-                    OSError,
-                    sqlite3.Error,
-                    subprocess.SubprocessError,
-                ) as exc:
-                    log("hold", reason=type(exc).__name__, detail=str(exc)[:150])
-                    if self.follow:
-                        # Re-discover against fresh PR, run and claim state.
-                        route, run_id = self.follow
-                        self.held[self.routes.index(route), run_id] = time.monotonic() + 120
-                        self.follow = None
-                    self.stopping.wait(25)
+            self.loop(state)
         finally:
             state.db.close()
 
@@ -366,7 +498,7 @@ def watch(package):
     stopping = Event()
     signal.signal(signal.SIGTERM, lambda *_: stopping.set())
     fd = os.open(
-        STATE_DIRECTORY / "serial-coordinator.lock",
+        rel.STATE / "serial-coordinator.lock",
         os.O_CREAT | os.O_RDWR | os.O_CLOEXEC | os.O_NOFOLLOW,
         0o600,
     )

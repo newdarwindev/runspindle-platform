@@ -57,3 +57,25 @@ The unit must enforce the build mount and preserve existing startup checks.
 Tests in `tests/test_strix_serial_service.py` cover changed scope, duplicate
 writes, stale approval, failed phases, guest bindings and mismatched receipts.
 Host acceptance also requires the live job and independent cleanup records.
+
+## Queue availability
+
+The foreground service reads recent runs, periodically pages through active
+runs, and checks open PRs again while a guest is working. Conditional responses
+reuse only the exact query's prior hints. The scheduler rotates through routes,
+backs off on incomplete reads and retains a quota reserve for cleanup. Track
+`queue_change`, `pr_changed`, `read_held`, `read_restored`, `pickup` and
+`released` alongside the Actions job ID. An empty inventory after a failed
+read cannot establish that the fleet is idle.
+
+A failed job with proven assignment and disposal allows independent work to
+continue. Only GitHub can skip a dependent job. A failed run cannot satisfy
+qualification. A lost cleanup response is recoverable only when the original
+registration, stopped VM, payload receipt and claim agree. A registration
+that is still busy or has a different identity stays on hold.
+
+Configure systemd to restart the foreground process after an unexpected exit,
+including a clean return, with a delay and no restart burst cutoff. Use a
+mixed kill mode and allow a running guest to finish and clean up on a planned
+stop. A restart must reverify the selected release and reconcile the ledger.
+Queue regression tests are in `tests/test_strix_queue_resilience.py`.

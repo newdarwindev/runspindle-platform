@@ -243,13 +243,15 @@ class SerialAdmission:
         recovery = rel.parse(rel.read(rel.RUNTIME / self.package["recovery"]["file"]))
         for slot, owner in enumerate(current["owners"]):
             latest = state.db.execute(
-                "SELECT id, details FROM resources WHERE slot=? ORDER BY created DESC LIMIT 1", (slot,)
+                "SELECT id, details, runner_name, requested_job FROM resources WHERE slot=? ORDER BY created DESC LIMIT 1",
+                (slot,),
             ).fetchone()
             require(latest and owner[0] == latest[0], "slot owner and ledger disagree")
             if owner == recovery["owners"][slot]:
                 continue
             require(slot == 0, "a held slot changed")
             from .witness import STORE, check_stop
+            from .proof import cleanup_verified
 
             prior = json.loads(latest[1])
             start = rel.parse(rel.read(STORE / (owner[0] + ".start.json")))
@@ -260,8 +262,7 @@ class SerialAdmission:
                 and stop == result["vm_stop"]
                 and start["owner"] == owner
                 and start["generation"] == prior["serial_claim"]["generation"]
-                and result["cleanup"] == "verified"
-                and result["cleanup_errors"] == []
+                and cleanup_verified(dict(latest) | {"details": prior})
                 and prior["image_reference_v1"]["state"] == "released"
                 and prior["guest_payload_disposal_complete"] is True
                 and prior["retention_custody_verified"] is True,

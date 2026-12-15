@@ -36,7 +36,7 @@ def names(jobs, run, attempt, head, graph):
     return by_name
 
 
-def candidates(graph, roster):
+def candidates(graph, roster, *, finish_failed=False):
     """Only pick ready jobs after reconciling every predecessor with teardown."""
     required = set(graph)
     if AUTH.intersection(required):
@@ -46,10 +46,27 @@ def candidates(graph, roster):
         initial.remove("mutation_2")
     require(initial <= set(roster) <= required, "hold for complete workflow roots")
     done = set()
+    failed = set()
     ready = set()
     for name, job in roster.items():
         if job["status"] == "completed":
-            require(job["conclusion"] == "success", "predecessor did not pass " + name)
+            if job["conclusion"] != "success":
+                # Only a real failed assignment or GitHub's dependency skip
+                # can be terminal during a failed run. None count as passing.
+                skipped = (
+                    name == "mutation_2"
+                    and AUTH <= required
+                    and job["conclusion"] == "skipped"
+                    and not job.get("runner_id")
+                    and not job.get("runner_name")
+                )
+                assigned = (
+                    job["conclusion"] in ("failure", "timed_out", "cancelled")
+                    and positive(job.get("runner_id"))
+                    and bool(job.get("runner_name"))
+                )
+                require(finish_failed and (assigned or skipped), "predecessor did not pass " + name)
+                failed.add(name)
             done.add(name)
         elif job["status"] == "queued":
             require(
@@ -66,9 +83,21 @@ def candidates(graph, roster):
                 and not job.get("runner_name"),
                 "unresolved live assignment",
             )
-    if AUTH <= required and not AUTH <= done:
-        require("mutation_2" not in done, "mutation_2 preceded auth")
-        ready.discard("mutation_2")
+    if AUTH <= required:
+        if not AUTH <= done:
+            require("mutation_2" not in done, "mutation_2 preceded auth")
+            ready.discard("mutation_2")
+        elif failed & AUTH:
+            require(
+                "mutation_2" not in roster
+                or (
+                    roster["mutation_2"]["status"] == "completed"
+                    and roster["mutation_2"]["conclusion"] == "skipped"
+                ),
+                "failed auth cannot authorize mutation_2",
+            )
+        elif "mutation_2" in failed:
+            require(roster["mutation_2"]["conclusion"] != "skipped", "unexplained dependency skip")
     if not (required - {AGGREGATE}) <= done:
         require(AGGREGATE not in done, "aggregate preceded partitions")
         ready.discard(AGGREGATE)
@@ -168,6 +197,7 @@ def source(api, route, run, blob, package):
         intent = pr.intent_for(route, head)
         require(
             mirror[2] == head
+            and run["run_attempt"] == 1
             and intent
             and intent["branch"] == branch
             and intent["number"] == number
@@ -215,7 +245,7 @@ def validation(api, route, run_id, package, *, terminal=False):
         source(api, route, run, current.workflow_blob, package)
     jobs = inventory(api, f"{pre}/attempts/{current.attempt}/jobs", "jobs")
     roster = names(jobs, run_id, current.attempt, current.sha, graph)
-    ready = candidates(graph, roster)
+    ready = candidates(graph, roster, finish_failed=not terminal)
     if terminal:
         require(
             not ready and set(roster) == set(graph) and all(r["conclusion"] == "success" for r in jobs),
@@ -280,9 +310,11 @@ def reconcile(api, route, run_id, package, *, terminal=False):
     )
     done = proof.serial_order(
         [
-            proof.teardown(route, j, current.workflow_blob, package["pins"])
+            proof.teardown(
+                route, j, current.workflow_blob, package["pins"], package=package, allow_failure=not terminal
+            )
             for j in roster.values()
-            if j["status"] == "completed"
+            if j["status"] == "completed" and j["conclusion"] != "skipped"
         ]
     )
     if terminal:
