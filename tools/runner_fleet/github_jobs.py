@@ -26,6 +26,7 @@ TETHER_LANES = {
 PLATFORM = "newdarwindev/runspindle-platform"
 PLATFORM_CI_WORKFLOW = 417167694
 PLATFORM_CI_BLOB = "2527359d13479c2ac1577067abe33b3e299c2e46"
+PLATFORM_CI_NODE24_BLOB = "7707cba3a39649055ba1782df772b05a650dcf81"
 LAB = "newdarwindev/runspindle-lab"
 DEMO = "newdarwindev/runspindle-demo-suite"
 NEXT = "newdarwindev/runspindle-next-experiment"
@@ -150,7 +151,7 @@ class Route:
             raise RoutingError("unreviewed Tether lane")
         if self.platform_ci and (
             self.repository_id != 1456482803
-            or self.workflow_blob != PLATFORM_CI_BLOB
+            or self.workflow_blob not in (PLATFORM_CI_BLOB, PLATFORM_CI_NODE24_BLOB)
             or self.additional_workflow_blobs
         ):
             raise RoutingError("unreviewed Platform CI workflow")

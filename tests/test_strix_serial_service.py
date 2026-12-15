@@ -332,6 +332,43 @@ class SerialTests(TestCase):
             with self.assertRaises(ValueError):
                 admission.check_guest(obs, resource, pins | {k: "different"})
 
+    def test_platform_checkout_migration_requires_one_exact_selected_blob(self):
+        old = jobs.Route(jobs.PLATFORM, 1456482803, jobs.PLATFORM_CI_WORKFLOW, jobs.PLATFORM_CI_BLOB)
+        new = replace(old, workflow_blob=jobs.PLATFORM_CI_NODE24_BLOB)
+        self.assertNotEqual(old, new)
+        self.assertEqual(pilot.pinned_job_image(old), pilot.pinned_job_image(new))
+        repo = dict(id=new.repository_id, full_name=new.repository, private=new.private)
+        row = dict(
+            id=81,
+            workflow_id=new.workflow_id,
+            path=new.workflow_path,
+            head_sha=HEAD,
+            head_branch="main",
+            event="workflow_run",
+            run_attempt=1,
+            status="queued",
+            actor={"id": 12},
+            triggering_actor={"id": 12},
+            repository=repo,
+            head_repository=repo,
+        )
+
+        def observe(route, blob):
+            read = Mock(side_effect=[row, {"type": "file", "sha": blob}])
+            return jobs.observe_push(read, route, 81, statuses=("queued",), actor_ids={12})
+
+        for selected, other in ((old, new), (new, old)):
+            observed = observe(selected, selected.workflow_blob)
+            self.assertEqual(observed.workflow_blob, selected.workflow_blob)
+            with self.assertRaises(jobs.RoutingError):
+                observe(selected, other.workflow_blob)
+            with self.assertRaises(jobs.RoutingError):
+                replace(selected, additional_workflow_blobs=(other.workflow_blob,))
+            with self.assertRaises(jobs.RoutingError):
+                replace(selected, repository_id=13)
+        with self.assertRaises(jobs.RoutingError):
+            replace(new, workflow_blob="fb2d8f86344b9900d38f798003a11f3df57816ba")
+
     def test_exact_eleven_auxiliary_workflows(self):
         routes = [
             jobs.Route(repo, rid, wid, record[2])

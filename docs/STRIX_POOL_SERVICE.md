@@ -109,6 +109,19 @@ recent results. Every hint still needs fresh proof before dispatch.
 
 ## Recovery and evidence
 
+Select a single Platform follow-up blob per inventory. Keep the old
+inventory and the matching previous signed release for rollback.
+The inventory named `direct-routes-platform-node24-20261215.json`
+differs from `direct-routes-statusline-20261205.json` only at workflow
+417167694, where the reviewed checkout update changed the blob from
+`2527359d13479c2ac1577067abe33b3e299c2e46` to
+`7707cba3a39649055ba1782df772b05a650dcf81`. Verify that the main
+workflow bytes differ only by the pinned checkout commit, that the
+scaffold digest agrees, and that the route still requires a main
+`workflow_run` with the dedicated scaffold label and original auxiliary
+image. Sign the complete inventory digest. An additional blob on this
+route is always invalid.
+
 Read `inventory`, `queue_change`, `pr_changed`, `wave`, `group`, `pickup`,
 `pressure_wait`, `preflight_held`, `preflight_retry`, `deferred`, `released`
 and `trial_passed` events with their run and job IDs. Reconcile terminal jobs
