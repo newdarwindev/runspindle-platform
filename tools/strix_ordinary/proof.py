@@ -89,6 +89,10 @@ def cleanup_verified(row):
         return result["cleanup_errors"] == [] and result["cleanup_outcome"]["steps"] == dict(
             guest_stop="verified", guest_payload_disposal="verified", runner_registration_removal="verified"
         )
+    if "prelistener_recovery" in details:
+        from . import pool_recovery
+
+        return pool_recovery.pending(row) and details["prelistener_recovery"] == pool_recovery.recovery(row)
     return registration_pending(row) and details.get("registration_recovery") == {
         "runner_id": details["runner_id"],
         "runner_name": row["runner_name"],

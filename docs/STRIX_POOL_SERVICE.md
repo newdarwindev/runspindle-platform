@@ -146,6 +146,27 @@ guests separately using the four VM service cgroups. Use distinct
 GitHub runner IDs and overlapping job intervals for actual Actions
 concurrency. These three counts differ during boot and teardown.
 
+## Keeping the four slots supplied
+
+Verify the full ordinary image digest once at the start of each continuous
+group under the shared publisher lock. Hold the lock through the last worker
+and its cleanup. Each child still holds its own custody lock, checks the
+production receipt against the current path and inode, and performs both
+transition checks and the guest readback. A replacement image requires a
+new verification. A concurrent stop can invalidate the physical peer
+snapshot. Roll back that reservation and allow a fresh preflight only if
+the job and slot remained unclaimed.
+
+Use the response headers on the actual GitHub requests to track all observed
+REST reset times. The general quota endpoint can report a different reset
+window. Forked workers share the lowest remaining count for each window.
+Check the cleanup reserve before another admission. Honor a rate limit
+across the whole pool, including a longer server-requested delay. Watch
+`quota_window`, `quota_reserve` and `quota_pause` for changes.
+An in-memory GET response can be reused only after GitHub returns 304
+for the same path and entity tag. Discard cached bodies at fork. Keep
+mutations and runner enrollment data out of this cache.
+
 ## Recovery and evidence
 
 Select a single Platform follow-up blob per inventory. Keep the old
@@ -167,8 +188,19 @@ and `trial_passed` events with their run and job IDs. Reconcile terminal jobs
 against live GitHub Actions, the durable control entries, sealed VM receipts
 and the archive verifier. Rejected or deferred work must leave other eligible
 work discoverable. A lost registration cleanup response requires an exact
-matching terminal assignment and proven guest disposal. Uncertain physical
-state stays occupied.
+matching terminal assignment and proven guest disposal for an executed
+job. Uncertain physical state stays occupied.
+
+For a transient GitHub outage before listener startup, verify the unassigned
+job, both claim keys, complete phase history, original start and stop,
+sealed payload and released image reference. An offline registration left
+by a failed configuration readback must be idle and match the exact name,
+custom label and ID before removal. Recheck absence and job state after
+removal. Preserve the original report. A fresh claim adds a suffix for
+each interrupted resource, with at most two such predecessors. Crossing
+a release boundary requires the signed record of each interruption.
+Reject a prior runner assignment, job execution or failed check. A recovery
+receipt never qualifies a job.
 
 For rollback, drain again and reverify all owners under exclusive custody.
 Restore the verified previous network and selector only when their owner

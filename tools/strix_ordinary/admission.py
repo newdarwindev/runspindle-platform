@@ -35,7 +35,15 @@ def remaining_keys(db, identity, name, repo, earlier, package):
         return keys
     from .witness import STORE
 
+    require(len(earlier) <= 2, "interrupted attempts exhausted")
     for row in earlier:
+        require(row["phase"] == "destroyed" and "details" in row.keys(), "not a reconciled claim")
+        if json.loads(row["details"]).get("pilot_result", {}).get("vm_stop"):
+            require(package.get("pool", {}).get("continuous"), "no approved interruption policy")
+            from . import pool_recovery
+
+            keys = pool_recovery.previous(db, row, package, keys, identity, repo, name)
+            continue
         require(row["phase"] == "destroyed" and row["slot"] == 0, "claim was not released")
         resource = row["id"]
         consent = package.get("interrupted", {}).get(resource)

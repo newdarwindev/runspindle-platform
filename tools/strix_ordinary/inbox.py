@@ -25,6 +25,14 @@ class Hint:
 
 
 def listing(path, etag=None):
+    from tools import strix_pilot as pilot
+
+    if pilot.POOL_BUDGET is not None:
+        result, tag = pilot.api("GET", path, include=True, etag=etag)
+        if result is None:
+            require(etag is not None, "unbound queue response")
+            return None, etag
+        return result, tag if pilot.valid_etag(tag) else None
     argv = [
         "/usr/bin/gh",
         "api",

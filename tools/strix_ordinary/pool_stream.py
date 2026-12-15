@@ -370,7 +370,10 @@ class Stream:
         try:
             schedule.pressure()
             for s, row in self.owned().items():
-                if row["phase"] == "cleaning":
+                if (
+                    row["phase"] == "cleaning"
+                    or (row["details"].get("job_observation") or {}).get("status") == "completed"
+                ):
                     return None
                 if row["phase"] in ("isolated", "registered"):
                     try:
@@ -497,6 +500,13 @@ class Stream:
             self.owner.stopping.wait(1)
 
     def run(self, route, jobs, workflow):
+        # The coordinator keeps the publisher interlock through every fork,
+        # teardown and receipt. Each child also acquires its own native lock.
+        with self.state.image_maintenance.locked(exclusive=False, participant="state"):
+            self.book.seal(self.package)
+            return self.protected_run(route, jobs, workflow)
+
+    def protected_run(self, route, jobs, workflow):
         from .pool_dispatch import wait
 
         require(

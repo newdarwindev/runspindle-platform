@@ -261,6 +261,11 @@ class PoolAdmission(admission.SerialAdmission):
         return result
 
     def exact(self, route, job, workflow):
+        if self.keys != admission.claim_keys(self.identity, job["name"], self.repo):
+            from .pool_recovery import unassigned
+
+            fresh = pilot.api("GET", f"/repos/{route.repository}/actions/jobs/{job['id']}")
+            unassigned(fresh, self.scope())
         peers = {
             r["requested_job"]: r
             for s, r in self.peers().items()
@@ -296,9 +301,25 @@ class PoolAdmission(admission.SerialAdmission):
         live = self.peers()
         maximum = 4 if self.book is not None else min(4, len(self.plan["layout"]))
         require(self.slot not in live and len(live) < maximum, "slot occupied")
-        snap = rel.observe("peers", *(f"{s}={r['id']}" for s, r in live.items()))
-        self.check_slots(state, snap, live)
-        self.budget = self.assess(live)
+        if any(
+            r["phase"] == "cleaning"
+            or (r["details"].get("job_observation") or {}).get("status") == "completed"
+            for r in live.values()
+        ):
+            raise pilot.CapacityUnavailable("peer releasing its slot")
+        try:
+            snap = rel.observe("peers", *(f"{s}={r['id']}" for s, r in live.items()))
+            self.check_slots(state, snap, live)
+            self.budget = self.assess(live)
+        except (subprocess.CalledProcessError, FileNotFoundError) as exc:
+            # A peer may stop between the ledger read and the independent
+            # PID snapshot. Roll back and re-do the entire admission once.
+            if live and any(
+                not (Path("/sys/fs/cgroup/system.slice") / f"runspindle-vm-{s}.service").exists()
+                for s in live
+            ):
+                raise pilot.CapacityUnavailable("peer stopped during snapshot") from exc
+            raise
 
     def assess(self, live):
         from tools.runner_fleet.storage_identity import storage_identity

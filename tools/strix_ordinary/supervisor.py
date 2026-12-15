@@ -75,14 +75,34 @@ def recover_registration(state, routes, package):
     """Retry only a known offline registration after independent physical teardown."""
     with state.lock():
         active = state.active()
+        if package.get("pool", {}).get("continuous"):
+            from . import pool_recovery
+
+            require(
+                len({r["slot"] for r in active}) == len(active)
+                and all(
+                    r["phase"] == "uncertain"
+                    and r["slot"] in package["slots"]
+                    and (proof.registration_pending(r) or pool_recovery.pending(r))
+                    for r in active
+                ),
+                "unresolved slot during recovery",
+            )
+            for r in active:
+                if pool_recovery.pending(r):
+                    decision = pool_recovery.reconcile(state, r, routes, package)
+                    log(
+                        "unassigned_recovered",
+                        repo="newdarwindev/" + r["repository"],
+                        job=decision["job"],
+                        slot=r["slot"],
+                    )
+                    return
         row, *others = active
         require(
             len({r["slot"] for r in active}) == len(active)
             and all(
-                r["phase"] == "uncertain"
-                and r["slot"] in package["slots"]
-                and r["repository"] == row["repository"]
-                and proof.registration_pending(r)
+                r["phase"] == "uncertain" and r["slot"] in package["slots"] and proof.registration_pending(r)
                 for r in active
             ),
             "capacity is still in use or requires physical review",
@@ -110,7 +130,11 @@ def recover_registration(state, routes, package):
         # immediately before any removal, including after a lost response.
         pilot.remove_owned_runner(repo, row["runner_name"], scope["label"], details["runner_id"])
         remaining = inventory(api, f"/repos/{repo}/actions/runners", "runners")
-        known = {(r["runner_name"], r["details"]["runner_id"]) for r in others}
+        known = {
+            (r["runner_name"], r["details"]["runner_id"])
+            for r in others
+            if r["repository"] == row["repository"]
+        }
         require(all((r.get("name"), r.get("id")) in known for r in remaining), "registration remains")
         require(
             state.active() == active
@@ -577,6 +601,11 @@ def watch(package):
     )
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if package.get("pool", {}).get("continuous"):
+            from .pool_quota import Budget
+
+            require(pilot.POOL_BUDGET is None, "duplicate REST quota owner")
+            pilot.POOL_BUDGET = Budget(pilot.get_context("fork"), log)
         log("started", release=package["release"], epoch=package["epoch"])
         Coordinator(package, stopping).watch()
     finally:

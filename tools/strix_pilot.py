@@ -677,6 +677,9 @@ class RunnerCleanupPending(RuntimeError):
     """GitHub has yet to release a stopped guest's runner."""
 
 
+POOL_BUDGET = None
+
+
 def api(method, path, expected=200, *, include=False, etag=None):
     args = ["gh", "api", "--hostname", "github.com", "--method", method,
             "-H", "X-GitHub-Api-Version: 2026-03-10", path]
@@ -689,32 +692,45 @@ def api(method, path, expected=200, *, include=False, etag=None):
         if delay:
             time.sleep(delay)
         try:
+            if POOL_BUDGET is not None:
+                return POOL_BUDGET.request(args, method, path, include, etag)
             return api_once(args, method, include=include) if include else api_once(args, method)
         except GitHubUnavailable as error:
             last_error = error
     raise last_error
 
 
-def api_once(args, method, *, include=False):
+def api_once(args, method, *, include=False, budget=None):
     try:
         result = subprocess.run(args, capture_output=True, timeout=18, check=False, text=True)
     except (OSError, subprocess.TimeoutExpired):
         raise GitHubUnavailable(f"GitHub {method} transport unavailable") from None
     body = result.stdout
     headers = {}
-    if include and body.startswith("HTTP/"):
+    if (include or budget is not None) and body.startswith("HTTP/"):
         raw_headers, separator, body = body.partition("\n\n")
         lines = raw_headers.splitlines()
         status = re.match(r"HTTP/\S+ (\d{3})\b", lines[0])
-        if status and status[1] == "304":
-            return None, None
-        if not result.returncode and (not separator or not status or status[1] != "200"):
-            raise GitHubUnavailable("GitHub returned an invalid queue HTTP response")
         headers = {
             key.lower(): value.strip()
             for line in lines[1:] if ":" in line
             for key, value in [line.split(":", 1)]
         }
+        if budget is not None and status:
+            code = int(status[1])
+            limited = code == 429 or (code == 403 and (
+                headers.get("x-ratelimit-remaining") == "0" or "retry-after" in headers
+                or "rate limit" in result.stderr.lower() or "rate limit" in body.lower()
+            ))
+            budget.observe(headers, code, limited)
+            if limited:
+                raise GitHubRateLimited(f"GitHub {method} rate-limited (HTTP {code})")
+        if include and status and status[1] == "304":
+            return None, None
+        if include and not result.returncode and (not separator or not status or status[1] != "200"):
+            raise GitHubUnavailable("GitHub returned an invalid queue HTTP response")
+    elif budget is not None and not result.returncode:
+        raise GitHubUnavailable("Missing GitHub quota response")
     if result.returncode:
         match = re.search(r"\(HTTP ([0-9]{3})\)", result.stderr)
         status = int(match[1]) if match else None
@@ -728,7 +744,7 @@ def api_once(args, method, *, include=False):
         raise GitHubRejected(method, status)
     try:
         value = json.loads(body) if body.strip() else None
-        if include and not isinstance(value, dict):
+        if include and not isinstance(value, dict) and not (budget is not None and isinstance(value, list)):
             raise GitHubUnavailable("GitHub returned an invalid queue HTTP body")
         return (value, headers.get("etag")) if include else value
     except ValueError:
@@ -2182,9 +2198,12 @@ def run(args, *, serial=None):
                 if fresh_pins != image_pins:
                     raise RoutingError("ordinary image policy changed before reservation")
                 try:
-                    shared_image_receipt = fleet_backend.VerifiedImageReceipt.verify(
-                        image, image_sha
-                    )
+                    if pooled and serial.book is not None:
+                        shared_image_receipt = serial.book.image(image, image_sha)
+                    else:
+                        shared_image_receipt = fleet_backend.VerifiedImageReceipt.verify(
+                            image, image_sha
+                        )
                     shared_image_receipt.check_identity()
                 except (OSError, ValueError) as error:
                     raise RoutingError("shared sealed image preflight failed") from error
@@ -3052,6 +3071,8 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None, s
 
 def github_rate_limit_delay(fallback, *, reserve=0):
     """Wait through a known primary quota reset, with backoff as a fallback."""
+    if POOL_BUDGET is not None:
+        return POOL_BUDGET.delay(reserve) or fallback
     try:
         response = api("GET", "/rate_limit")
     except (GitHubRateLimited, GitHubUnavailable, GitHubRejected):

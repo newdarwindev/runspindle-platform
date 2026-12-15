@@ -34,6 +34,30 @@ class Book:
     def __init__(self, context, wave):
         self.wave = wave
         self.cells = context.Array("B", 4 * 32)
+        self.receipt = None
+
+    def seal(self, package):
+        require(
+            self.receipt is None
+            and package["pool"].get("continuous")
+            and package["image"] == package["pins"]["sha256"] == rel.IMAGE
+            and rel.verify() == package,
+            "wrong image release",
+        )
+        self.receipt = pilot.fleet_backend.VerifiedImageReceipt.verify(pilot.ROOT_VALIDATION_IMAGE, rel.IMAGE)
+        self.image(pilot.ROOT_VALIDATION_IMAGE, rel.IMAGE)
+
+    def image(self, path, digest):
+        receipt = self.receipt
+        require(
+            type(receipt) is pilot.fleet_backend.VerifiedImageReceipt
+            and not receipt.test_only
+            and path == pilot.ROOT_VALIDATION_IMAGE
+            and digest == rel.IMAGE == receipt.sha256,
+            "unbound shared image",
+        )
+        receipt.check_identity(path)
+        return receipt
 
     @staticmethod
     def index(slot):
@@ -113,10 +137,29 @@ class Book:
                 "SELECT id FROM events WHERE resource=? AND kind='reserved'", (r["id"],)
             ).fetchall()
             expected = scope | dict(reservation=reserved[0], resource=r["id"])
-            require(
-                all(state.get(k) == expected for k in claim_keys(scope, scope["name"], r["repository"])),
-                "unverified active claim",
-            )
+            keys = claim_keys(scope, scope["name"], r["repository"])
+            original, by_name = (state.get(k) for k in keys)
+            if original != expected or by_name != expected:
+                from .admission import remaining_keys
+
+                require(
+                    type(original) is dict
+                    and original == by_name
+                    and original.get("resource")
+                    and original["resource"] != r["id"]
+                    and original.get("id") == r["requested_job"],
+                    "unrelated claim index",
+                )
+                earlier = state.db.execute(
+                    "SELECT * FROM resources WHERE repository=? AND requested_job=? AND id!=? ORDER BY created",
+                    (r["repository"], r["requested_job"], r["id"]),
+                ).fetchall()
+                identity = {k: scope[k] for k in ("id", "run_id", "attempt", "workflow_id", "head_sha")}
+                keys = remaining_keys(state.db, identity, scope["name"], r["repository"], earlier, package)
+                require(
+                    all(state.get(k) == expected for k in keys),
+                    "unverified active claim",
+                )
             slots[s] = r
         return slots
 
