@@ -2,22 +2,45 @@
 """Read-only preflight: verify the active guest pins and reject reclaim of them."""
 
 import argparse
-from hashlib import file_digest
 import json
 import os
-from pathlib import Path
 import re
 import stat
 import subprocess
+from hashlib import file_digest
+from pathlib import Path
+from typing import Any, TypedDict
+
+
+class PinResult(TypedDict):
+    sha256: str
+    status: str
+
+
+class RetentionResult(TypedDict):
+    status: str
+    pins: dict[str, PinResult]
+    protected_reclaim_targets: list[str]
+
+
+class MountRecord(TypedDict):
+    device: str
+    root: Path
+    mountpoint: Path
+    options: set[str]
+
+
+SourceSnapshot = tuple[Path, os.stat_result]
+
 
 IMAGE_NAME = re.compile(r"candidate-[a-f0-9]{12}\.qcow2\Z")
 DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 MOUNT_ESCAPE = re.compile(r"\\([0-7]{3})")
 
 
-def mount_inventory():
+def mount_inventory() -> list[MountRecord]:
     """Return decoded mountinfo records needed to bind a file mount to a source path."""
-    records = []
+    records: list[MountRecord] = []
     for line in Path("/proc/self/mountinfo").read_text(encoding="utf-8").splitlines():
         halves = line.split(" - ", 1)
         fields = halves[0].split()
@@ -25,18 +48,23 @@ def mount_inventory():
             raise ValueError("invalid mount inventory")
         root = MOUNT_ESCAPE.sub(lambda m: chr(int(m[1], 8)), fields[3])
         mountpoint = MOUNT_ESCAPE.sub(lambda m: chr(int(m[1], 8)), fields[4])
-        records.append({
-            "device": fields[2], "root": Path(root), "mountpoint": Path(mountpoint),
-            "options": set(fields[5].split(",")),
-        })
+        records.append(
+            {
+                "device": fields[2],
+                "root": Path(root),
+                "mountpoint": Path(mountpoint),
+                "options": set(fields[5].split(",")),
+            }
+        )
     return records
 
 
-def file_mount_options(image: Path):
+def file_mount_options(image: Path) -> set[str] | None:
     # A stacked mount could hide another image source that would be omitted
     # from the protected reclaim inventory, even if all layers are read-only.
-    matches = [row["options"] for row in mount_inventory()
-               if row["mountpoint"] == image]
+    matches = [
+        row["options"] for row in mount_inventory() if row["mountpoint"] == image
+    ]
     return matches[0] if len(matches) == 1 else (set() if matches else None)
 
 
@@ -46,13 +74,17 @@ def bind_mount_source_matches(image: Path, source: Path) -> bool:
     targets = [row for row in records if row["mountpoint"] == image]
     if len(targets) != 1:
         return False
-    source_mounts = [row for row in records
-                     if source == row["mountpoint"] or row["mountpoint"] in source.parents]
+    source_mounts = [
+        row
+        for row in records
+        if source == row["mountpoint"] or row["mountpoint"] in source.parents
+    ]
     if not source_mounts:
         return False
     longest = max(len(row["mountpoint"].parts) for row in source_mounts)
-    source_mounts = [row for row in source_mounts
-                     if len(row["mountpoint"].parts) == longest]
+    source_mounts = [
+        row for row in source_mounts if len(row["mountpoint"].parts) == longest
+    ]
     if len(source_mounts) != 1:
         return False
     target, source_mount = targets[0], source_mounts[0]
@@ -61,10 +93,14 @@ def bind_mount_source_matches(image: Path, source: Path) -> bool:
     except ValueError:
         return False
     expected_root = source_mount["root"] / relative
-    return target["device"] == source_mount["device"] and target["root"] == expected_root
+    return (
+        target["device"] == source_mount["device"] and target["root"] == expected_root
+    )
 
 
-def verify_bind_source(image: Path, source_value, protected: set):
+def verify_bind_source(
+    image: Path, source_value: object, protected: set[Path]
+) -> tuple[str, SourceSnapshot | None]:
     options = file_mount_options(image)
     if source_value is None:
         return ("verified" if options is None else "unlisted_bind_source"), None
@@ -77,33 +113,43 @@ def verify_bind_source(image: Path, source_value, protected: set):
     if options is None or "ro" not in options:
         return "bind_source_not_readonly_mounted", None
     source_stat = source.lstat()
-    if (not stat.S_ISREG(source_stat.st_mode) or source_stat.st_mode & 0o222
-            or not source.samefile(image) or not bind_mount_source_matches(image, source)):
+    if (
+        not stat.S_ISREG(source_stat.st_mode)
+        or source_stat.st_mode & 0o222
+        or not source.samefile(image)
+        or not bind_mount_source_matches(image, source)
+    ):
         return "bind_source_mismatch", None
     return "verified", (source, source_stat)
 
 
-def bind_source_unchanged(snapshot, image: Path) -> bool:
+def bind_source_unchanged(snapshot: SourceSnapshot, image: Path) -> bool:
     source, before = snapshot
     after = source.lstat()
     options = file_mount_options(image)
-    return (options is not None and "ro" in options and source.samefile(image)
-            and bind_mount_source_matches(image, source)
-            and os.path.samestat(before, after) and (
-                before.st_mode, before.st_size, before.st_mtime_ns, before.st_ctime_ns
-            ) == (
-                after.st_mode, after.st_size, after.st_mtime_ns, after.st_ctime_ns
-            )
+    return (
+        options is not None
+        and "ro" in options
+        and source.samefile(image)
+        and bind_mount_source_matches(image, source)
+        and os.path.samestat(before, after)
+        and (before.st_mode, before.st_size, before.st_mtime_ns, before.st_ctime_ns)
+        == (after.st_mode, after.st_size, after.st_mtime_ns, after.st_ctime_ns)
     )
 
 
-def inspect_local_image(image: Path, driver: str, expected_stat=None) -> dict:
+def inspect_local_image(
+    image: Path, driver: str, expected_stat: os.stat_result | None = None
+) -> dict[str, Any]:
     # Force a local file driver and disable automatic backing traversal. Every
     # backing path is checked before opening it; remote protocols never run.
     fd = os.open(image, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as stream:
         current = os.fstat(stream.fileno())
-        fields = lambda x: (x.st_mode, x.st_size, x.st_mtime_ns, x.st_ctime_ns)
+
+        def fields(x: os.stat_result) -> tuple[int, int, int, int]:
+            return (x.st_mode, x.st_size, x.st_mtime_ns, x.st_ctime_ns)
+
         if not stat.S_ISREG(current.st_mode) or current.st_mode & 0o222:
             raise ValueError("unsealed image during inspection")
         if expected_stat is not None and (
@@ -119,20 +165,32 @@ def inspect_local_image(image: Path, driver: str, expected_stat=None) -> dict:
             if len(header) < 72 or header[:4] != b"QFI\xfb":
                 raise ValueError("invalid qcow2 header")
             version = int.from_bytes(header[4:8], "big")
-            if version not in (2, 3) or (version == 3 and (
-                len(header) < 104 or int.from_bytes(header[72:80], "big") & ~24
-            )):
+            if version not in (2, 3) or (
+                version == 3
+                and (len(header) < 104 or int.from_bytes(header[72:80], "big") & ~24)
+            ):
                 raise ValueError("unsupported qcow2 features")
         # QEMU opens this already-checked inode, even if the pathname is
         # replaced while the subprocess starts. The final snapshot catches
         # the replacement before the preflight can report success.
-        spec = "json:" + json.dumps({"driver": driver,
-                                    "file": {"driver": "file", "filename":
-                                             f"/proc/self/fd/{stream.fileno()}"},
-                                    **({"backing": None} if driver == "qcow2" else {})})
-        value = subprocess.run(["qemu-img", "info", "--output=json", spec],
-                               capture_output=True, text=True, timeout=20,
-                               check=True, pass_fds=(stream.fileno(),))
+        spec = "json:" + json.dumps(
+            {
+                "driver": driver,
+                "file": {
+                    "driver": "file",
+                    "filename": f"/proc/self/fd/{stream.fileno()}",
+                },
+                **({"backing": None} if driver == "qcow2" else {}),
+            }
+        )
+        value = subprocess.run(
+            ["qemu-img", "info", "--output=json", spec],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=True,
+            pass_fds=(stream.fileno(),),
+        )
     if len(value.stdout) > 1024 * 1024:
         raise ValueError("oversized image metadata")
     row = json.loads(value.stdout)
@@ -155,21 +213,30 @@ def sealed_digest(image: Path, expected: str) -> str:
         if file_digest(stream, "sha256").hexdigest() != expected:
             return "digest_mismatch"
         after = image.lstat()
-        fields = lambda x: (x.st_mode, x.st_size, x.st_mtime_ns, x.st_ctime_ns)
-        return "verified" if os.path.samestat(before, after) and fields(before) == fields(after) else "changed"
+
+        def fields(x: os.stat_result) -> tuple[int, int, int, int]:
+            return (x.st_mode, x.st_size, x.st_mtime_ns, x.st_ctime_ns)
+
+        return (
+            "verified"
+            if os.path.samestat(before, after) and fields(before) == fields(after)
+            else "changed"
+        )
 
 
-def verify_chain(store, image, digest, backing_pins, protected):
+def verify_chain(
+    store: Path, image: Path, digest: str, backing_pins: object, protected: set[Path]
+) -> str:
     if not isinstance(backing_pins, dict) or any(
         not isinstance(k, str) or not isinstance(v, str) or not DIGEST.fullmatch(v)
         for k, v in backing_pins.items()
     ):
         raise ValueError("invalid backing pin inventory")
-    seen = set()
-    snapshots = {}
+    seen: set[Path] = set()
+    snapshots: dict[Path, os.stat_result] = {}
     driver = "qcow2"
     expected = digest
-    used_pins = set()
+    used_pins: set[str] = set()
     top_image = image
     while True:
         protected.add(image)
@@ -209,13 +276,15 @@ def verify_chain(store, image, digest, backing_pins, protected):
         if not image.is_absolute():
             image = store / image
         protected.add(image)
-        expected = backing_pins.get(str(image))
-        if expected is None:
+        next_digest = backing_pins.get(str(image))
+        if next_digest is None:
             return "unpinned_backing_image"
+        expected = next_digest
         used_pins.add(str(image))
-        driver = row.get("backing-filename-format")
-        if driver not in ("qcow2", "raw"):
+        next_driver = row.get("backing-filename-format")
+        if next_driver not in ("qcow2", "raw"):
             return "unsupported_backing_format"
+        driver = next_driver
     if used_pins != set(backing_pins):
         return "unused_backing_pin"
     for path, before in snapshots.items():
@@ -223,16 +292,19 @@ def verify_chain(store, image, digest, backing_pins, protected):
             return "backing_mount_changed"
         after = path.lstat()
         if not os.path.samestat(before, after) or (
-            before.st_mode, before.st_size, before.st_mtime_ns, before.st_ctime_ns
+            before.st_mode,
+            before.st_size,
+            before.st_mtime_ns,
+            before.st_ctime_ns,
         ) != (after.st_mode, after.st_size, after.st_mtime_ns, after.st_ctime_ns):
             return "changed"
     return "verified"
 
 
-def check(store: Path, manifests: list[Path], remove: list[Path]) -> dict:
+def check(store: Path, manifests: list[Path], remove: list[Path]) -> RetentionResult:
     store = store.resolve(strict=True)
-    rows = {}
-    protected = set()
+    rows: dict[str, PinResult] = {}
+    protected: set[Path] = set()
     for manifest in manifests:
         data = json.loads(manifest.read_text(encoding="utf-8"))
         image = Path(data["candidate_path"])
@@ -247,13 +319,19 @@ def check(store: Path, manifests: list[Path], remove: list[Path]) -> dict:
         protected.add(image)
         try:
             status, source_snapshot = verify_bind_source(
-                image, data.get("bind_source_path"), protected)
+                image, data.get("bind_source_path"), protected
+            )
             if status == "verified":
-                status = verify_chain(store, image, digest, data.get("backing_images", {}), protected)
+                status = verify_chain(
+                    store, image, digest, data.get("backing_images", {}), protected
+                )
             if status == "verified":
                 if source_snapshot is not None:
-                    status = ("verified" if bind_source_unchanged(source_snapshot, image)
-                              else "bind_source_changed")
+                    status = (
+                        "verified"
+                        if bind_source_unchanged(source_snapshot, image)
+                        else "bind_source_changed"
+                    )
                 elif file_mount_options(image) is not None:
                     status = "mount_changed"
         except (OSError, ValueError, TypeError, subprocess.SubprocessError):
@@ -263,16 +341,25 @@ def check(store: Path, manifests: list[Path], remove: list[Path]) -> dict:
     for entry in remove:
         entry = entry.absolute()
         resolved = entry.resolve()
-        if any(resolved == image or resolved in image.parents for image in protected) or entry in protected or any(
-            image.exists() and entry.exists() and entry.samefile(image)
-            for image in protected
+        if (
+            any(resolved == image or resolved in image.parents for image in protected)
+            or entry in protected
+            or any(
+                image.exists() and entry.exists() and entry.samefile(image)
+                for image in protected
+            )
         ):
             collisions.append(entry.name)
-    ok = bool(rows) and not collisions and all(
-        row["status"] == "verified" for row in rows.values()
+    ok = (
+        bool(rows)
+        and not collisions
+        and all(row["status"] == "verified" for row in rows.values())
     )
-    return {"status": "verified" if ok else "blocked", "pins": rows,
-            "protected_reclaim_targets": collisions}
+    return {
+        "status": "verified" if ok else "blocked",
+        "pins": rows,
+        "protected_reclaim_targets": collisions,
+    }
 
 
 def main() -> int:
@@ -281,6 +368,7 @@ def main() -> int:
     parser.add_argument("--pin", required=True, action="append", type=Path)
     parser.add_argument("--reclaim-target", action="append", type=Path, default=[])
     args = parser.parse_args()
+    result: RetentionResult | dict[str, str]
     try:
         result = check(args.store, args.pin, args.reclaim_target)
     except (KeyError, TypeError, ValueError, OSError, RuntimeError):
