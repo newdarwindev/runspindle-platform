@@ -38,6 +38,16 @@ def remaining_keys(db, identity, name, repo, earlier, package):
     require(len(earlier) <= 2, "interrupted attempts exhausted")
     for row in earlier:
         require(row["phase"] == "destroyed" and "details" in row.keys(), "not a reconciled claim")
+        if row["id"] in package.get("prelaunch", {}):
+            from .pool_recovery import prelaunch
+
+            c, _ = prelaunch(db, row, package, keys)
+            require(
+                all(c[k] == v for k, v in identity.items()) and c["name"] == name and c["repository"] == repo,
+                "different prelaunch reservation",
+            )
+            keys = tuple(key + ":after:" + row["id"] for key in keys)
+            continue
         if json.loads(row["details"]).get("pilot_result", {}).get("vm_stop"):
             require(package.get("pool", {}).get("continuous"), "no approved interruption policy")
             from . import pool_recovery
@@ -260,10 +270,21 @@ class SerialAdmission:
         recovery = rel.parse(rel.read(rel.RUNTIME / self.package["recovery"]["file"]))
         for slot, owner in enumerate(current["owners"]):
             latest = state.db.execute(
-                "SELECT id, details, runner_name, requested_job FROM resources WHERE slot=? ORDER BY created DESC LIMIT 1",
+                "SELECT * FROM resources WHERE slot=? ORDER BY created DESC LIMIT 1",
                 (slot,),
             ).fetchone()
-            require(latest and owner[0] == latest[0], "slot owner and ledger disagree")
+            if latest and latest["id"] in self.package.get("prelaunch", {}):
+                from .pool_recovery import prelaunch
+
+                c = json.loads(latest["details"])["serial_claim"]
+                keys = claim_keys(c, c["name"], c["repository"])
+                _, previous = prelaunch(state.db, latest, self.package, keys)
+                require(slot not in live and owner == previous, "prelaunch owner changed")
+                latest = state.db.execute(
+                    "SELECT * FROM resources WHERE slot=? ORDER BY created DESC LIMIT 1 OFFSET 1", (slot,)
+                ).fetchone()
+                require(latest and latest["phase"] == "destroyed", "unresolved previous owner")
+            require(latest and owner[0] == latest["id"], "slot owner and ledger disagree")
             if slot in live:
                 self.check_peer(live[slot], current, slot)
                 continue
@@ -273,7 +294,7 @@ class SerialAdmission:
             from .witness import STORE, check_stop
             from .proof import cleanup_verified
 
-            prior = json.loads(latest[1])
+            prior = json.loads(latest["details"])
             start = rel.parse(rel.read(STORE / (owner[0] + ".start.json")))
             stop = rel.parse(rel.read(STORE / (owner[0] + ".stop.json")))
             result = prior["pilot_result"]

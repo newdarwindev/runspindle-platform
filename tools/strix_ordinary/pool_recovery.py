@@ -128,6 +128,96 @@ def physical(db, row, package, *, released):
     return history
 
 
+def prelaunch(db, row, package, keys):
+    """Check signed proof that a specific reservation never transferred ownership.
+
+    A missing start receipt alone proves nothing. The original physical owner
+    must be unchanged, with separate root observations before and after disposal.
+    The dispatcher can consume a release decision but cannot issue one.
+    """
+    from .witness import STORE
+
+    resource = row["id"]
+    decision = package.get("prelaunch", {}).get(resource)
+    require(decision and package["pool"]["continuous"], "unsigned prelaunch decision")
+    d = json.loads(row["details"])
+    c = d["serial_claim"]
+    report = d["pilot_result"]
+    require(
+        decision["details"] == rel.sha(rel.canonical(d))
+        and decision["job"] == c["id"] == row["requested_job"]
+        and c["slot"] == row["slot"] in range(4)
+        and c["repository"] == row["repository"]
+        and c["release"] == decision["release"]
+        and row["phase"] == "destroyed"
+        and row["runner_name"] == "runspindle-fleet-" + resource
+        and report["resource"] == resource
+        and report["cleanup"] == "uncertain"
+        and not {"runner_id", "vm_start", "job_observation", "guest_pins"}.intersection(d)
+        and not {"job", "vm_start", "vm_stop", "guest_pins"}.intersection(report)
+        and d["prelaunch_unassigned"] is True
+        and d["image_sha256"] == package["image"] == rel.IMAGE
+        and d["image_reference_v1"]["state"] == "released"
+        and d["image_reference_audit"] is True
+        and d["retention_custody_verified"] is True
+        and d["guest_payload_disposal_complete"] is True
+        and d["image_retained_dependencies_v1"] == [],
+        "changed prelaunch record",
+    )
+    events = db.execute("SELECT id,kind FROM events WHERE resource=? ORDER BY id", (resource,)).fetchall()
+    require(
+        [x[1] for x in events]
+        == ["reserved", "starting", "uncertain", "cleaning", "cleaning", "cleaning", "destroyed"]
+        and events[-1][0] == decision["released"],
+        "unexpected prelaunch history",
+    )
+    for key in keys:
+        saved = db.execute("SELECT value FROM control WHERE key=?", (key,)).fetchone()
+        require(
+            saved is not None
+            and json.loads(saved[0]) == c | dict(resource=resource, reservation=events[0][0]),
+            "changed prelaunch index",
+        )
+    for phase in ("start", "stop"):
+        try:
+            (STORE / (resource + "." + phase + ".json")).lstat()
+        except FileNotFoundError:
+            continue
+        raise ValueError("conflicting guest receipt")
+    observations = []
+    for phase in ("before", "after"):
+        raw = rel.read(STORE / (resource + ".prelaunch-" + phase + ".json"))
+        require(rel.sha(raw) == decision[phase] == d["prelaunch_" + phase], "changed prelaunch proof")
+        obs = rel.parse(raw)
+        require(
+            obs["phase"] == "prelaunch-" + phase
+            and obs["resource"] == resource
+            and obs["owner"] == decision["owner"]
+            and obs["owner"][0] != resource
+            and obs["generation"] == c["generation"]
+            and obs["reservation"] == events[0][0]
+            and obs["vm_absent"] is True
+            and obs["claim"] == c
+            and obs["job"] == c["id"]
+            and obs["run"] == c["run_id"]
+            and obs["slot"] == c["slot"]
+            and obs["release"] == c["release"]
+            and obs["report"] == rel.sha(rel.canonical(report)),
+            "prelaunch witness mismatch",
+        )
+        observations.append(obs)
+    before, after = observations
+    require(
+        before["checked_ns"] < after["checked_ns"]
+        and before["boot"] == after["boot"]
+        and after["files"] == {}
+        and set(before["files"]) == {"disk.qcow2", "seed.iso"}
+        and {key: v[:3] for key, v in before["files"].items()} == d["guest_payload_disposal"]["files"],
+        "unverified prelaunch disposal",
+    )
+    return c, decision["owner"]
+
+
 def previous(db, row, package, keys, identity, repo, name):
     row = dict(row) | dict(details=json.loads(row["details"]))
     d = row["details"]

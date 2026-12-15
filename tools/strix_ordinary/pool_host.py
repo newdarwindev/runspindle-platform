@@ -71,6 +71,32 @@ def profile(row, slot, identity, digest):
     return result
 
 
+def bound_profile(row, slot, identity, package):
+    # The privileged entry is invoked by pathname under python -IB. It has
+    # no package context until main loads the verified release directory.
+    from tools.strix_ordinary import release as rel
+
+    selected = profile(row, slot, identity, rel.sha(rel.canonical(package)))
+    if selected in ("core-build", "small"):
+        from tools.strix_ordinary.pool_transition import CORE_BUILD_MIB, SMALL_MIB
+
+        sizing = package["pool"]["continuous"]
+        claim = row["details"]["serial_claim"]
+        repo = "newdarwindev/" + row["repository"]
+        cfg = package["repos"][repo]
+        check(
+            sizing["core_build_mib"] == CORE_BUILD_MIB
+            and sizing["small_mib"] == SMALL_MIB
+            and (selected != "core-build" or repo == "newdarwindev/runspindle-core")
+            and claim["repository"] == row["repository"]
+            and claim["name"].startswith("validation / ")
+            and claim["workflow_id"] == row["details"]["workflow_id"] == cfg["workflow_id"]
+            and claim["name"].removeprefix("validation / ") in cfg["workflows"][claim["workflow"]]["jobs"]
+            and row["details"]["image_sha256"] == package["image"] == rel.IMAGE
+        )
+    return selected
+
+
 def main(args):
     check(
         os.geteuid() == 0
@@ -97,22 +123,7 @@ def main(args):
     with ImageMaintenance.production().locked(exclusive=False, participant="host_helper"):
         check(rel.verify() == package)
         row = read_claim(rel.STATE / "fleet.sqlite", identity)
-        selected = profile(row, slot, identity, rel.sha(rel.canonical(package)))
-        if selected in ("core-build", "small"):
-            from .pool_transition import CORE_BUILD_MIB, SMALL_MIB
-
-            sizing = package["pool"]["continuous"]
-            claim = row["details"]["serial_claim"]
-            repo = "newdarwindev/" + row["repository"]
-            cfg = package["repos"][repo]
-            check(
-                sizing["core_build_mib"] == CORE_BUILD_MIB
-                and sizing["small_mib"] == SMALL_MIB
-                and (selected != "core-build" or repo == "newdarwindev/runspindle-core")
-                and claim["workflow_id"] == cfg["workflow_id"]
-                and claim["name"].removeprefix("validation / ") in cfg["workflows"][claim["workflow"]]["jobs"]
-                and row["details"]["image_sha256"] == package["image"] == rel.IMAGE
-            )
+        selected = bound_profile(row, slot, identity, package)
         if args[0] == "start":
             check(row["phase"] == "starting")
             witness.absent(slot)

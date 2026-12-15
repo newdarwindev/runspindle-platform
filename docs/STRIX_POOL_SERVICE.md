@@ -220,6 +220,23 @@ a release boundary requires the signed record of each interruption.
 Reject a prior runner assignment, job execution or failed check. A recovery
 receipt never qualifies a job.
 
+For a reservation that never transferred the slot to QEMU, keep the last
+physical owner and the failed report intact. Verify that the same owner
+and host boot persisted from the signed release through independent
+observations before and after disposal of the two unused staging files.
+Check the entire event sequence, absence of VM receipts and enrollment,
+both original indexes, the released image reference and the unassigned
+job on GitHub. A subsequent signed release may name this exact reservation,
+its complete details digest and both immutable observation digests in
+`prelaunch`. It grants no credit for execution. A new claim still needs
+the normal live authorization, resource checks and unique index suffix.
+No other reservation inherits that decision.
+
+Run `tests/test_strix_pool_prelaunch.py` to exercise host launch and stop
+by script pathname with simulated inputs for all four slots and negative
+cases for unauthorized release decisions, changed owners and conflicting
+evidence. The host entry runs in isolated mode without a parent package.
+
 For rollback, drain again and reverify all owners under exclusive custody.
 Restore the verified previous network and selector only when their owner
 decisions still apply. If the trial changed an owner the prior release held,
