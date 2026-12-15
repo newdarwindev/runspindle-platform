@@ -9,7 +9,7 @@ import uuid
 from tools import strix_pilot as pilot
 from . import release as rel, proof
 from .release import sha, canonical, require
-from .pool_transition import authorized
+from .pool_transition import authorized, CORE_BUILD_MIB, SMALL_MIB
 from .witness import STORE, check_stop
 
 
@@ -198,6 +198,31 @@ def pressure():
         raise pilot.CapacityUnavailable("host under pressure")
 
 
+SMALL_LIMIT = SMALL_MIB << 20
+CORE_BUILD_LIMIT = CORE_BUILD_MIB << 20
+
+
+def continuous_limit(route, job, workflow):
+    """Keep the chosen VM RAM and vCPU count. Budget the enforced cgroup limit."""
+    prior = pilot.mixed_job_memory(route, job, workflow)
+    if prior == pilot.MIXED_SLIM_LIMIT:
+        return SMALL_LIMIT
+    if (
+        route.repository == "newdarwindev/runspindle-core"
+        and workflow
+        in ("744358f5cf2653f7bb39d38323b9331271967e7d", "df2d28230a3388c4b7e8e007f080551bfbfcd9cb")
+        and prior == pilot.STANDARD_GUEST_MEMORY_LIMIT
+        and job["name"]
+        in {
+            "validation / rust",
+            *(f"validation / mutation_{i}" for i in range(1, 5)),
+            *(f"validation / auth_{i}" for i in range(1, 6)),
+        }
+    ):
+        return CORE_BUILD_LIMIT
+    return prior
+
+
 def require_budget(budget, limits, disk_extra, credit=0):
     gib = pilot.GIB
     n = len(limits)
@@ -211,6 +236,8 @@ def require_budget(budget, limits, disk_extra, credit=0):
                 pilot.MIXED_MEMORY_LIMIT,
                 pilot.MIXED_SLIM_LIMIT,
                 pilot.STANDARD_GUEST_MEMORY_LIMIT,
+                SMALL_LIMIT,
+                CORE_BUILD_LIMIT,
             )
             for x in limits
         )

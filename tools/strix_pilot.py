@@ -1560,10 +1560,10 @@ def verify_owned_runners(active, repository, runners_path):
 
 
 @contextmanager
-def repository_registration(state, directory, route, runners_path):
+def repository_registration(state, directory, route, runners_path, *, nonblocking=False):
     """Serialize registration through the durable runner-ID write, not guest boot."""
     with (directory / f"registration-{route.repository_id}.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+        fcntl.flock(lock, fcntl.LOCK_EX | (fcntl.LOCK_NB if nonblocking else 0))
         verify_owned_runners(state.active(), route.repository, runners_path)
         yield
 
@@ -2214,9 +2214,7 @@ def run(args, *, serial=None):
             if serial is not None:
                 serial.worker(state, job, workflow_blob, image, image_sha, shared_image_receipt)
             if pooled:
-                serial.acquire(admission)
-                with repository_registration(state, STATE_DIRECTORY, route, runners_path):
-                    verify_owned_runners(list(serial.peers().values()), repo, runners_path)
+                serial.acquire(admission, runners_path)
             reservation = {"capacity": 4 if mixed else 3, "eligible_slots": (slot,)} if expanded and batch else {}
             resource = reserve_direct_job(state, job | {"repository": repo.removeprefix("newdarwindev/")}, {
                 "isolated_direct_pilot": True, "image_path": str(image),

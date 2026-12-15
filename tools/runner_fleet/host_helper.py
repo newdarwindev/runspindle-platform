@@ -302,9 +302,9 @@ def observe(slot: int) -> dict[str, Any]:
 def start(slot: int, identity: str, *, profile="ordinary") -> None:
     slots = configured_slots()
     if (
-        slot not in slots or profile not in ("ordinary", "medium", "light", "slim")
+        slot not in slots or profile not in ("ordinary", "medium", "light", "slim", "core-build", "small")
         or (profile != "ordinary" and len(slots) != 4)
-        or (slot == 3 and profile not in ("light", "slim"))
+        or (slot == 3 and profile not in ("light", "slim", "small"))
     ):
         raise RuntimeError("Invalid slot or memory profile")
     ram_mib, cgroup_limit, vcpus = {
@@ -312,6 +312,10 @@ def start(slot: int, identity: str, *, profile="ordinary") -> None:
         "medium": ("4096", "4608M", "4"),
         "light": ("2560", "3G", "2"),
         "slim": ("1792", "2304M", "2"),
+        # The signed continuous pool uses the same guest sizes and CPU counts
+        # with 256 MiB per VM for QEMU. Legacy command-line profiles stay fixed.
+        "core-build": ("6144", "6400M", "4"),
+        "small": ("1792", "2048M", "2"),
     }[profile]
     directory = ROOT / "slots" / str(slot)
     serial = directory / "serial.log"

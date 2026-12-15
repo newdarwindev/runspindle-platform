@@ -82,7 +82,10 @@ def member(guard):
         and guard.package["pool"].get("refill")
         and type(plan["maximum"]) is int
         and plan["maximum"] == 4
-        and guard.limit == pilot.mixed_job_memory(guard.route, guard.job, guard.workflow)
+        and guard.limit
+        == (schedule.continuous_limit if "continuous" in plan else pilot.mixed_job_memory)(
+            guard.route, guard.job, guard.workflow
+        )
         and 1 <= len(plan["layout"]) <= 16
         and plan["refill"]
         == dict(

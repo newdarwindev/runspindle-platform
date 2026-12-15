@@ -6,7 +6,9 @@ from .release import require, canonical, sha
 
 SCOPE = "strix-ordinary-pool"
 SLOTS = (0, 1, 2, 3)
-HELPER = "29cdfc1a8f10372af78ceb77f34070aa405b0dcc5ffd2f106cf85752aebf3943"
+HELPER = "b9177343f19a0523f5c1f75d79163f86ce6bae15c508960616787b8a78fe7e02"
+CORE_BUILD_MIB = 6400
+SMALL_MIB = 2048
 PRESERVED = "image_sha256 image_identity manifest_sha256 manifest_identity directory_identity custody_lock legacy_boundary".split()
 
 
@@ -33,7 +35,9 @@ def policy(qualified, refill=None, *, continuous=False):
         result["refill"] = dict(refill)
     if continuous:
         require(continuous is True and refill, "unqualified rolling slots")
-        result["continuous"] = dict(version=1, slots=4, runs=6, ordinary=True)
+        result["continuous"] = dict(
+            version=1, slots=4, runs=6, ordinary=True, core_build_mib=CORE_BUILD_MIB, small_mib=SMALL_MIB
+        )
     return result
 
 

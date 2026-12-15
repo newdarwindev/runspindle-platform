@@ -1,6 +1,8 @@
 """Share live REST budgets across the coordinator and forked runner workers."""
 
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from copy import deepcopy
 import math
 import os
@@ -9,6 +11,33 @@ import time
 
 from tools import strix_pilot as pilot
 from .release import require
+
+
+@contextmanager
+def fresh_reads(api, route, job):
+    """Overlap independent GETs inside a single fresh check. No speculative writes.
+
+    The run, PR, refs, current main and job list remain on the calling
+    thread. Each staged read can be consumed only once. Another check
+    creates a new group, including after a registration or manager wait.
+    """
+    prefix = "/repos/" + route.repository
+    paths = (
+        f"{prefix}/contents/{route.workflow_path}?ref={job['head_sha']}",
+        f"{prefix}/contents/validation-partitions.json?ref={job['head_sha']}",
+        prefix + "/branches/main/protection",
+        prefix + "/collaborators?per_page=100",
+        "/user",
+    )
+    with ThreadPoolExecutor(max_workers=3) as readers:
+        pending = {p: readers.submit(api, "GET", p) for p in paths}
+
+        def read(method, path):
+            require(method == "GET", "worker eligibility is read-only")
+            task = pending.pop(path, None)
+            return task.result() if task else api(method, path)
+
+        yield read
 
 
 class Budget:

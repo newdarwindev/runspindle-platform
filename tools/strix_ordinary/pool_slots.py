@@ -1,6 +1,6 @@
 """One independently verified ordinary claim per slot of the single live coordinator."""
 
-from . import release as rel, pool_refill as refill
+from . import release as rel, pool_refill as refill, pool_schedule as schedule
 from .admission import claim_keys
 from .release import require
 from tools import strix_pilot as pilot
@@ -19,6 +19,7 @@ def descriptor(wave, slot, repo, workflow_id, workflow, entry):
 def plan(wave, slot, route, workflow, job):
     single = refill.contract(route, workflow, [job])
     item = single["layout"][0]
+    item["limit"] = schedule.continuous_limit(route, job, workflow)
     require(refill.permitted(slot, item["limit"]), "slot not approved for this profile")
     return descriptor(wave, slot, route.repository, route.workflow_id, workflow, item)
 

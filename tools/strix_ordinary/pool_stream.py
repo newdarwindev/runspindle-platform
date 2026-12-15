@@ -50,6 +50,25 @@ class Worker:
     limit: int
 
 
+def preference(waiting, workers):
+    # Prefer an independent repository where another enrollment lock is
+    # available. Keep FIFO within a class and close ready aggregates first.
+    current = {w.route.repository for w in workers.values()}
+
+    def rank(item):
+        route, job, workflow = waiting[item]
+        limit = schedule.continuous_limit(route, job, workflow)
+        return (
+            job["name"] != "validation / strix-linux-x64",
+            limit not in (schedule.CORE_BUILD_LIMIT, pilot.STANDARD_GUEST_MEMORY_LIMIT),
+            route.repository in current,
+            job["name"] != "validation / component",
+        )
+
+    positions = range(len(waiting))
+    return sorted(positions, key=rank) if workers else list(positions)
+
+
 def pick(waiting, workers, budget, credit):
     # Long jobs are useful on flexible slots. Keep slot three available for
     # small profiles. Prefer older runs and finish their dependency checks.
@@ -57,12 +76,13 @@ def pick(waiting, workers, budget, credit):
     limits = [w.limit for w in workers.values()]
     extra = max((pilot.guest_disk_plan(w.route)[1] for w in workers.values()), default=0)
     profiles = [
-        (pilot.mixed_job_memory(route, job, workflow), pilot.guest_disk_plan(route)[1], pos)
+        (schedule.continuous_limit(route, job, workflow), pilot.guest_disk_plan(route)[1], pos)
         for pos, (route, job, workflow) in enumerate(waiting)
     ]
     smallest = sorted(profiles)
     best, width = None, 0
-    for limit, disk, pos in profiles:
+    for index in preference(waiting, workers):
+        limit, disk, pos = profiles[index]
         usable = [s for s in sorted(free) if refill.permitted(s, limit)]
         if not usable:
             continue
@@ -374,12 +394,14 @@ class Stream:
                     row["phase"] == "cleaning"
                     or (row["details"].get("job_observation") or {}).get("status") == "completed"
                 ):
-                    return None
+                    # Another already-free slot may begin preflight. Leave the
+                    # full charge in place, with no credit for a departing VM.
+                    continue
                 if row["phase"] in ("isolated", "registered"):
                     try:
                         credit += memory(s, self.workers[s].limit)
                     except FileNotFoundError:
-                        return None
+                        continue
             budget = pilot.observe_capacity(rel.STATE, storage_identity)
             return pick(self.waiting, self.workers, budget, credit)
         except pilot.CapacityUnavailable:
@@ -485,7 +507,7 @@ class Stream:
                 continue
             # Gather future work while workers boot, without delaying the
             # launch of a queued job on an available slot.
-            if (len(self.waiting) < 3 or len(self.workers) < 4) and self.rescan <= time.monotonic():
+            if self.rescan <= time.monotonic() and self.needs_work():
                 if not pilot.github_rate_limit_delay(0, reserve=1200) and self.supply():
                     continue
             if not (self.workers or self.waiting or self.runs or self.published):
@@ -498,6 +520,20 @@ class Stream:
                 except Exception as exc:
                     self.log("inventory_deferred", reason=type(exc).__name__)
             self.owner.stopping.wait(1)
+
+    def needs_work(self):
+        if len(self.runs) + len(self.published) >= 6:
+            return False
+        if len(self.waiting) < 3 or len(self.workers) < 4:
+            return True
+        # A deep queue of large builds cannot fill the fourth slot. Discover
+        # other authorized work ahead of the next release, even with a backlog.
+        small = {
+            r.repository
+            for r, j, w in self.waiting
+            if schedule.continuous_limit(r, j, w) <= pilot.MIXED_MEMORY_LIMIT
+        }
+        return len(small) < 2
 
     def run(self, route, jobs, workflow):
         # The coordinator keeps the publisher interlock through every fork,

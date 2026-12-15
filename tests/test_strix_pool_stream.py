@@ -16,7 +16,7 @@ from test_strix_pool_refill import sibling
 CORE_ROUTE = route("runspindle-core", CORE)
 PLATFORM_ROUTE = route("runspindle-platform", PLATFORM)
 ROOT_ROUTE = route("runspindle", ROOT)
-SLIM = pilot.MIXED_SLIM_LIMIT
+SLIM = schedule.SMALL_LIMIT
 
 
 def sample():
@@ -139,7 +139,7 @@ class RegistryTests(TestCase):
                 self.g.owned()
         for key, value in (
             ("image_sha256", "d" * 64),
-            ("memory_limit_bytes", 2 * G),
+            ("memory_limit_bytes", pilot.MIXED_SLIM_LIMIT),
             ("direct_batch", "other"),
         ):
             with patch.dict(self.d, {key: value}), self.assertRaises(ValueError):
@@ -217,9 +217,8 @@ class SchedulingTests(TestCase):
     def test_fill_a_released_slot_from_another_run_while_three_are_busy(self):
         g = sample()
         items = [sibling("quality", i, 10 + i) for i in range(5)]
-        for i, j in enumerate(items):
-            r = CORE_ROUTE if i < 4 else PLATFORM_ROUTE
-            g.add(r, [j], r.workflow_blob)
+        for j in items[:4]:
+            g.add(CORE_ROUTE, [j], CORE)
         opened = []
 
         class Child:
@@ -246,6 +245,7 @@ class SchedulingTests(TestCase):
         ):
             for _ in range(4):
                 g.launch(stream.pick(g.waiting, g.workers, budget(), 0))
+            g.add(PLATFORM_ROUTE, [items[-1]], PLATFORM)
             self.assertIsNone(stream.pick(g.waiting, g.workers, budget(), 0))
             used = g.workers[0]
             used.process.live = False
@@ -276,7 +276,7 @@ class SchedulingTests(TestCase):
         ready = [(CORE_ROUTE, sibling("rust", 1, 8), CORE)]
         ready.extend((PLATFORM_ROUTE, sibling("quality", k, k), PLATFORM) for k in (10, 11, 12))
         self.assertEqual((1, 3, SLIM), stream.pick(ready, workers, budget(), 0))
-        self.assertEqual((0, 0, pilot.STANDARD_GUEST_MEMORY_LIMIT), stream.pick(ready, {}, budget(), 0))
+        self.assertEqual((0, 0, schedule.CORE_BUILD_LIMIT), stream.pick(ready, {}, budget(), 0))
 
     def test_failure_does_not_permit_slot_reuse(self):
         g = sample()

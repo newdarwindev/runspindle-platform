@@ -55,12 +55,22 @@ No network or image change is allowed from a worker.
    inferred from capacity, boot, queue size or a green unrelated check.
 
 Size by the exact repository, workflow blob and job. Unrecognized profiles
-use the full 7 GiB allowance. Only light and slim jobs may use slot 3. Charge
+use the full 7 GiB allowance. Only jobs sized at 3 GiB or less may use slot 3. Charge
 all planned memory limits, crediting only resident anonymous bytes already
 accounted for in available RAM. The fleet limit is 21 GiB and the host reserve
 is 2 GiB. Defer on memory or I/O pressure. Budget every full overlay plus
 overhead, a shared 24 GiB disk reserve and the 30 GiB root floor. Check the
 mounted filesystem and underlying thin pool separately at each reservation.
+
+The continuous scheduler has two additional signed cgroup limits. The
+1,792 MiB two-vCPU guest has a 2,048 MiB ceiling. For measured Core Rust,
+auth and mutation jobs the 6,144 MiB four-vCPU guest has a 6,400 MiB
+ceiling. Only workflow revisions `744358f5cf2653f7bb39d38323b9331271967e7d`
+and `df2d28230a3388c4b7e8e007f080551bfbfcd9cb` qualify for that Core
+profile. Both limits include 256 MiB for QEMU. A pair of each requires
+18,944 MiB including the host reserve. Enforce and read back the actual
+limits at boot. The helper test compares the entire launch command for
+each pair of profiles, including isolation flags.
 
 ## Reusing released slots
 
@@ -156,6 +166,14 @@ transition checks and the guest readback. A replacement image requires a
 new verification. A concurrent stop can invalidate the physical peer
 snapshot. Roll back that reservation and allow a fresh preflight only if
 the job and slot remained unclaimed.
+
+When many large builds are waiting, look for jobs from other eligible
+repositories that fit the small slot. Give ready final checks priority.
+An independent worker may start read-only checks while a peer is cleaning.
+Before reserving, wait for physical cleanup and the repository registration
+lock with the manager lock released. Repeat the checks after each wait.
+Independent GETs can overlap within a single admission check. A later
+check always opens a new group of reads.
 
 Use the response headers on the actual GitHub requests to track all observed
 REST reset times. The general quota endpoint can report a different reset

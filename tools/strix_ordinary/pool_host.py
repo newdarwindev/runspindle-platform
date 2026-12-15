@@ -12,7 +12,7 @@ import sys
 
 BASE = Path(__file__).resolve().parents[2]
 SUPPORT = Path("/opt/runspindle-fleet/tools")
-PROFILES = {7168: "ordinary", 4608: "medium", 3072: "light", 2304: "slim"}
+PROFILES = {7168: "ordinary", 4608: "medium", 3072: "light", 2304: "slim", 6400: "core-build", 2048: "small"}
 
 
 def check(ok):
@@ -66,7 +66,7 @@ def profile(row, slot, identity, digest):
         and scope["limit"] == limit
         and d["isolated_direct_pilot"] is True
         and d["direct_batch"] is None
-        and (slot < 3 or result in ("slim", "light"))
+        and (slot < 3 or result in ("slim", "light", "small"))
     )
     return result
 
@@ -98,6 +98,21 @@ def main(args):
         check(rel.verify() == package)
         row = read_claim(rel.STATE / "fleet.sqlite", identity)
         selected = profile(row, slot, identity, rel.sha(rel.canonical(package)))
+        if selected in ("core-build", "small"):
+            from .pool_transition import CORE_BUILD_MIB, SMALL_MIB
+
+            sizing = package["pool"]["continuous"]
+            claim = row["details"]["serial_claim"]
+            repo = "newdarwindev/" + row["repository"]
+            cfg = package["repos"][repo]
+            check(
+                sizing["core_build_mib"] == CORE_BUILD_MIB
+                and sizing["small_mib"] == SMALL_MIB
+                and (selected != "core-build" or repo == "newdarwindev/runspindle-core")
+                and claim["workflow_id"] == cfg["workflow_id"]
+                and claim["name"].removeprefix("validation / ") in cfg["workflows"][claim["workflow"]]["jobs"]
+                and row["details"]["image_sha256"] == package["image"] == rel.IMAGE
+            )
         if args[0] == "start":
             check(row["phase"] == "starting")
             witness.absent(slot)

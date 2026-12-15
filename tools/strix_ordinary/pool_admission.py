@@ -131,7 +131,9 @@ class PoolAdmission(admission.SerialAdmission):
         self.barrier = barrier
         self.locked = False
         self.limit = (
-            pilot.mixed_job_memory(route, job, workflow)
+            schedule.continuous_limit(route, job, workflow)
+            if book is not None
+            else pilot.mixed_job_memory(route, job, workflow)
             if self.ordinary
             else pilot.STANDARD_GUEST_MEMORY_LIMIT
         )
@@ -183,7 +185,7 @@ class PoolAdmission(admission.SerialAdmission):
     def lifetime(self, state):
         return state.image_maintenance.locked(exclusive=False, participant="state")
 
-    def acquire(self, stack):
+    def acquire(self, stack, runners_path=None):
         from .supervisor import log
 
         deadline = time.monotonic() + 240
@@ -196,6 +198,27 @@ class PoolAdmission(admission.SerialAdmission):
                 with ExitStack() as pending:
                     pending.enter_context(self.state.lock())
                     schedule.pressure()
+                    if runners_path is not None:
+                        require(
+                            runners_path == f"/repos/{self.route.repository}/actions/runners",
+                            "unexpected runner endpoint",
+                        )
+                        # While a peer finishes teardown or enrolls, yield the
+                        # manager to the other repositories. Repeat every
+                        # ownership and assignment check on reacquisition.
+                        live = self.peers()
+                        if any(
+                            r["phase"] == "cleaning"
+                            or (r["details"].get("job_observation") or {}).get("status") == "completed"
+                            for r in live.values()
+                        ):
+                            raise BlockingIOError("waiting for physical teardown")
+                        with pilot.repository_registration(
+                            self.state, rel.STATE, self.route, runners_path, nonblocking=True
+                        ):
+                            pilot.verify_owned_runners(
+                                list(self.peers().values()), self.route.repository, runners_path
+                            )
                     stack.enter_context(pending.pop_all())
                     break
             except BlockingIOError:
@@ -271,7 +294,13 @@ class PoolAdmission(admission.SerialAdmission):
             for s, r in self.peers().items()
             if s != self.slot and r["repository"] == self.repo and r["details"]["run_id"] == job["run_id"]
         }
-        cohort.live_job(pilot.api, route, job, workflow, self.package, peers=peers)
+        if self.book is not None and self.ordinary and pilot.POOL_BUDGET is not None:
+            from .pool_quota import fresh_reads
+
+            with fresh_reads(pilot.api, route, job) as read:
+                cohort.live_job(read, route, job, workflow, self.package, peers=peers)
+        else:
+            cohort.live_job(pilot.api, route, job, workflow, self.package, peers=peers)
 
     def check_peer(self, row, current, slot):
         start = rel.parse(rel.read(STORE / (row["id"] + ".start.json")))
