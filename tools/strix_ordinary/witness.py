@@ -143,6 +143,42 @@ def check_stop(start, now, events):
     )
 
 
+def running(owner, *, attempts=80):
+    """Type=simple can be active before exec. Never follow a PID or owner change."""
+    identity = None
+    for tick in range(attempts):
+        row = unit_info(UNIT)
+        pid = int(row["MainPID"])
+        require(marker(0) == owner, "owner changed during VM startup")
+        require(
+            row["ActiveState"] == "active"
+            and row["SubState"] == "running"
+            and row["LoadState"] == "loaded"
+            and row["ControlPID"] == "0"
+            and row["NRestarts"] == "0",
+            "unstable VM service",
+        )
+        require(pid > 1 and HEX.fullmatch(row["InvocationID"]), "missing VM identity")
+        if identity is None:
+            identity = pid, row["InvocationID"]
+        require(identity == (pid, row["InvocationID"]), "replaced VM invocation")
+        require(
+            row["ControlGroup"] == "/system.slice/" + UNIT
+            and str(pid) in (CG / UNIT / "cgroup.procs").read_text().split(),
+            "VM PID absent from designated cgroup",
+        )
+        if Path(f"/proc/{pid}/comm").read_text().strip().startswith("qemu-system"):
+            require(
+                os.readlink(f"/proc/{pid}/exe") == "/usr/bin/qemu-system-x86_64",
+                "unexpected guest executable",
+            )
+            require(unit_info(UNIT) == row and marker(0) == owner, "VM changed during observation")
+            return row
+        if tick + 1 < attempts:
+            time.sleep(0.1)
+    raise ValueError("VM executable did not become ready")
+
+
 def observe(phase, resource, generation, job, attempt, run_id, reservation):
     require(
         phase in ("start", "stop")
@@ -168,27 +204,20 @@ def observe(phase, resource, generation, job, attempt, run_id, reservation):
     )
     start_path = STORE / (resource + ".start.json")
     if phase == "start":
-        row = unit_info(UNIT)
-        pid = int(row["MainPID"])
-        require(
-            row["ActiveState"] == "active"
-            and row["SubState"] == "running"
-            and pid > 1
-            and row["LoadState"] == "loaded"
-            and row["ControlPID"] == "0"
-            and row["NRestarts"] == "0"
-            and HEX.fullmatch(row["InvocationID"])
-            and row["ControlGroup"] == "/system.slice/" + UNIT
-            and str(pid) in (CG / UNIT / "cgroup.procs").read_text().split()
-            and Path(f"/proc/{pid}/comm").read_text().startswith("qemu-system"),
-            "unbound live VM",
+        row = running(owner)
+        result.update(
+            invocation=row["InvocationID"], pid=int(row["MainPID"]), monotonic_us=time.monotonic_ns() // 1000
         )
-        result.update(invocation=row["InvocationID"], pid=pid)
-        require(unit_info(UNIT) == row, "VM changed during observation")
     else:
         start = json.loads(start_path.read_bytes())
         absent(0)
-        events = journal(result["boot"], start["invocation"])
+        for tick in range(20):
+            events = journal(result["boot"], start["invocation"])
+            if len(events) >= 2:
+                break
+            if tick < 19:
+                time.sleep(0.1)
+        result["monotonic_us"] = time.monotonic_ns() // 1000
         check_stop(start, result, events)
         absent(0)
         result.update(

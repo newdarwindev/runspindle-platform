@@ -49,7 +49,24 @@ def inspect(package):
             rel.require(not list((image.parent.parent.parent.parent / "slots/0").iterdir()), "slot changed")
     routes = pilot.load_routes(rel.ROUTES)
     (route,) = [r for r in routes if r.repository == cohort.CORE]
-    prior = cohort.core_preflight(pilot.api, route, spec, pilot.GitHubRejected)
+    if package.get("interrupted"):
+        current, ready, completed = cohort.reconcile(pilot.api, route, spec["run"], package)
+        rel.require(
+            current.attempt == spec["attempt"]
+            and current.sha == spec["head"]
+            and current.workflow_blob == spec["workflow"]
+            and ready,
+            "no pending authorized attempt",
+        )
+        prior = dict(
+            run=current.run_id,
+            attempt=current.attempt,
+            ready=len(ready),
+            completed=len(completed),
+            first=ready[0]["id"],
+        )
+    else:
+        prior = cohort.core_preflight(pilot.api, route, spec, pilot.GitHubRejected)
     print(
         json.dumps(
             {

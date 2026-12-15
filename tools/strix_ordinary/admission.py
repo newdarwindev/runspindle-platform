@@ -24,6 +24,74 @@ def claim_once(db, keys, record):
         db.execute("INSERT INTO control(key, value) VALUES(?, ?)", (key, canonical(record).decode()))
 
 
+def remaining_keys(db, identity, name, repo, earlier, package):
+    """An aborted VM is never a successful job or an implicit retry.
+
+    Only a separately signed, physically reconciled pre-registration stop may
+    precede a new reservation of the still unassigned job. Preserve both claims.
+    """
+    keys = claim_keys(identity, name, repo)
+    if not earlier:
+        return keys
+    from .witness import STORE
+
+    for row in earlier:
+        require(row["phase"] == "destroyed" and row["slot"] == 0, "claim was not released")
+        resource = row["id"]
+        consent = package.get("interrupted", {}).get(resource)
+        require(consent and consent["job"] == identity["id"], "no recovery decision for previous claim")
+        raw = rel.read(STORE / (resource + ".aborted.json"))
+        require(sha(raw) == consent["evidence"], "wrong recovery witness")
+        witness = rel.parse(raw)
+        details = json.loads(row["details"])
+        claim = details["serial_claim"]
+        require(
+            all(claim[k] == value for k, value in identity.items())
+            and claim["repository"] == repo
+            and claim["name"] == name
+            and witness["generation"] == claim["generation"]
+            and witness["job"] == identity["id"]
+            and witness["resource"] == resource
+            and witness["vm_absent"] is True
+            and witness["phase"] == "aborted"
+            and witness["invocation"] == details["interrupted_boot"]["invocation"]
+            and details["interrupted_boot"]["evidence"] == consent["evidence"]
+            and details["interrupted_boot"]["phase"] == "before_registration"
+            and "runner_id" not in details
+            and "job" not in details["pilot_result"]
+            and details["direct_recovery"]["runner_absent"] is True
+            and details["direct_recovery"]["guest_payload_disposed"] is True
+            and details["image_reference_v1"]["state"] == "released"
+            and details["retention_custody_verified"] is True,
+            "previous boot may have executed",
+        )
+        events = db.execute("SELECT id,kind FROM events WHERE resource=? ORDER BY id", (resource,)).fetchall()
+        require(
+            [e[1] for e in events]
+            == [
+                "reserved",
+                "starting",
+                "uncertain",
+                "uncertain",
+                "cleaning",
+                "cleaning",
+                "cleaning",
+                "destroyed",
+            ]
+            and events[0][0] == witness["reservation"]
+            and events[-1][0] == consent["released"],
+            "previous enrollment not excluded",
+        )
+        for key in keys:
+            (saved,) = db.execute("SELECT value FROM control WHERE key=?", (key,)).fetchone()
+            require(
+                json.loads(saved) == claim | dict(resource=resource, reservation=witness["reservation"]),
+                "interrupted claim index changed",
+            )
+        keys = tuple(key + ":after:" + resource for key in keys)
+    return keys
+
+
 def check_guest(observation, resource, pins):
     expected = {
         "resource": resource["id"],
@@ -165,13 +233,12 @@ class SerialAdmission:
 
     def check_idle(self, state):
         require(state is self.state and not state.active(), "unreconciled capacity claim")
-        require(
-            not state.db.execute(
-                "SELECT 1 FROM resources WHERE repository=? AND requested_job=?", (self.repo, self.job["id"])
-            ).fetchone()
-            and all(state.get(k) is None for k in self.keys),
-            "job already claimed",
-        )
+        prior = state.db.execute(
+            "SELECT * FROM resources WHERE repository=? AND requested_job=? ORDER BY created",
+            (self.repo, self.job["id"]),
+        ).fetchall()
+        self.keys = remaining_keys(state.db, self.identity, self.job["name"], self.repo, prior, self.package)
+        require(all(state.get(k) is None for k in self.keys), "job already claimed")
         current = rel.observe("idle")
         recovery = rel.parse(rel.read(rel.RUNTIME / self.package["recovery"]["file"]))
         for slot, owner in enumerate(current["owners"]):

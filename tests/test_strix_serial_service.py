@@ -190,6 +190,44 @@ class SubmissionTests(TestCase):
 
 
 class SerialTests(TestCase):
+    def test_simple_service_must_finish_exec_for_same_invocation(self):
+        owner = ["a" * 32, 1, 2, 3]
+        row = dict(
+            ActiveState="active",
+            SubState="running",
+            LoadState="loaded",
+            ControlPID="0",
+            MainPID="50",
+            InvocationID="c" * 32,
+            NRestarts="0",
+            ControlGroup="/system.slice/" + witness.UNIT,
+        )
+        with (
+            patch.object(witness, "unit_info", return_value=row),
+            patch.object(witness, "marker", return_value=owner),
+            patch.object(Path, "read_text", side_effect=["50", "(sd-executor)", "50", "qemu-system-x86"]),
+            patch.object(witness.os, "readlink", return_value="/usr/bin/qemu-system-x86_64"),
+            patch.object(witness.time, "sleep"),
+        ):
+            self.assertEqual(row, witness.running(owner, attempts=2))
+        for change in (dict(MainPID="51"), dict(InvocationID="b" * 32), dict(NRestarts="1")):
+            with (
+                patch.object(witness, "unit_info", side_effect=[row, row | change]),
+                patch.object(witness, "marker", return_value=owner),
+                patch.object(Path, "read_text", side_effect=["50", "(sd-executor)"]),
+                patch.object(witness.time, "sleep"),
+                self.assertRaises(ValueError),
+            ):
+                witness.running(owner, attempts=2)
+
+    def test_failed_or_uncertain_claim_is_not_a_retry_grant(self):
+        for phase in ("destroyed", "uncertain", "starting"):
+            prior = dict(id="r", phase=phase, slot=0)
+            with self.assertRaises(ValueError):
+                admission.remaining_keys(
+                    None, dict(id=9, run_id=1, attempt=2), "quality", "repo", [prior], {}
+                )
+
     def test_full_auth_roster_and_phase_order(self):
         pending = {name: job(name) for name in GRAPH}
         order = []

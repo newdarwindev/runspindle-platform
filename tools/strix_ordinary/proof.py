@@ -5,7 +5,7 @@ import json
 import sqlite3
 
 from . import release as rel
-from .admission import claim_keys
+from .admission import remaining_keys
 from .ordinary_archive_wire import verify_record, privileged_receipt
 from .release import require
 from .witness import STORE, check_stop
@@ -18,8 +18,9 @@ def ledger_row(route, job):
     with closing(sqlite3.connect((rel.STATE / "fleet.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
         db.row_factory = sqlite3.Row
         db.execute("BEGIN")
-        (row,) = db.execute(
-            "SELECT * FROM resources WHERE repository=? AND requested_job=?", (repo, job["id"])
+        *earlier, row = db.execute(
+            "SELECT * FROM resources WHERE repository=? AND requested_job=? ORDER BY created",
+            (repo, job["id"]),
         ).fetchall()
         data = dict(row)
         details = data["details"] = json.loads(row["details"])
@@ -49,7 +50,7 @@ def ledger_row(route, job):
             "missing original release event",
         )
         receipt = claim | {"resource": row["id"], "reservation": event[0]}
-        for name in claim_keys(key, job["name"], repo):
+        for name in remaining_keys(db, key, job["name"], repo, earlier, rel.verify() if earlier else {}):
             (saved,) = db.execute("SELECT value FROM control WHERE key=?", (name,)).fetchone()
             require(json.loads(saved) == receipt, "claim index changed")
         return data, receipt
