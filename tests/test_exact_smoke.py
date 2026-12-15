@@ -45,20 +45,60 @@ class ExactSmokeTests(unittest.TestCase):
             with self.assertRaisesRegex(RoutingError, "build volume"):
                 persist_report({"exact_smoke": vars(self.pin)}, directory)
 
-    def test_pilot_uses_report_persistence_function_and_records_failed_readback(self):
+    def test_pilot_records_failed_readback_before_rejection_and_persists_it(self):
         from tools import strix_pilot
         from tools.runner_fleet.exact_smoke import persist_report
         self.assertIs(strix_pilot.persist_report, persist_report)
-        failed = CompletedProcess([], 1, "partial diagnostic\n", "sensitive stderr omitted")
-        report = {"exact_smoke": vars(self.pin)}
-        report["exact_smoke_readback"] = {
-            "returncode": failed.returncode, "stdout": failed.stdout[:4096],
-            "stdout_truncated": len(failed.stdout) > 4096,
-        }
-        with self.assertRaisesRegex(RoutingError, "readback failed"):
-            self.pin.verify_readback(failed)
-        self.assertEqual(report["exact_smoke_readback"]["stdout"], "partial diagnostic\n")
-        self.assertNotIn("sensitive stderr omitted", json.dumps(report))
+        for code, output in ((1, "partial diagnostic\n"), (0, "x" * 4096),
+                             (0, "y" * 4097), (1, None)):
+            with self.subTest(code=code, length=len(output or "")):
+                machine = Mock()
+                machine.ssh.return_value = CompletedProcess([], code, output, "private stderr")
+                resource = {"id": "fixture"}
+                report = {"exact_smoke": vars(self.pin), "job": {"conclusion": "success"}}
+                with self.assertRaisesRegex(RoutingError, "readback failed"):
+                    strix_pilot.collect_smoke_readback(machine, resource, self.pin, (), report)
+                machine.ssh.assert_called_once_with(
+                    resource, self.pin.readback_script(()), timeout=30, check=False,
+                    retain_nonsecret_output=True,
+                )
+                self.assertEqual(report["exact_smoke_readback"], {
+                    "returncode": code, "stdout": (output or "")[:4096],
+                    "stdout_truncated": len(output or "") > 4096,
+                })
+                with tempfile.TemporaryDirectory(dir="/srv/builds/runspindle-quality") as directory:
+                    target, digest = strix_pilot.persist_report(report, directory)
+                    payload = target.read_bytes()
+                    self.assertEqual(hashlib.sha256(payload).hexdigest(), digest)
+                    self.assertEqual(json.loads(payload)["report"], report)
+                    self.assertNotIn(b"private stderr", payload)
+
+    def test_pilot_retains_only_reviewed_smoke_diagnostics_and_verifies_readback(self):
+        from tools import strix_pilot
+        machine = Mock()
+        resource = {"id": "fixture"}
+        machine.ssh.return_value = CompletedProcess([], 0, '["Worker_old.log"]')
+        baseline = strix_pilot.collect_smoke_worker_baseline(machine, resource, self.pin)
+        self.assertEqual(baseline, ("Worker_old.log",))
+        machine.ssh.assert_called_once_with(
+            resource, self.pin.worker_baseline_script(), timeout=30, check=False,
+            retain_nonsecret_output=True,
+        )
+        proof = (self.pin.sha + "\n" + self.pin.workflow_blob +
+                 "\nv24.1.0\ncheckout_node24_process_start=verified\n")
+        machine.ssh.return_value = CompletedProcess([], 0, proof, "private stderr")
+        report = {}
+        strix_pilot.collect_smoke_readback(machine, resource, self.pin, baseline, report)
+        machine.ssh.assert_called_with(
+            resource, self.pin.readback_script(baseline), timeout=30, check=False,
+            retain_nonsecret_output=True,
+        )
+        self.assertEqual(report, {"exact_smoke_readback": {
+            "returncode": 0, "stdout": proof, "stdout_truncated": False,
+        }})
+        machine.ssh.return_value = CompletedProcess([], 1, '[]')
+        with self.assertRaises(RoutingError):
+            strix_pilot.collect_smoke_worker_baseline(machine, resource, self.pin)
 
     def test_smoke_keeps_24_gib_overlay_and_exact_cleanup_image(self):
         from tools import strix_pilot

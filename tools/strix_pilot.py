@@ -1413,6 +1413,30 @@ def require_checkout_smoke_lane(route, branch, smoke):
         raise RoutingError("exact smoke ref changed")
 
 
+def collect_smoke_worker_baseline(machine, resource, smoke):
+    # Limit raw diagnostic retention to the two nonsecret smoke scripts.
+    result = machine.ssh(
+        resource, smoke.worker_baseline_script(), timeout=30, check=False,
+        retain_nonsecret_output=True,
+    )
+    return smoke.parse_worker_baseline(result)
+
+
+def collect_smoke_readback(machine, resource, smoke, worker_baseline, report):
+    result = machine.ssh(
+        resource, smoke.readback_script(worker_baseline), timeout=30, check=False,
+        retain_nonsecret_output=True,
+    )
+    # Preserve bounded stdout before validation. Keep stderr out of the report.
+    stdout = result.stdout if isinstance(result.stdout, str) else ""
+    report["exact_smoke_readback"] = {
+        "returncode": result.returncode,
+        "stdout": stdout[:4096],
+        "stdout_truncated": len(stdout) > 4096,
+    }
+    smoke.verify_readback(result)
+
+
 def run(args):
     if socket.gethostname().split(".")[0] != "kali-strix1":
         raise RuntimeError("expected kali-strix1")
@@ -1841,10 +1865,7 @@ def run(args):
                 elapsed("input_preparation")
                 smoke_worker_baseline = None
                 if smoke:
-                    baseline_result = machine.ssh(
-                        resource, smoke.worker_baseline_script(), timeout=30, check=False,
-                    )
-                    smoke_worker_baseline = smoke.parse_worker_baseline(baseline_result)
+                    smoke_worker_baseline = collect_smoke_worker_baseline(machine, resource, smoke)
                     report["exact_smoke_worker_baseline"] = list(smoke_worker_baseline)
 
                 def verify_guest():
@@ -1911,18 +1932,7 @@ def run(args):
                 if smoke:
                     # Independent guest readback and actual runner invocation evidence
                     # must be collected before disposable diagnostics are removed.
-                    result = machine.ssh(
-                        resource, smoke.readback_script(smoke_worker_baseline),
-                        timeout=30, check=False,
-                    )
-                    # Preserve bounded, nonsecret diagnostics before validation so a
-                    # failed independent readback remains reviewable after teardown.
-                    report["exact_smoke_readback"] = {
-                        "returncode": result.returncode,
-                        "stdout": result.stdout[:4096] if isinstance(result.stdout, str) else "",
-                        "stdout_truncated": isinstance(result.stdout, str) and len(result.stdout) > 4096,
-                    }
-                    smoke.verify_readback(result)
+                    collect_smoke_readback(machine, resource, smoke, smoke_worker_baseline, report)
                 elapsed("job_observation")
                 print(json.dumps(report["job"]), flush=True)
             except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
