@@ -37,6 +37,21 @@ mapping, storage crash behavior, production authorization or CI.
 | `a617ce19f7466eef8958b964c7977ddce85203d509a5b3ee953f5adf83673b13` | candidate, support 8aa0164d3a5475472e526e6412a71d2d79d7957f |
 | `07370248d05e2aa259d0f046af2809de6fe0dde1e6ae4e5eadfa450a278904df` | rollback, support ca221100fa41117f9d8e1b98b05acef885b0e7ff |
 
+## Offline preflight summary
+
+From a separate review checkout containing the pinned packet, run:
+
+```sh
+python3 -IB tools/serial_review/preflight_summary.py
+```
+
+The report shows PASS, MISSING, or INVALID and the first next action. For
+independently gathered evidence copies, see `--help` for the optional survey,
+detached baseline, and stage observation inputs. PASS means structural or
+digest consistency only, not native evidence, signature verification, or
+release authority. The wrapper never emits a signing digest, always exits 2,
+and performs no installation. All protected steps below still apply.
+
 ## Protected prerequisite and first action
 
 An independently approved stopped operator must authenticate this source
