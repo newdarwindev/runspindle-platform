@@ -2,21 +2,34 @@
 """Read-only preflight: verify the active guest pins and reject reclaim of them."""
 
 import argparse
-from hashlib import file_digest
 import json
 import os
-from pathlib import Path
 import re
 import stat
+from hashlib import file_digest
+from pathlib import Path
+from typing import TypedDict
+
+
+class PinResult(TypedDict):
+    sha256: str
+    status: str
+
+
+class RetentionResult(TypedDict):
+    status: str
+    pins: dict[str, PinResult]
+    protected_reclaim_targets: list[str]
+
 
 IMAGE_NAME = re.compile(r"candidate-[a-f0-9]{12}\.qcow2\Z")
 DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 
 
-def check(store: Path, manifests: list[Path], remove: list[Path]) -> dict:
+def check(store: Path, manifests: list[Path], remove: list[Path]) -> RetentionResult:
     store = store.resolve(strict=True)
-    rows = {}
-    protected = set()
+    rows: dict[str, PinResult] = {}
+    protected: set[Path] = set()
     for manifest in manifests:
         data = json.loads(manifest.read_text(encoding="utf-8"))
         image = Path(data["candidate_path"])
@@ -46,24 +59,41 @@ def check(store: Path, manifests: list[Path], remove: list[Path]) -> dict:
                 else:
                     current = image.lstat()
                     stable = os.path.samestat(info, current) and (
-                        info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns
-                    ) == (current.st_mode, current.st_size, current.st_mtime_ns, current.st_ctime_ns)
+                        info.st_mode,
+                        info.st_size,
+                        info.st_mtime_ns,
+                        info.st_ctime_ns,
+                    ) == (
+                        current.st_mode,
+                        current.st_size,
+                        current.st_mtime_ns,
+                        current.st_ctime_ns,
+                    )
                     status = "verified" if stable else "changed"
         rows[image.name] = {"sha256": digest, "status": status}
     collisions = []
     for entry in remove:
         entry = entry.absolute()
         resolved = entry.resolve()
-        if any(resolved == image or resolved in image.parents for image in protected) or entry in protected or any(
-            image.exists() and entry.exists() and entry.samefile(image)
-            for image in protected
+        if (
+            any(resolved == image or resolved in image.parents for image in protected)
+            or entry in protected
+            or any(
+                image.exists() and entry.exists() and entry.samefile(image)
+                for image in protected
+            )
         ):
             collisions.append(entry.name)
-    ok = bool(rows) and not collisions and all(
-        row["status"] == "verified" for row in rows.values()
+    ok = (
+        bool(rows)
+        and not collisions
+        and all(row["status"] == "verified" for row in rows.values())
     )
-    return {"status": "verified" if ok else "blocked", "pins": rows,
-            "protected_reclaim_targets": collisions}
+    return {
+        "status": "verified" if ok else "blocked",
+        "pins": rows,
+        "protected_reclaim_targets": collisions,
+    }
 
 
 def main() -> int:
@@ -72,6 +102,7 @@ def main() -> int:
     parser.add_argument("--pin", required=True, action="append", type=Path)
     parser.add_argument("--reclaim-target", action="append", type=Path, default=[])
     args = parser.parse_args()
+    result: RetentionResult | dict[str, str]
     try:
         result = check(args.store, args.pin, args.reclaim_target)
     except (KeyError, TypeError, ValueError, OSError, RuntimeError):
