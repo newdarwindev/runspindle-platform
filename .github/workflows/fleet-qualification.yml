@@ -23,7 +23,7 @@ jobs:
     runs-on: [self-hosted, linux, x64, runspindle-isolated, strix]
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
       - name: Run implemented validation
@@ -34,7 +34,7 @@ jobs:
     runs-on: [self-hosted, linux, ARM64, runspindle-isolated, macbook]
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
       - name: Run implemented validation
@@ -45,7 +45,7 @@ jobs:
     runs-on: [self-hosted, macOS, ARM64, runspindle-isolated, macbook]
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd
         with:
           persist-credentials: false
       - name: Run implemented validation

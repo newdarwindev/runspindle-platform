@@ -28,8 +28,8 @@ for item in p["sources"]:
     assert re.fullmatch(r"SRC-[0-9]{3}", item["source_id"])
     assert item["status"] in ["adapted_spec", "pending_review", "reference_only"]
 direct_workflow_digests = {
-    "validation.yml": "62f9e6cedbed35b288bc65bef09518f1448a7a0d7e2b8275f7a8ebf5431e37fa",
-    "platform-ci.yml": "2a5e95c474d0958c8e3f88b71a7c903f8a15af362e5e74c633893efb62e86c6c",
+    "validation.yml": "83b342aed7b96ea87b111ff7528dc435d6c1fd2f924ad7513164c1911d9b4bdb",
+    "platform-ci.yml": "7b1410efc8e96e38e46bdc7259d3263711a802a039b33464806b1f7008655c71",
 }
 for path in (root / ".github/workflows").glob("*.yml"):
     text = path.read_text()

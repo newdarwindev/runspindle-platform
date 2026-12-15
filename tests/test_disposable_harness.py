@@ -471,6 +471,27 @@ class PackagingTests(unittest.TestCase):
             FakeAdapters(files={"unrelated": b"preserved"}),
         )
 
+    def test_darwin_architecture_refusal_preserves_manifest(self) -> None:
+        for target, other in (
+            ("darwin/arm64", "darwin/amd64"),
+            ("darwin/amd64", "darwin/arm64"),
+        ):
+            with self.subTest(target=target):
+                installer = self.installer(target)
+                prior = copy.deepcopy(installer.adapters)
+                good = make_bundle(target, self.files)
+                saved = copy.deepcopy(good)
+                self.assertEqual(installer.validate(good), saved["manifest"])
+
+                wrong = make_bundle(other, self.files)
+                with self.assertRaisesRegex(ValueError, "^wrong architecture or OS$"):
+                    installer.validate(wrong)
+
+                self.assertEqual(installer.validate(good), saved["manifest"])
+                self.assertEqual(good, saved)
+                self.assertEqual(installer.adapters, prior)
+                self.assertIsNone(installer.previous)
+
     def test_macos_linux_upgrade_rollback_and_service_double(self) -> None:
         for target in sorted(TARGETS):
             with self.subTest(target=target):
