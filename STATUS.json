@@ -10,6 +10,10 @@
   "dev_deployment": "not_run",
   "fixture_conformance": "passed",
   "fixture_evidence": "docs/SHARED_FIXTURES.md",
+  "issue_90_dependency_packaging_conformance": {
+    "evidence": "docs/issue-90-conformance-matrix.md",
+    "status": "synthetic_matrix_passed_upstream_and_native_target_qualification_pending"
+  },
   "github_ci": "not_run",
   "implementation": "partial_temporal_development_lane",
   "legacy_archival": "not_started",
