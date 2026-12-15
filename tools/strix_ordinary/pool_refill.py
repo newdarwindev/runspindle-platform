@@ -193,7 +193,20 @@ def unclaimed(state, route, job, slot):
     )
 
 
-def take_finished(children, package, route, workflow, plan, log, verify, *, state=None, held=None):
+def take_finished(
+    children,
+    package,
+    route,
+    workflow,
+    plan,
+    log,
+    verify,
+    *,
+    state=None,
+    held=None,
+    waiting=None,
+    retried=None,
+):
     completed = []
     for slot, (process, job, limit) in list(children.items()):
         if process.is_alive():
@@ -201,14 +214,27 @@ def take_finished(children, package, route, workflow, plan, log, verify, *, stat
         process.join()
         del children[slot]
         if (
-            process.exitcode == 75
+            process.exitcode in (75, 76)
             and state is not None
             and held is not None
             and unclaimed(state, route, job, slot)
         ):
-            held.append(job)
+            # Only a transient read or capacity failure before any claim is
+            # eligible for a single new preflight. Every worker re-reads the
+            # source and GitHub assignment again under the normal guards.
+            again = (
+                process.exitcode == 76
+                and waiting is not None
+                and retried is not None
+                and job["id"] not in retried
+            )
+            if again:
+                retried.add(job["id"])
+                waiting.append(job)
+            else:
+                held.append(job)
             log(
-                "deferred",
+                "preflight_retry" if again else "deferred",
                 repo=route.repository,
                 run=job["run_id"],
                 job=job["id"],
@@ -261,6 +287,7 @@ def dispatch(coordinator, state, route, jobs, workflow, log):
     children = {}
     completed = []
     held = []
+    retried = set()
     log(
         "group",
         repo=route.repository,
@@ -272,7 +299,17 @@ def dispatch(coordinator, state, route, jobs, workflow, log):
         while children or waiting:
             completed.extend(
                 take_finished(
-                    children, package, route, workflow, plan, log, verify_done, state=state, held=held
+                    children,
+                    package,
+                    route,
+                    workflow,
+                    plan,
+                    log,
+                    verify_done,
+                    state=state,
+                    held=held,
+                    waiting=waiting,
+                    retried=retried,
                 )
             )
             if coordinator.stopping.is_set():

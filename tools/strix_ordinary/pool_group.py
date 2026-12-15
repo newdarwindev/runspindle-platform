@@ -95,10 +95,12 @@ def runs(coordinator, state, route, jobs, workflow, log):
             if pr.workflow(pilot.api, route, head, cfg["workflows"]) != workflow:
                 continue
             run = coordinator.submit(state, route, number, head)
-            if run is None:
-                if coordinator.stopping.wait(6):
+            # The head-filtered workflow listing can lag creation by several
+            # seconds. Poll only the read path of this exact durable intent.
+            for delay in (5, 6, 9):
+                if run is not None or coordinator.stopping.wait(delay):
                     break
-                run = coordinator.submit(state, route, number, head)
+                run = coordinator.published(route, number, head)
             if run is None:
                 break
             if participant(route, primary, run, workflow) and run["id"] not in found:

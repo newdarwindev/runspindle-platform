@@ -299,8 +299,14 @@ class Coordinator:
                 ref=intent["branch"],
                 auto=bool(intent["auto"]),
             )
+        return self.published(route, number, head)
+
+    def published(self, route, number, head):
+        """Read an acknowledged publication without access to a write path."""
+        intent = pr.intent_for(route, head)
         require(
-            intent["head"] == head
+            intent
+            and intent["head"] == head
             and intent["number"] == number
             and intent["branch"] == pr.branch_for(number, head),
             "stored publication differs",
@@ -313,6 +319,8 @@ class Coordinator:
             run["run_attempt"] == 1
             and run["event"] == "push"
             and run["head_sha"] == head
+            and run["workflow_id"] == route.workflow_id
+            and run["repository"]["id"] == run["head_repository"]["id"] == route.repository_id
             and run["actor"]["id"] == run["triggering_actor"]["id"] == OWNER,
             "unexpected submitted workflow identity",
         )
@@ -404,7 +412,7 @@ class Coordinator:
         if self.pending:
             route, number, head, since = self.pending
             try:
-                run = self.submit(state, route, number, head)
+                run = self.published(route, number, head)
                 if run is not None:
                     self.follow = (route, run["id"])
                     self.pending = None
@@ -460,6 +468,21 @@ class Coordinator:
                         attempt.attempt == hint.attempt and attempt.sha == hint.head and jobs,
                         "stale or empty direct run",
                     )
+                    # A workflow_run may refer to an earlier main after a
+                    # second merge. Reject obsolete jobs before starting a
+                    # worker. Every admitted worker repeats this live check.
+                    run = api("GET", f"/repos/{route.repository}/actions/runs/{hint.run}")
+                    require(
+                        run["id"] == hint.run
+                        and run["run_attempt"] == hint.attempt
+                        and run["head_sha"] == hint.head
+                        and run["workflow_id"] == route.workflow_id
+                        and run["status"] in cohort.LIVE
+                        and route.accepts_source(run["event"], run["head_branch"])
+                        and run["actor"]["id"] == run["triggering_actor"]["id"] == OWNER,
+                        "direct run changed before scheduling",
+                    )
+                    cohort.source(api, route, run, attempt.workflow_blob, self.package)
                     self.dispatch_ready(
                         state, route, sorted(jobs, key=lambda job: job["id"]), attempt.workflow_blob
                     )

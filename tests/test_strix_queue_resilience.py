@@ -199,6 +199,53 @@ class ProgressTests(TestCase):
         self.dispatch.progress.assert_called_once_with(self.state, HOST, run(HOST, 12))
         self.assertIn((0, 11), self.dispatch.held)
 
+    def test_superseded_auxiliary_uses_no_worker_and_does_not_block_next_repo(self):
+        from tools.runner_fleet.github_jobs import PLATFORM, PLATFORM_CI_WORKFLOW, PLATFORM_CI_BLOB
+
+        aux = Route(PLATFORM, 1456482803, PLATFORM_CI_WORKFLOW, PLATFORM_CI_BLOB)
+        self.dispatch.routes = [aux, HOST]
+        self.dispatch.dispatch_ready = Mock()
+        self.dispatch.progress = Mock()
+        attempt = Mock(attempt=1, sha=HEAD, workflow_blob=PLATFORM_CI_BLOB)
+        main = run(aux) | dict(
+            event="workflow_run",
+            head_branch="main",
+            actor={"id": sw.OWNER},
+            triggering_actor={"id": sw.OWNER},
+        )
+        with (
+            patch.object(sw, "api", side_effect=[main, run(HOST, 12)]),
+            patch.object(sw, "queued_jobs", return_value=(attempt, [{"id": 1}])),
+            patch.object(cohort.pr, "get_ref", return_value="b" * 40) as read,
+        ):
+            self.dispatch.poll(self.state)
+        read.assert_called_once()
+        self.dispatch.dispatch_ready.assert_not_called()
+        self.dispatch.progress.assert_called_once_with(self.state, HOST, run(HOST, 12))
+        self.assertIn((0, 11), self.dispatch.held)
+
+    def test_current_auxiliary_is_checked_before_dispatch(self):
+        from tools.runner_fleet.github_jobs import PLATFORM, PLATFORM_CI_WORKFLOW, PLATFORM_CI_BLOB
+
+        aux = Route(PLATFORM, 1456482803, PLATFORM_CI_WORKFLOW, PLATFORM_CI_BLOB)
+        self.dispatch.routes = [aux, HOST]
+        self.dispatch.dispatch_ready = Mock()
+        attempt = Mock(attempt=1, sha=HEAD, workflow_blob=PLATFORM_CI_BLOB)
+        main = run(aux) | dict(
+            event="workflow_run",
+            head_branch="main",
+            actor={"id": sw.OWNER},
+            triggering_actor={"id": sw.OWNER},
+        )
+        with (
+            patch.object(sw, "api", return_value=main),
+            patch.object(sw, "queued_jobs", return_value=(attempt, [{"id": 1}])),
+            patch.object(cohort.pr, "get_ref", return_value=HEAD) as read,
+        ):
+            self.dispatch.poll(self.state)
+        read.assert_called_once()
+        self.dispatch.dispatch_ready.assert_called_once_with(self.state, aux, [{"id": 1}], PLATFORM_CI_BLOB)
+
     def test_unsafe_capacity_still_blocks_after_failure(self):
         self.state.active.return_value = [{"phase": "uncertain"}]
         self.dispatch.progress = Mock()
@@ -223,7 +270,8 @@ class ProgressTests(TestCase):
             (CORE, dict(number=91, headRefOid=HEAD, baseRefOid="c" * 40, autoMergeRequest=None))
         ]
         self.dispatch.inbox.queue = self.dispatch.inbox.queue[1:]
-        self.dispatch.submit = Mock(return_value=None)
+        self.dispatch.submit = Mock(side_effect=AssertionError("replayed a write"))
+        self.dispatch.published = Mock(return_value=None)
         self.dispatch.progress = Mock()
         with (
             patch.object(sw.time, "monotonic", return_value=125),
@@ -231,8 +279,43 @@ class ProgressTests(TestCase):
         ):
             self.dispatch.poll(self.state)
         self.assertIsNone(self.dispatch.pending)
+        self.dispatch.submit.assert_not_called()
+        self.dispatch.published.assert_called_once_with(CORE, 91, HEAD)
         self.dispatch.progress.assert_called_once_with(self.state, HOST, run(HOST, 12))
         self.assertTrue(self.dispatch.recheck)
+
+    def test_acknowledged_publish_only_matches_one_exact_observed_run(self):
+        branch = sw.pr.branch_for(91, HEAD)
+        intent = dict(number=91, head=HEAD, branch=branch)
+        actual = run() | dict(
+            head_branch=branch,
+            actor={"id": sw.OWNER},
+            triggering_actor={"id": sw.OWNER},
+            repository={"id": CORE.repository_id},
+            head_repository={"id": CORE.repository_id},
+        )
+        with (
+            patch.object(sw.pr, "publish") as create,
+            patch.object(sw.pr, "intent_for", return_value=intent) as receipt,
+            patch.object(sw.pr, "existing", return_value=[actual]) as results,
+        ):
+            self.assertEqual(actual, self.dispatch.published(CORE, 91, HEAD))
+            for changed in (
+                [actual, actual],
+                [actual | dict(run_attempt=2)],
+                [actual | dict(workflow_id=99)],
+                [actual | dict(head_repository={"id": 10})],
+                [actual | dict(triggering_actor={"id": 12})],
+            ):
+                results.return_value = changed
+                with self.assertRaises(ValueError):
+                    self.dispatch.published(CORE, 91, HEAD)
+            results.return_value = [actual | dict(head_branch="ci/other")]
+            self.assertIsNone(self.dispatch.published(CORE, 91, HEAD))
+            receipt.return_value = None
+            with self.assertRaises(ValueError):
+                self.dispatch.published(CORE, 91, HEAD)
+            create.assert_not_called()
 
     def test_completed_failure_keeps_other_work_visible(self):
         self.dispatch.follow = CORE, 11

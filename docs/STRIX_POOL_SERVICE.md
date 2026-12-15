@@ -88,6 +88,20 @@ of its two claim keys, a reservation, nor a live resource exists for it.
 It contributes no result. A failed assigned job retains its actual GitHub
 conclusion. Stop admitting during a drain and wait for every worker.
 
+When pressure rises while a worker waits for the manager, release the
+manager lock before waiting up to 40 seconds for pressure to subside.
+Recheck budgets and authorization inside the reservation. If a worker
+exits before reserving after a transient capacity or transport error, the
+coordinator may return that one job to the end of the current group once.
+Check both claim keys, the ledger and the slot before doing so. A new
+worker performs the complete preflight. A second deferral goes back to
+the normal queue. Never replay an assigned job, uncertain claim or PR
+publication. Record the exception class without response data.
+
+Before starting a worker for an auxiliary route, compare the current ref
+with the exact event commit. A delayed workflow on a superseded main must
+leave the other routes available. The worker repeats the source comparison.
+
 If a GitHub status page lists fewer runs than it advertises, invalidate
 that page and recheck it during the next inventory. Scan healthy statuses
 independently. Recheck older active runs that no longer appear in the
@@ -95,8 +109,9 @@ recent results. Every hint still needs fresh proof before dispatch.
 
 ## Recovery and evidence
 
-Read `inventory`, `queue_change`, `pr_changed`, `wave`, `pickup`, `released`
-and `trial_passed` events with their workflow IDs. Reconcile terminal jobs
+Read `inventory`, `queue_change`, `pr_changed`, `wave`, `group`, `pickup`,
+`pressure_wait`, `preflight_held`, `preflight_retry`, `deferred`, `released`
+and `trial_passed` events with their run and job IDs. Reconcile terminal jobs
 against live GitHub Actions, the durable control entries, sealed VM receipts
 and the archive verifier. Rejected or deferred work must leave other eligible
 work discoverable. A lost registration cleanup response requires an exact

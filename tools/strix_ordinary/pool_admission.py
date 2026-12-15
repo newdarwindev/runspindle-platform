@@ -1,6 +1,6 @@
 """A separate, bounded Strix reservation under the native custody and SQLite locks."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import json
 from pathlib import Path
 import subprocess
@@ -178,15 +178,32 @@ class PoolAdmission(admission.SerialAdmission):
         return state.image_maintenance.locked(exclusive=False, participant="state")
 
     def acquire(self, stack):
+        from .supervisor import log
+
         deadline = time.monotonic() + 240
+        pressure_until = None
         while True:
             try:
-                stack.enter_context(self.state.lock())
-                break
+                # Boot is serialized. A preceding boot can briefly raise PSI
+                # while the next worker is waiting for the manager. Do not
+                # consume a claim, or hold the manager lock, during that wait.
+                with ExitStack() as pending:
+                    pending.enter_context(self.state.lock())
+                    schedule.pressure()
+                    stack.enter_context(pending.pop_all())
+                    break
             except BlockingIOError:
                 if time.monotonic() >= deadline:
                     raise pilot.CapacityUnavailable("admission lock busy") from None
                 time.sleep(0.25)
+            except pilot.CapacityUnavailable:
+                now = time.monotonic()
+                if pressure_until is None:
+                    pressure_until = min(deadline, now + 40)
+                    log("pressure_wait", repo=self.route.repository, job=self.job["id"], slot=self.slot)
+                if now >= pressure_until:
+                    raise
+                time.sleep(min(2, pressure_until - now))
         self.locked = True
         stack.callback(setattr, self, "locked", False)
 

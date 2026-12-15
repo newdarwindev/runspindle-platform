@@ -1,5 +1,6 @@
 """Bounded rolling admission, parallel execution and drain behavior."""
 
+from contextlib import ExitStack, contextmanager
 from types import SimpleNamespace as Obj
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -279,6 +280,116 @@ class CompletionTests(TestCase):
 
 
 class RecheckTests(TestCase):
+    def test_pressure_wait_releases_manager_then_reacquires(self):
+        from tools.strix_ordinary import pool_admission as admission
+
+        occupancy = []
+
+        @contextmanager
+        def lock():
+            self.assertFalse(occupancy)
+            occupancy.append(True)
+            try:
+                yield
+            finally:
+                occupancy.clear()
+
+        guard = Obj(state=Obj(lock=lock), route=ROOT_ROUTE, slot=1, job=job("quality"), locked=False)
+        with (
+            patch.object(schedule, "pressure", side_effect=[pilot.CapacityUnavailable(), None]) as pressure,
+            patch.object(admission.time, "sleep", side_effect=lambda _: self.assertFalse(occupancy)),
+            patch("tools.strix_ordinary.supervisor.log") as log,
+            ExitStack() as stack,
+        ):
+            admission.PoolAdmission.acquire(guard, stack)
+            self.assertTrue(guard.locked and occupancy)
+            self.assertEqual(pressure.call_count, 2)
+            self.assertEqual(log.call_args.args[0], "pressure_wait")
+        self.assertFalse(guard.locked or occupancy)
+
+    def test_persistent_pressure_is_bounded_and_never_authorizes(self):
+        from tools.strix_ordinary import pool_admission as admission
+        from contextlib import nullcontext
+
+        guard = Obj(state=Obj(lock=nullcontext), route=ROOT_ROUTE, slot=1, job=job("quality"), locked=False)
+        with (
+            patch.object(schedule, "pressure", side_effect=pilot.CapacityUnavailable()),
+            patch.object(admission.time, "monotonic", side_effect=[0, 10, 50]),
+            patch.object(admission.time, "sleep") as wait,
+            patch("tools.strix_ordinary.supervisor.log"),
+            ExitStack() as stack,
+            self.assertRaises(pilot.CapacityUnavailable),
+        ):
+            admission.PoolAdmission.acquire(guard, stack)
+        wait.assert_called_once_with(2)
+        self.assertFalse(guard.locked)
+
+    def test_only_transient_unclaimed_exits_can_request_one_new_preflight(self):
+        from tools.strix_ordinary import pool_dispatch as dispatch
+        from tools.strix_ordinary import supervisor
+
+        guard = Obj(reservation_id=None, package={})
+        j = job("quality")
+        for error, code in [
+            (pilot.CapacityUnavailable("pressure"), 76),
+            (pilot.GitHubUnavailable("unavailable"), 76),
+            (ValueError("wrong pin"), 75),
+            (pilot.GitHubRateLimited("rate"), 75),
+        ]:
+            with (
+                patch.object(dispatch, "PoolAdmission", return_value=guard),
+                patch.object(supervisor, "launch", side_effect=error),
+                patch.object(supervisor, "log") as log,
+                self.assertRaises(SystemExit) as result,
+            ):
+                dispatch.execute({}, ROOT_ROUTE, j, ROOT, {"refill": {}}, 0, Mock())
+            self.assertEqual(code, result.exception.code)
+            self.assertEqual(type(error).__name__, log.call_args.kwargs["reason"])
+            self.assertNotIn(str(error), log.call_args.kwargs.values())
+        guard.reservation_id = 45
+        with (
+            patch.object(dispatch, "PoolAdmission", return_value=guard),
+            patch.object(supervisor, "launch", side_effect=pilot.CapacityUnavailable()),
+            self.assertRaises(pilot.CapacityUnavailable),
+        ):
+            dispatch.execute({}, ROOT_ROUTE, j, ROOT, {"refill": {}}, 0, Mock())
+
+    def test_retry_preserves_identity_and_cannot_turn_into_a_success(self):
+        j = job("quality")
+        proc = Mock(exitcode=76)
+        proc.is_alive.return_value = False
+        held, waiting, retried = [], [], set()
+        verify = Mock(side_effect=ValueError("claim exists"))
+
+        def finish():
+            return refill.take_finished(
+                {1: (proc, j, SLIM)},
+                {},
+                ROOT_ROUTE,
+                ROOT,
+                {},
+                Mock(),
+                verify,
+                state=Mock(),
+                held=held,
+                waiting=waiting,
+                retried=retried,
+            )
+
+        with patch.object(refill, "unclaimed", side_effect=[True, True, False]):
+            self.assertEqual(finish(), [])
+            self.assertEqual(waiting, [j])
+            self.assertEqual(held, [])
+            self.assertEqual(retried, {j["id"]})
+            waiting.pop()
+            self.assertEqual(finish(), [])
+            self.assertEqual(held, [j])
+            self.assertFalse(waiting)
+            verify.assert_not_called()
+            with self.assertRaises(ValueError):
+                finish()
+        self.assertFalse(waiting)
+
     def test_unknown_attempt_or_already_claimed_work_is_never_deferred_as_empty(self):
         state = Mock()
         state.active.return_value = []
@@ -410,3 +521,41 @@ class RecheckTests(TestCase):
             ]
             self.assertEqual([], group.runs(coord, Mock(), ROOT_ROUTE, jobs, ROOT, Mock()))
         coord.submit.assert_not_called()
+
+    def test_slow_peer_listing_only_rechecks_the_existing_publication(self):
+        primary = dict(number=1, head=HEAD, auto=None, base=IMAGE, workflow=ROOT, branch="ci/test")
+        peer = primary | dict(number=2, head="d" * 40, branch="ci/peer")
+        own = dict(id=5, head_branch="ci/test", head_sha=HEAD, run_attempt=1, event="push", status="queued")
+        other = own | dict(id=6, head_branch=peer["branch"], head_sha=peer["head"])
+        coord = Mock(
+            routes=[ROOT_ROUTE],
+            held={},
+            recheck={},
+            inbox=Obj(queue=[]),
+            package={
+                "repos": {
+                    ROOT_ROUTE.repository: {
+                        "workflows": {ROOT: {"jobs": ["quality", "component", "strix-linux-x64"]}}
+                    }
+                }
+            },
+        )
+        coord.stopping.is_set.return_value = False
+        coord.stopping.wait.return_value = False
+        coord.submit.return_value = None
+        coord.published.side_effect = [None, other]
+        state = Mock()
+        with (
+            patch.object(group.pr, "intent_for", side_effect=lambda _, sha: primary if sha == HEAD else peer),
+            patch.object(group, "eligible_rows", return_value=[dict(number=2, headRefOid=peer["head"])]),
+            patch.object(pilot, "api", return_value=own),
+            patch.object(pilot, "github_rate_limit_delay", return_value=0),
+            patch.object(group.pr, "workflow", return_value=ROOT),
+        ):
+            found = group.runs(coord, state, ROOT_ROUTE, [job("quality"), job("component", 2)], ROOT, Mock())
+        self.assertEqual([6], found)
+        coord.submit.assert_called_once_with(state, ROOT_ROUTE, 2, peer["head"])
+        self.assertEqual([5, 6], [c.args[0] for c in coord.stopping.wait.call_args_list])
+        self.assertEqual(
+            [(ROOT_ROUTE, 2, peer["head"])] * 2, [c.args for c in coord.published.call_args_list]
+        )

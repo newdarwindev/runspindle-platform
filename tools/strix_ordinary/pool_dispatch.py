@@ -10,18 +10,28 @@ from .release import require
 
 
 def execute(package, route, job, workflow, plan, slot, barrier):
-    from .supervisor import launch
+    from .supervisor import launch, log
 
     guard = None
     try:
         guard = PoolAdmission(route, job, workflow, plan, slot, barrier)
         require(guard.package == package, "selected release changed")
         launch(route, job, package, guard)
-    except Exception:
+    except Exception as exc:
         # The parent must independently check the ledger for both claims and
         # the resource before treating an unreserved job as deferred.
-        if guard is not None and guard.reservation_id is None and "refill" in plan:
-            raise SystemExit(75) from None
+        if guard is not None and guard.reservation_id is None:
+            log(
+                "preflight_held",
+                repo=route.repository,
+                run=job["run_id"],
+                job=job["id"],
+                slot=slot,
+                reason=type(exc).__name__,
+            )
+            if "refill" in plan:
+                transient = isinstance(exc, (pilot.CapacityUnavailable, pilot.GitHubUnavailable))
+                raise SystemExit(76 if transient else 75) from None
         raise
     finally:
         # A peer that fails before reaching registration must not strand an
