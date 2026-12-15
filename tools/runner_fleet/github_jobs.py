@@ -208,7 +208,7 @@ class Route:
             )
         if self.tether_lane:
             return re.fullmatch(r"ci/tether-lanes-[^/]+", branch) is not None
-        ci_branch = r"ci/console-strix-[^/]*" if self.console_lane else r"ci/.+"
+        ci_branch = r"ci/console-strix-[^/]*" if self.console_lane else r"ci/[^/]+"
         return re.fullmatch(ci_branch, branch) is not None
 
     @property

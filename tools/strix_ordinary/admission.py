@@ -1,0 +1,283 @@
+"""Serial worker and transactional reservation checks for the selected release."""
+
+from contextlib import contextmanager
+from pathlib import Path
+import json
+import sys
+import time
+import uuid
+
+from tools.runner_fleet.custody_transition import verify_reservation_transition, verify_worker_transition
+from . import release as rel
+from .release import canonical, require, sha
+
+
+def claim_keys(identity, name, repo):
+    return (
+        f"strix-serial:job:{repo}:{identity['id']}",
+        f"strix-serial:name:{repo}:{identity['run_id']}:{identity['attempt']}:{name}",
+    )
+
+
+def claim_once(db, keys, record):
+    for key in keys:
+        db.execute("INSERT INTO control(key, value) VALUES(?, ?)", (key, canonical(record).decode()))
+
+
+def check_guest(observation, resource, pins):
+    expected = {
+        "resource": resource["id"],
+        "slot": resource["slot"],
+        "image_sha256": pins["sha256"],
+        "image_source_sha": pins["source_sha"],
+        **{k: pins[k] for k in ("controller_sha256", "recipe_sha256", "tool_closure_sha256")},
+    }
+    rest = ("rust_closure_sha256", "builder_archive_sha256", "quality_closure_sha256")
+    require(
+        canonical(observation["instance"]) == canonical(expected)
+        and all(observation[k] == pins[k] for k in rest),
+        "guest did not load all eight pins",
+    )
+    return {"instance": expected, **{k: observation[k] for k in rest}}
+
+
+def state_for(base, guard):
+    """Keep native transaction boundaries, references, schema and reservation logic."""
+
+    class SerialState(base):
+        requesting = False
+
+        def reserve(self, job, capacity=2, details=None, binding=None):
+            require(
+                not self.requesting
+                and capacity == 2
+                and binding is None
+                and guard.worker_proof is not None
+                and details is not None
+                and details["direct_batch"] is None
+                and details["workflow_id"] == guard.route.workflow_id
+                and details["image_path"] == str(guard.image)
+                and details["image_sha256"] == guard.digest
+                and details["run_id"] == guard.identity["run_id"]
+                and job["repository"] == guard.repo
+                and all(
+                    job[k] == guard.job[k]
+                    for k in ("id", "run_id", "run_attempt", "head_sha", "labels", "name", "status")
+                )
+                and job["status"] == "queued"
+                and not job.get("runner_name")
+                and job.get("runner_id") in (None, 0),
+                "changed reservation request",
+            )
+            self.requesting = True
+            try:
+                return super().reserve(job, details=details | {"serial_claim": guard.scope()})
+            finally:
+                self.requesting = False
+
+        @contextmanager
+        def transaction(self):
+            with super().transaction():
+                if not self.requesting:
+                    yield
+                    return
+                require(self.db.in_transaction, "native reservation transaction missing")
+                guard.reservation(self)
+                yield
+                rows = self.active()
+                require(len(rows) == 1, "serial capacity changed")
+                (row,) = rows
+                require(
+                    row["slot"] == 0
+                    and row["phase"] == "reserved"
+                    and row["requested_job"] == guard.identity["id"]
+                    and row["repository"] == guard.repo
+                    and row["details"]["serial_claim"] == guard.scope(),
+                    "pending reservation drift",
+                )
+                (event,) = self.db.execute(
+                    "SELECT id FROM events WHERE resource=? AND kind='reserved'", (row["id"],)
+                ).fetchall()
+                guard.reservation_id = event[0]
+                receipt = guard.scope() | {"reservation": event[0], "resource": row["id"]}
+                claim_once(self.db, guard.keys, receipt)
+                guard.verify_selected()
+                require(time.monotonic() - guard.checked < 30, "expired reservation observation")
+
+    return SerialState
+
+
+class SerialAdmission:
+    def __init__(self, route, job, workflow, verify_live, *, ordinary):
+        self.route = route
+        self.repo = route.repository.removeprefix("newdarwindev/")
+        self.job = job
+        self.identity = dict(
+            id=job["id"],
+            run_id=job["run_id"],
+            attempt=job["run_attempt"],
+            workflow_id=route.workflow_id,
+            head_sha=job["head_sha"],
+        )
+        self.workflow = workflow
+        self.keys = claim_keys(self.identity, job["name"], self.repo)
+        self.ordinary = ordinary
+        self.verify_live = verify_live
+        self.generation = uuid.uuid4().hex
+        self.worker_proof = self.reservation_id = self.state = None
+        self.package = rel.verify()
+        self.release_sha = sha(canonical(self.package))
+
+    def scope(self):
+        return self.identity | dict(
+            generation=self.generation,
+            repository=self.repo,
+            workflow=self.workflow,
+            label=self.job["labels"][0],
+            name=self.job["name"],
+            release=self.release_sha,
+        )
+
+    def verify_selected(self):
+        require(rel.verify() == self.package, "release selection changed")
+
+    def verify_request(self, args, dispatcher):
+        require(
+            dispatcher == rel.BASE / "tools/strix_pilot.py"
+            and args.routes_path == rel.ROUTES
+            and self.route == args.route
+            and args.job_id == self.identity["id"]
+            and args.run_id == self.identity["run_id"]
+            and self.workflow in (self.route.workflow_blob, *self.route.additional_workflow_blobs),
+            "worker selection differs",
+        )
+        self.verify_selected()
+
+    def open_state(self, base, directory):
+        require(
+            directory == rel.STATE
+            and base.__module__ == "runner_fleet.state"
+            and Path(sys.modules[base.__module__].__file__) == rel.SUPPORT / "runner_fleet/state.py",
+            "wrong native state implementation",
+        )
+        self.state = state_for(base, self)(directory)
+        return self.state
+
+    def check_idle(self, state):
+        require(state is self.state and not state.active(), "unreconciled capacity claim")
+        require(
+            not state.db.execute(
+                "SELECT 1 FROM resources WHERE repository=? AND requested_job=?", (self.repo, self.job["id"])
+            ).fetchone()
+            and all(state.get(k) is None for k in self.keys),
+            "job already claimed",
+        )
+        current = rel.observe("idle")
+        recovery = rel.parse(rel.read(rel.RUNTIME / self.package["recovery"]["file"]))
+        for slot, owner in enumerate(current["owners"]):
+            latest = state.db.execute(
+                "SELECT id, details FROM resources WHERE slot=? ORDER BY created DESC LIMIT 1", (slot,)
+            ).fetchone()
+            require(latest and owner[0] == latest[0], "slot owner and ledger disagree")
+            if owner == recovery["owners"][slot]:
+                continue
+            require(slot == 0, "a held slot changed")
+            from .witness import STORE, check_stop
+
+            prior = json.loads(latest[1])
+            start = rel.parse(rel.read(STORE / (owner[0] + ".start.json")))
+            stop = rel.parse(rel.read(STORE / (owner[0] + ".stop.json")))
+            result = prior["pilot_result"]
+            require(
+                start == result["vm_start"]
+                and stop == result["vm_stop"]
+                and start["owner"] == owner
+                and start["generation"] == prior["serial_claim"]["generation"]
+                and result["cleanup"] == "verified"
+                and result["cleanup_errors"] == []
+                and prior["image_reference_v1"]["state"] == "released"
+                and prior["guest_payload_disposal_complete"] is True
+                and prior["retention_custody_verified"] is True,
+                "prior claim not released",
+            )
+            check_stop(start, stop, stop["events"])
+
+    def live(self):
+        self.checked = time.monotonic()
+        self.verify_selected()
+        self.verify_live(self.route, self.job, self.workflow)
+        require(time.monotonic() - self.checked < 30, "stale live observation")
+
+    def worker(self, state, job, workflow, image, digest, receipt):
+        require(
+            state is self.state
+            and self.worker_proof is None
+            and workflow == self.workflow
+            and all(
+                job[k] == self.job[k]
+                for k in ("id", "run_id", "run_attempt", "head_sha", "name", "labels", "status")
+            )
+            and job["status"] == "queued",
+            "worker job changed",
+        )
+        self.image, self.digest, self.receipt = image, digest, receipt
+        self.live()
+        if self.ordinary:
+            require(
+                receipt is not None and not receipt.test_only and receipt.sha256 == rel.IMAGE,
+                "no sealed production receipt",
+            )
+            receipt.check_identity(image)
+            self.worker_proof = verify_worker_transition(
+                *rel.transition_facts(state, self.package, image, digest, self.identity)
+            )
+        else:
+            require(
+                receipt is None and digest == self.package["aux_images"][str(self.route.workflow_id)],
+                "unreviewed auxiliary image",
+            )
+            self.worker_proof = sha(canonical(self.scope()))
+
+    def reservation(self, state):
+        self.check_idle(state)
+        self.live()
+        if self.ordinary:
+            self.receipt.check_identity(self.image)
+            verify_reservation_transition(
+                self.worker_proof,
+                *rel.transition_facts(state, self.package, self.image, self.digest, self.identity),
+            )
+        else:
+            require(
+                self.worker_proof == sha(canonical(self.scope()))
+                and self.digest == self.package["aux_images"][str(self.route.workflow_id)],
+                "auxiliary claim changed",
+            )
+
+    def observe_vm(self, phase, resource):
+        require(
+            resource["slot"] == 0
+            and resource["details"]["serial_claim"] == self.scope()
+            and self.reservation_id,
+            "missing VM claim",
+        )
+        return rel.observe(
+            phase,
+            resource["id"],
+            self.generation,
+            self.identity["id"],
+            self.identity["attempt"],
+            self.identity["run_id"],
+            self.reservation_id,
+        )
+
+    def guest_readback(self, machine, resource, pins):
+        from runner_fleet.single_probe import GUEST_SCRIPT
+
+        response = machine.ssh(resource, GUEST_SCRIPT, timeout=60)
+        return check_guest(json.loads(response.stdout), resource, pins)
+
+    def revalidate(self, resource):
+        receipt = self.scope() | {"resource": resource["id"], "reservation": self.reservation_id}
+        require(all(self.state.get(key) == receipt for key in self.keys), "claim continuity lost")
+        self.live()

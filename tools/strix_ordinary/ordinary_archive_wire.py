@@ -47,6 +47,8 @@ def wire(dispatch, read_receipt):
     original_seal = dispatch.seal_retained_archive
 
     def match(resource):
+        if resource["details"].get("serial_claim"):
+            return True
         repo = "newdarwindev/" + resource["repository"]
         expected = dispatch.ORDINARY_IMAGE_WORKFLOWS.get(repo)
         return expected is not None and resource["details"].get("workflow_id") == expected

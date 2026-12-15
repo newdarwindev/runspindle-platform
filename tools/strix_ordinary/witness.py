@@ -1,0 +1,249 @@
+"""Independent root observation for the single serial VM. No unit control or log export."""
+
+from pathlib import Path
+import grp
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import time
+
+ROOT = Path("/var/lib/runspindle-fleet")
+STORE = ROOT / "serial-witness-v1"
+UNIT = "runspindle-vm-0.service"
+BOOT = Path("/proc/sys/kernel/random/boot_id")
+CG = Path("/sys/fs/cgroup/system.slice")
+HEX = re.compile(r"[a-f0-9]{32}")
+
+
+def require(value, reason):
+    if not value:
+        raise ValueError(reason)
+
+
+def run(*args):
+    return subprocess.check_output(args, timeout=15, text=True, env={"PATH": "/usr/bin:/bin", "LANG": "C"})
+
+
+def canonical(value):
+    return (json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
+
+
+def unit_info(name):
+    props = "Id,LoadState,ActiveState,SubState,MainPID,ControlPID,InvocationID,ControlGroup,NRestarts"
+    text = run("/usr/bin/systemctl", "--no-pager", "show", name, "--property=" + props)
+    row = dict(line.split("=", 1) for line in text.splitlines())
+    require(row.keys() == set(props.split(",")) and row["Id"] == name, "unit read incomplete")
+    return row
+
+
+def marker(slot):
+    owner = ROOT / "owners" / str(slot)
+    info = owner.lstat()
+    require(
+        stat.S_ISREG(info.st_mode)
+        and info.st_uid == 0
+        and info.st_nlink == 1
+        and info.st_size == 33
+        and not info.st_mode & 0o077
+        and owner.resolve(strict=True) == owner,
+        "untrusted slot owner",
+    )
+    identity = owner.read_text().strip()
+    require(HEX.fullmatch(identity) and info.st_ctime_ns == owner.lstat().st_ctime_ns, "owner drift")
+    return [identity, info.st_dev, info.st_ino, info.st_ctime_ns]
+
+
+def absent(slot):
+    name = f"runspindle-vm-{slot}.service"
+    row = unit_info(name)
+    require(
+        row["LoadState"] in ("not-found", "loaded")
+        and row["ActiveState"] == "inactive"
+        and row["SubState"] == "dead"
+        and row["MainPID"] == row["ControlPID"] == "0"
+        and not row["ControlGroup"]
+        and row["NRestarts"] == "0",
+        "VM service not idle",
+    )
+    require(CG.is_dir(), "no cgroup visibility")
+    try:
+        (CG / name).lstat()
+    except FileNotFoundError:
+        return
+    raise ValueError("VM cgroup remains")
+
+
+def idle():
+    before = [marker(slot) for slot in range(4)]
+    for slot in range(4):
+        absent(slot)
+        path = ROOT / "slots" / str(slot)
+        require(path.resolve(strict=True) == path and not list(path.iterdir()), "guest payload remains")
+    for child in Path("/proc").iterdir():
+        if child.name.isdecimal():
+            try:
+                name = (child / "comm").read_text().strip()
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            require(
+                not name.startswith(("qemu-system", "qemu-kvm", "Runner.Listener", "Runner.Worker"))
+                and name not in ("kvm", "qemu"),
+                "guest or runner remains",
+            )
+    require(before == [marker(slot) for slot in range(4)], "owner changed")
+    return {"owners": before, "boot": BOOT.read_text().strip(), "checked_ns": time.time_ns()}
+
+
+def journal(boot, invocation):
+    text = run(
+        "/usr/bin/journalctl",
+        "--no-pager",
+        "-o",
+        "json",
+        "-u",
+        UNIT,
+        "_PID=1",
+        "_BOOT_ID=" + boot.replace("-", ""),
+        "INVOCATION_ID=" + invocation,
+    )
+    return [
+        (r["JOB_TYPE"], r["JOB_RESULT"], int(r["__MONOTONIC_TIMESTAMP"]))
+        for line in text.splitlines()
+        if (r := json.loads(line)).get("JOB_TYPE") in ("start", "stop") and r.get("JOB_RESULT") is not None
+    ]
+
+
+def check_stop(start, now, events):
+    require(
+        start["phase"] == "start"
+        and all(
+            start[k] == now[k]
+            for k in (
+                "owner",
+                "slot",
+                "boot",
+                "generation",
+                "resource",
+                "job",
+                "attempt",
+                "run",
+                "reservation",
+            )
+        ),
+        "claim changed before guest exit",
+    )
+    require(
+        [(kind, result) for kind, result, _ in events] == [("start", "done"), ("stop", "done")]
+        and events[0][2] <= start["monotonic_us"] <= events[1][2] <= now["monotonic_us"],
+        "PID 1 did not confirm this invocation's clean stop",
+    )
+
+
+def observe(phase, resource, generation, job, attempt, run_id, reservation):
+    require(
+        phase in ("start", "stop")
+        and HEX.fullmatch(resource)
+        and HEX.fullmatch(generation)
+        and all(re.fullmatch("[1-9][0-9]{0,18}", s) for s in (job, attempt, run_id, reservation)),
+        "invalid observation",
+    )
+    owner = marker(0)
+    require(owner[0] == resource, "stale resource owner")
+    result = dict(
+        phase=phase,
+        owner=owner,
+        resource=resource,
+        generation=generation,
+        slot=0,
+        boot=BOOT.read_text().strip(),
+        job=int(job),
+        attempt=int(attempt),
+        run=int(run_id),
+        reservation=int(reservation),
+        monotonic_us=time.monotonic_ns() // 1000,
+    )
+    start_path = STORE / (resource + ".start.json")
+    if phase == "start":
+        row = unit_info(UNIT)
+        pid = int(row["MainPID"])
+        require(
+            row["ActiveState"] == "active"
+            and row["SubState"] == "running"
+            and pid > 1
+            and row["LoadState"] == "loaded"
+            and row["ControlPID"] == "0"
+            and row["NRestarts"] == "0"
+            and HEX.fullmatch(row["InvocationID"])
+            and row["ControlGroup"] == "/system.slice/" + UNIT
+            and str(pid) in (CG / UNIT / "cgroup.procs").read_text().split()
+            and Path(f"/proc/{pid}/comm").read_text().startswith("qemu-system"),
+            "unbound live VM",
+        )
+        result.update(invocation=row["InvocationID"], pid=pid)
+        require(unit_info(UNIT) == row, "VM changed during observation")
+    else:
+        start = json.loads(start_path.read_bytes())
+        absent(0)
+        events = journal(result["boot"], start["invocation"])
+        check_stop(start, result, events)
+        absent(0)
+        result.update(
+            invocation=start["invocation"],
+            pid=start["pid"],
+            events=events,
+            start_digest=hashlib.sha256(start_path.read_bytes()).hexdigest(),
+        )
+    require(marker(0) == owner, "owner changed after observation")
+    return result
+
+
+def record(row):
+    path = STORE / (row["resource"] + "." + row["phase"] + ".json")
+    payload = canonical(row)
+    info = STORE.lstat()
+    require(
+        STORE.resolve(strict=True) == STORE and info.st_uid == 0 and stat.S_IMODE(info.st_mode) == 0o750,
+        "untrusted observation store",
+    )
+    with path.open("xb") as target:
+        os.fchown(target.fileno(), 0, grp.getgrnam("runspindle-fleet").gr_gid)
+        os.fchmod(target.fileno(), 0o440)
+        target.write(payload)
+        target.flush()
+        os.fsync(target.fileno())
+    run("/usr/bin/chattr", "+i", str(path))
+    fd = os.open(STORE, os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    require(path.read_bytes() == payload, "observation readback failed")
+
+
+def main(args):
+    require(os.geteuid() == 0 and sys.flags.isolated, "isolated observer required")
+    os.umask(0o077)
+    if args == ["idle"]:
+        row = idle()
+    elif args == ["writers"]:
+        sys.path.insert(0, "/opt/runspindle-fleet/tools")
+        from runner_fleet.image_maintenance import ImageMaintenance
+        from runner_fleet.stage_image import verify_generation_writer_custody
+
+        m = ImageMaintenance.production()
+        with m.locked(exclusive=False, participant="state"):
+            verify_generation_writer_custody(m)
+            row = {"writer_policy": hashlib.sha256(canonical(m.held_policy())).hexdigest()}
+    else:
+        require(len(args) == 7, "one exact claim required")
+        row = observe(*args)
+        record(row)
+    print(canonical(row).decode(), end="")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

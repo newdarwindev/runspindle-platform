@@ -327,6 +327,15 @@ def is_shared_validation_route(route):
     )
 
 
+def reviewed_auxiliary(route):
+    """Only the explicit, single-blob workflow tuples in Route are auxiliary."""
+    return type(route) is Route and not route.additional_workflow_blobs and (
+        route.platform_ci or any(lane is not None for lane in (
+            route.console_lane, route.host_lane, route.tether_lane, route.extra_direct_lane,
+        ))
+    )
+
+
 def shared_validation_image(pins):
     if not isinstance(pins, dict) or set(pins) != set(ROOT_VALIDATION_IMAGE_PINS):
         raise RoutingError("ordinary validation image policy is incomplete")
@@ -342,6 +351,10 @@ def shared_validation_image(pins):
 
 
 def pinned_job_image(route, pins=None):
+    if reviewed_auxiliary(route):
+        if pins is not None:
+            raise RoutingError("auxiliary workflow cannot select a validation image")
+        return IMAGE, IMAGE_SHA, MANIFEST
     if route is not None and route.repository in ORDINARY_IMAGE_WORKFLOWS:
         if route.workflow_id != ORDINARY_IMAGE_WORKFLOWS[route.repository]:
             raise RoutingError("unsupported ordinary validation workflow route")
@@ -421,6 +434,10 @@ def is_root_validation_route(route):
 
 
 def require_root_ordinary_profile(route, *, lane, smoke, batch, expanded, prepared, compact):
+    if reviewed_auxiliary(route):
+        if lane != "direct" or smoke is not None or batch is not None or expanded or prepared or compact:
+            raise RoutingError("reviewed auxiliary workflow needs an isolated serial guest")
+        return
     if route is not None and route.repository in ORDINARY_IMAGE_WORKFLOWS and not is_shared_validation_route(route):
         raise RoutingError("unsupported ordinary validation workflow route")
     # Platform's one-use offline smoke remains its separate 24 GiB route.
@@ -1815,7 +1832,7 @@ def require_checkout_smoke_lane(route, branch, smoke):
         raise RoutingError("exact smoke ref changed")
 
 
-def run(args):
+def run(args, *, serial=None):
     if socket.gethostname().split(".")[0] != "kali-strix1":
         raise RuntimeError("expected kali-strix1")
     smoke = getattr(args, "smoke", None)
@@ -1828,6 +1845,13 @@ def run(args):
         raise RoutingError("exact smoke requires the ordinary single guest profile")
     prepared_layer = light_enabled and enabled_flag(DEMO_LAYER_FLAG)
     compact_enabled = light_enabled and enabled_flag(COMPACT_PROFILE_FLAG)
+    if serial is not None:
+        from tools.strix_ordinary.admission import SerialAdmission
+        if (type(serial) is not SerialAdmission or smoke is not None or expanded
+                or args.lane != "direct" or getattr(args, "batch", None) is not None
+                or getattr(args, "verified_image", None) is not None):
+            raise RoutingError("invalid protected serial worker profile")
+        serial.verify_request(args, Path(__file__))
     if compact_enabled:
         support, expected = COMPACT_SUPPORT, COMPACT_SUPPORT_SHA
     elif prepared_layer:
@@ -1843,7 +1867,7 @@ def run(args):
         ["git", "-C", str(support), "status", "--porcelain"], text=True,
     ):
         raise RuntimeError("reviewed fleet support checkout changed")
-    support_path = str(support / "tools")
+    support_path = str(support / "tools") if serial is None else "/opt/runspindle-fleet/tools"
     if support_path not in sys.path:
         sys.path.insert(0, support_path)
     from runner_fleet import host_helper
@@ -1931,13 +1955,15 @@ def run(args):
     else:
         verify_host_lifetime_policy()
     validate_state_directory(STATE_DIRECTORY)
-    state = State(STATE_DIRECTORY)
+    state = State(STATE_DIRECTORY) if serial is None else serial.open_state(State, STATE_DIRECTORY)
     runners_path = f"/repos/{repo}/actions/runners"
     backend.helper = read_only_helper
     try:
         batch = getattr(args, "batch", None)
         with (nullcontext() if batch else state.lock()), ExitStack() as admission:
             manager_stopped()
+            if serial is not None:
+                serial.check_idle(state)
             if batch:
                 lock = admission.enter_context((STATE_DIRECTORY / "direct-admission.lock").open("a"))
                 fcntl.flock(lock, fcntl.LOCK_EX)
@@ -2129,9 +2155,12 @@ def run(args):
                     shared_image_receipt.check_identity()
                 except (OSError, ValueError) as error:
                     raise RoutingError("shared sealed image preflight failed") from error
-                require_root_image_maintenance_coordination(
-                    state, image, image_sha
-                )
+                if serial is None:
+                    require_root_image_maintenance_coordination(
+                        state, image, image_sha
+                    )
+            if serial is not None:
+                serial.worker(state, job, workflow_blob, image, image_sha, shared_image_receipt)
             reservation = {"capacity": 4 if mixed else 3, "eligible_slots": (slot,)} if expanded and batch else {}
             resource = reserve_direct_job(state, job | {"repository": repo.removeprefix("newdarwindev/")}, {
                 "isolated_direct_pilot": True, "image_path": str(image),
@@ -2195,6 +2224,8 @@ def run(args):
                     verified_image=proof if image == IMAGE else None,
                 )
                 verify_guest_lifetime(slot)
+                if serial is not None:
+                    report["vm_start"] = serial.observe_vm("start", resource)
                 if batch or smoke:
                     parallel_memory_group(slot, memory_limit)
                 if batch:
@@ -2215,6 +2246,10 @@ def run(args):
                     machine.isolation(resource, check_tooling=False)
                 elapsed("isolation")
                 print("Guest online and isolation verified", flush=True)
+                if serial is not None and shared_validation:
+                    report["guest_pins"] = serial.guest_readback(machine, resource, image_pins)
+                    state.update(resource, "isolated", guest_pins=report["guest_pins"],
+                                 vm_start=report["vm_start"])
                 if batch and expanded:
                     # Cross-repository input preparation cannot conflict with
                     # the exact repository runner-registration inventory.
@@ -2313,6 +2348,8 @@ def run(args):
                     report["exact_smoke_worker_baseline"] = list(smoke_worker_baseline)
 
                 def verify_guest():
+                    if serial is not None:
+                        serial.revalidate(resource)
                     if batch and args.batch_stopping.is_set():
                         raise RuntimeError("manager draining before runner listener startup")
                     active = installed_helper("observe", slot)
@@ -2368,10 +2405,12 @@ def run(args):
                         print("Unable to record dashboard job status", flush=True)
 
                 report["job"] = observe_result(
-                    repo, args.run_id, job, runner_id, name, 210 if repo == CANARY else 960,
+                    repo, args.run_id, job, runner_id, name, 210 if repo == CANARY else (
+                        1380 if serial is not None and job["name"] in CORE_SHARD_NAMES else 960
+                    ),
                     report_status=report_status,
                     # Leave two minutes under the verified 25-minute guest lifetime.
-                    quota_deadline=started + 23 * 60 if batch else None,
+                    quota_deadline=started + 23 * 60 if batch or serial is not None else None,
                 )
                 if smoke:
                     # Independent guest readback and actual runner invocation evidence
@@ -2411,6 +2450,8 @@ def run(args):
                         f"/sys/fs/cgroup/system.slice/runspindle-vm-{slot}.service"
                     ).exists():
                         raise RuntimeError("guest cgroup remains")
+                    if serial is not None:
+                        report["vm_stop"] = serial.observe_vm("stop", resource)
                     cleanup_steps["guest_stop"] = "verified"
                 except Exception as error:
                     cleanup_steps["guest_stop"] = "uncertain"
@@ -2434,6 +2475,8 @@ def run(args):
                         errors.append(f"payload disposal: {type(error).__name__}")
                     try:
                         remove_owned_runner(repo, name, job["labels"][0], runner_id)
+                        if serial is not None and inventory(api, runners_path, "runners"):
+                            raise RuntimeError("registration readback is not empty")
                         cleanup_steps["runner_registration_removal"] = "verified"
                     except Exception as error:
                         cleanup_steps["runner_registration_removal"] = "uncertain"
