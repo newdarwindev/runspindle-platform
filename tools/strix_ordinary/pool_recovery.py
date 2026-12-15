@@ -267,7 +267,7 @@ def reconcile(state, row, routes, package):
 
     def verify():
         require(
-            rel.observe("idle")["owners"][row["slot"]] == d["pilot_result"]["vm_stop"]["owner"]
+            rel.live_snapshot(package, "idle")["owners"][row["slot"]] == d["pilot_result"]["vm_stop"]["owner"]
             and row in state.active(),
             "slot owner changed",
         )

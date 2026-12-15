@@ -81,7 +81,7 @@ def idle():
     return snapshot({})
 
 
-def snapshot(peers):
+def snapshot(peers, *, host_probe=None):
     """Account for every current QEMU PID and prove unused cells are empty."""
     require(
         all(type(s) is int and s in range(4) and HEX.fullmatch(x) for s, x in peers.items()),
@@ -99,6 +99,7 @@ def snapshot(peers):
         require(path.resolve(strict=True) == path and not list(path.iterdir()), "guest payload remains")
     accounted = {r["MainPID"] for r in live.values()}
     require(len(accounted) == len(live), "duplicate peer PID")
+    external = {}
     for child in Path("/proc").iterdir():
         if child.name.isdecimal():
             if child.name in accounted:
@@ -108,6 +109,14 @@ def snapshot(peers):
                 name = (child / "comm").read_text().strip()
             except (FileNotFoundError, ProcessLookupError):
                 continue
+            if host_probe is not None and name.startswith("qemu-system-"):
+                identity = host_probe(child)
+                require(
+                    identity[1] == child.name and identity[0] not in external and len(external) < 4,
+                    "duplicate or inconsistent host VM",
+                )
+                external[identity[0]] = child, identity
+                continue
             require(
                 not name.startswith(("qemu-system", "qemu-kvm", "Runner.Listener", "Runner.Worker"))
                 and name not in ("kvm", "qemu"),
@@ -115,11 +124,13 @@ def snapshot(peers):
             )
     require(
         not accounted
+        and all(host_probe(child) == identity for child, identity in external.values())
         and before == [marker(slot) for slot in range(4)]
         and all(running(before[s], slot=s) == row for s, row in live.items()),
         "owner changed",
     )
     return {
+        **({"host_guest_count": len(external)} if host_probe is not None else {}),
         "owners": before,
         "boot": BOOT.read_text().strip(),
         "checked_ns": time.time_ns(),
@@ -289,15 +300,33 @@ def record(row):
 def main(args):
     require(os.geteuid() == 0 and sys.flags.isolated, "isolated observer required")
     os.umask(0o077)
+    probe = None
+    if args[:1] == ["runtime"]:
+        args = args[1:]
+        base = Path(__file__).resolve().parents[2]
+        require(
+            (args == ["idle"] or args[:1] == ["peers"])
+            and sys.flags.dont_write_bytecode
+            and base.parent == Path("/opt/runspindle-fleet/serial-releases"),
+            "runtime observations are read-only",
+        )
+        sys.path[:0] = [str(base), "/opt/runspindle-fleet/tools"]
+        from tools.strix_ordinary import host_inventory, release
+
+        policy = host_inventory.contract(release.verify())
+
+        def probe(process):
+            return host_inventory.identify(policy, process)
+
     if args == ["idle"]:
-        row = idle()
+        row = idle() if probe is None else snapshot({}, host_probe=probe)
     elif args[:1] == ["peers"]:
         require(
             len(args) <= 5 and all(re.fullmatch(r"[0-3]=[0-9a-f]{32}", s) for s in args[1:]), "peer arguments"
         )
         peers = {int(s[0]): s[2:] for s in args[1:]}
         require(len(peers) == len(args) - 1, "duplicate peer")
-        row = snapshot(peers)
+        row = snapshot(peers, host_probe=probe)
     elif args == ["writers"]:
         sys.path.insert(0, "/opt/runspindle-fleet/tools")
         from runner_fleet.image_maintenance import ImageMaintenance

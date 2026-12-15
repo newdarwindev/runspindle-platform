@@ -195,6 +195,19 @@ def observe(*args):
     return parse(raw)
 
 
+def live_snapshot(package, mode, *peers):
+    """Only the signed active pool can classify known local non-runner guests."""
+    require(mode in ("idle", "peers") and (mode == "peers" or not peers), "invalid runtime probe")
+    if package and "host_guests" in package:
+        result = observe("runtime", mode, *peers)
+        require(
+            type(result["host_guest_count"]) is int and 0 <= result["host_guest_count"] <= 4,
+            "invalid runtime inventory",
+        )
+        return result
+    return observe(mode, *peers)
+
+
 def transition_facts(state, package, image, digest, identity):
     """Keep the V1 qualification and state verifier intact. Authenticate the successor separately."""
     from runner_fleet.image_maintenance import ImageMaintenance

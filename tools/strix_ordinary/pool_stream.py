@@ -565,7 +565,7 @@ class Stream:
                 child.join()
         self.retire()
         require(not self.workers and not self.state.active(), "outstanding rolling claims")
-        rel.observe("idle")
+        rel.live_snapshot(self.package, "idle")
         for repo in {repo for repo, head in self.sent}:
             require(
                 not inventory(pilot.api, f"/repos/{repo}/actions/runners", "runners"), "registration remains"

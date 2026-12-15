@@ -32,6 +32,26 @@ requires all the dedicated interfaces, service accounts, proxies and canaries.
 Keep the original service startup checks, build mount and restart policy.
 No network or image change is allowed from a worker.
 
+## Coexisting desktop guests
+
+Only a selected continuous release can carry a signed `host_guests` inventory.
+The runtime observer double-checks each separate desktop VM against the exact
+unit, user and group IDs, cgroup membership, service invocation, QEMU binary,
+argument digest and both media identities. A missing or changed binding for
+a running guest prevents admission. Host runner processes remain prohibited.
+The release, image and network handoff still require every guest to be down.
+The runtime observation cannot issue a start, stop or writer receipt.
+
+With this policy, queue discovery needs room for the smallest approved
+guest plus the host reserve. A worker still has to fit its own profile and
+all peers under the admission lock. Other applications and desktop guests
+consume host memory and never count as fleet credit. The read-only
+`strix-ci-slots --json` view is suitable for the continuous Conky panel.
+It distinguishes live cgroups from recent matching Actions assignments.
+
+Run `tests/test_strix_host_inventory.py` for identity, media, process,
+turnover, strict offline and memory admission cases.
+
 ## Load trials
 
 1. Start with two independent eligible Tether jobs after the exact Core proof.

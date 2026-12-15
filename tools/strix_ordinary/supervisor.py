@@ -23,7 +23,7 @@ def log(event, **fields):
     print(json.dumps(dict(event=event, **fields), sort_keys=True), flush=True)
 
 
-def capacity():
+def capacity(package=None):
     from runner_fleet.single_probe import (
         STATE_DIRECTORY,
         manager_stopped,
@@ -44,8 +44,20 @@ def capacity():
         ),
         "expanded capacity is not qualified",
     )
-    rel.observe("idle")
-    return pilot.admission_budget(STATE_DIRECTORY, [], 0, storage_identity, minimum_memory=9 * pilot.GIB)
+    rel.live_snapshot(package, "idle")
+    return pilot.admission_budget(
+        STATE_DIRECTORY, [], 0, storage_identity, minimum_memory=discovery_floor(package)
+    )
+
+
+def discovery_floor(package):
+    # Discovery is allowed if one small VM could fit. Admission still charges
+    # each selected VM's full limit plus the reserve, including during refill.
+    if package and "host_guests" in package and package.get("pool", {}).get("continuous"):
+        from .pool_schedule import SMALL_LIMIT
+
+        return SMALL_LIMIT + pilot.PARALLEL_HOST_MEMORY_RESERVE
+    return 9 * pilot.GIB
 
 
 def worker(route, job, workflow, package):
@@ -119,7 +131,10 @@ def recover_registration(state, routes, package):
             "different registration scope",
         )
         result = details["pilot_result"]
-        require(rel.observe("idle")["owners"][row["slot"]] == result["vm_stop"]["owner"], "VM owner changed")
+        require(
+            rel.live_snapshot(package, "idle")["owners"][row["slot"]] == result["vm_stop"]["owner"],
+            "VM owner changed",
+        )
         job = api("GET", f"/repos/{repo}/actions/jobs/{row['requested_job']}")
         observed, claim = proof.ledger_row(route, job, package, pending=True)
         require(observed == row, "durable recovery identity changed")
@@ -138,7 +153,7 @@ def recover_registration(state, routes, package):
         require(all((r.get("name"), r.get("id")) in known for r in remaining), "registration remains")
         require(
             state.active() == active
-            and rel.observe("idle")["owners"][row["slot"]] == result["vm_stop"]["owner"]
+            and rel.live_snapshot(package, "idle")["owners"][row["slot"]] == result["vm_stop"]["owner"]
             and rel.verify() == package,
             "changed state during reconciliation",
         )
@@ -227,7 +242,7 @@ class Coordinator:
     def dispatch(self, route, job, workflow):
         if self.stopping.is_set():
             return
-        capacity()
+        capacity(self.package)
         log(
             "pickup",
             repo=route.repository,
@@ -255,7 +270,7 @@ class Coordinator:
         # Process status alone never releases another job.
         require(child.exitcode in (0, 1), "interrupted worker requires reconciliation")
         job = api("GET", f"/repos/{route.repository}/actions/jobs/{job['id']}")
-        rel.observe("idle")
+        rel.live_snapshot(self.package, "idle")
         require(not inventory(api, f"/repos/{route.repository}/actions/runners", "runners"), "runner remains")
         pins = self.package["pins"] if pilot.is_shared_validation_route(route) else None
         require((child.exitcode == 0) == (job["conclusion"] == "success"), "worker and terminal job disagree")
@@ -277,7 +292,7 @@ class Coordinator:
 
             require(authorized_trial(self, route, jobs), "unqualified capacity trial")
 
-            dispatch(self, state, route, jobs, workflow, log, capacity)
+            dispatch(self, state, route, jobs, workflow, log, lambda: capacity(self.package))
         else:
             self.dispatch(route, jobs[0], workflow)
 
@@ -297,7 +312,7 @@ class Coordinator:
             "changed workflow attempt",
         )
         if terminal:
-            rel.observe("idle")
+            rel.live_snapshot(self.package, "idle")
             self.remember(state, current, completed)
             self.follow = None
             self.no_job_since.pop((route.repository, run["id"]), None)
@@ -317,7 +332,9 @@ class Coordinator:
         intent = pr.intent_for(route, head)
         if not intent:
             require(not self.stopping.is_set(), "draining")
-            intent = pr.publish(state, api, route, number, head, cfg, capacity, stream=stream)
+            intent = pr.publish(
+                state, api, route, number, head, cfg, lambda: capacity(self.package), stream=stream
+            )
             log(
                 "submitted",
                 repo=route.repository,

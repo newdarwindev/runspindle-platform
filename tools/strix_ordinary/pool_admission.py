@@ -337,7 +337,7 @@ class PoolAdmission(admission.SerialAdmission):
         ):
             raise pilot.CapacityUnavailable("peer releasing its slot")
         try:
-            snap = rel.observe("peers", *(f"{s}={r['id']}" for s, r in live.items()))
+            snap = rel.live_snapshot(self.package, "peers", *(f"{s}={r['id']}" for s, r in live.items()))
             self.check_slots(state, snap, live)
             self.budget = self.assess(live)
         except (subprocess.CalledProcessError, FileNotFoundError) as exc:

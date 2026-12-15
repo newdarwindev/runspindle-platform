@@ -125,7 +125,7 @@ def dispatch(coordinator, state, route, jobs, workflow, log, capacity):
         for child in children:
             child.join()
     require(not state.active(), "unresolved guest or cleanup")
-    rel.observe("idle")
+    rel.live_snapshot(package, "idle")
     require(
         not inventory(pilot.api, f"/repos/{route.repository}/actions/runners", "runners"),
         "registration remains",

@@ -367,7 +367,7 @@ def dispatch(coordinator, state, route, jobs, workflow, log):
         for process, _, _ in children.values():
             process.join()
     require(not state.active(), "unreleased group claim")
-    rel.observe("idle")
+    rel.live_snapshot(package, "idle")
     require(
         not inventory(pilot.api, f"/repos/{route.repository}/actions/runners", "runners"),
         "group registration remains",

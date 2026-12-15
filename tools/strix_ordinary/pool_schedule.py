@@ -288,7 +288,7 @@ def plan(state, package, route, jobs, workflow):
     pressure()
     with state.lock():
         require(not state.active(), "outstanding claim")
-        rel.observe("idle")
+        rel.live_snapshot(package, "idle")
         maximum = ceiling(state, package)
         budget = pilot.observe_capacity(rel.STATE, storage_identity)
         chosen = select(route, jobs, workflow, maximum, budget)
