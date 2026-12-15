@@ -192,6 +192,26 @@ MIXED_JOB_PROFILES = {
             "validation / mutation_3",
         ),
     },
+    # The node24 checkout revisions retain the measured job graphs and
+    # validation partitions. Keep separate, exact workflow keys for sizing.
+    ("runspindle", "3fdb98031ac67eb195cf51673fde2cc4a1d177bf"): {
+        MIXED_SLIM_LIMIT: (
+            "validation / component", "validation / quality",
+            "validation / strix-linux-x64", "validation / mutation_1",
+        ),
+        MIXED_MEMORY_LIMIT: ("validation / rust",),
+    },
+    ("runspindle-platform", "a51298381a2e33978053017b4124b808c8921f7b"): {
+        MIXED_SLIM_LIMIT: (
+            "validation / quality", "validation / strix-linux-x64",
+            "validation / mutation_1", "validation / mutation_2", "validation / mutation_4",
+        ),
+        MIXED_MEDIUM_LIMIT: ("validation / component",),
+    },
+    ("runspindle-tether", "ad80e49b7eb14a02eb57bfc1e554b92f58c0203a"): {
+        MIXED_MEDIUM_LIMIT: ("validation / quality", "validation / component"),
+        MIXED_MEMORY_LIMIT: ("validation / strix-linux-x64",),
+    },
     ("runspindle-platform", "2527359d13479c2ac1577067abe33b3e299c2e46"): {
         MIXED_SLIM_LIMIT: ("scaffold-structure",),
     },
@@ -1845,9 +1865,12 @@ def run(args, *, serial=None):
         raise RoutingError("exact smoke requires the ordinary single guest profile")
     prepared_layer = light_enabled and enabled_flag(DEMO_LAYER_FLAG)
     compact_enabled = light_enabled and enabled_flag(COMPACT_PROFILE_FLAG)
+    pooled = False
     if serial is not None:
         from tools.strix_ordinary.admission import SerialAdmission
-        if (type(serial) is not SerialAdmission or smoke is not None or expanded
+        from tools.strix_ordinary.pool_admission import PoolAdmission
+        pooled = type(serial) is PoolAdmission
+        if (type(serial) not in (SerialAdmission, PoolAdmission) or smoke is not None or expanded
                 or args.lane != "direct" or getattr(args, "batch", None) is not None
                 or getattr(args, "verified_image", None) is not None):
             raise RoutingError("invalid protected serial worker profile")
@@ -1882,7 +1905,8 @@ def run(args, *, serial=None):
     if mixed:
         from tools.runner_fleet.state import State
 
-    installed_helper = backend.helper
+    original_helper = backend.helper
+    installed_helper = serial.helper(original_helper) if pooled else original_helper
     compact_identity = None
     light_identity = None
     slim_identity = None
@@ -1891,7 +1915,7 @@ def run(args, *, serial=None):
     direct_host_helper.run = network_read
 
     def verify_network():
-        if third_ordinary or mixed:
+        if third_ordinary or mixed or pooled:
             return installed_helper("verify-network")
         return direct_host_helper.verify_network()
 
@@ -1960,11 +1984,16 @@ def run(args, *, serial=None):
     backend.helper = read_only_helper
     try:
         batch = getattr(args, "batch", None)
-        with (nullcontext() if batch else state.lock()), ExitStack() as admission:
+        lifetime = serial.lifetime(state) if pooled else nullcontext() if batch else state.lock()
+        with lifetime, ExitStack() as admission:
             manager_stopped()
-            if serial is not None:
+            if serial is not None and not pooled:
                 serial.check_idle(state)
-            if batch:
+            if pooled:
+                # All jobs in this set own distinct slots. Reprice the entire
+                # set under custody and the manager lock before each insert.
+                occupied = active = []
+            elif batch:
                 lock = admission.enter_context((STATE_DIRECTORY / "direct-admission.lock").open("a"))
                 fcntl.flock(lock, fcntl.LOCK_EX)
                 if args.batch_stopping.is_set():
@@ -2048,7 +2077,9 @@ def run(args, *, serial=None):
                 eligible_slots = (2, 0, 1)
             used_slots = {peer["slot"] for peer in occupied}
             slot = next((choice for choice in eligible_slots if choice not in used_slots), None)
-            if mixed:
+            if pooled:
+                slot = serial.slot
+            elif mixed:
                 mixed_limit = mixed_job_memory(route, job, workflow_blob)
                 slot = mixed_slot(occupied, mixed_limit)
             if slot is None:
@@ -2059,7 +2090,9 @@ def run(args, *, serial=None):
                 and (light_job or compact_profile_job(repo, job, workflow_blob))
             )
             memory_limit = slot_memory_limit(slot)
-            if mixed:
+            if pooled:
+                memory_limit = serial.limit
+            elif mixed:
                 memory_limit = mixed_limit
             elif compact:
                 memory_limit = COMPACT_MEMORY_LIMIT
@@ -2113,7 +2146,7 @@ def run(args, *, serial=None):
                     f"available_bytes={available} required_bytes={memory_needed})"
                 )
             verify_network()
-            if not mixed:
+            if not mixed and not pooled:
                 verify_owned_runners(active, repo, runners_path)
             prepared = prepared_demo_job(prepared_layer, repo, job, workflow_blob)
             if root_validation and prepared:
@@ -2161,6 +2194,10 @@ def run(args, *, serial=None):
                     )
             if serial is not None:
                 serial.worker(state, job, workflow_blob, image, image_sha, shared_image_receipt)
+            if pooled:
+                serial.acquire(admission)
+                with repository_registration(state, STATE_DIRECTORY, route, runners_path):
+                    verify_owned_runners(list(serial.peers().values()), repo, runners_path)
             reservation = {"capacity": 4 if mixed else 3, "eligible_slots": (slot,)} if expanded and batch else {}
             resource = reserve_direct_job(state, job | {"repository": repo.removeprefix("newdarwindev/")}, {
                 "isolated_direct_pilot": True, "image_path": str(image),
@@ -2172,6 +2209,8 @@ def run(args, *, serial=None):
                 **({"guest_disk_gib": CORE_SEED_DISK_GIB} if core_seed else {}),
             }, reservation, shared_image_receipt)
             slot, identity, name = resource["slot"], resource["id"], resource["runner_name"]
+            if pooled:
+                budget, disk_reserve, used_slots = serial.budget
             if compact:
                 compact_identity = identity
             if mixed and memory_limit == MIXED_SLIM_LIMIT:
@@ -2199,7 +2238,8 @@ def run(args, *, serial=None):
                     "pool_free_bytes": budget["pool_free"],
                     "pool_metadata_percent": budget["pool_metadata_percent"],
                     "available_memory_bytes": budget["available_memory"],
-                    "disk_reserve_bytes": seed_threshold if core_seed else disk_reserve + extra_disk + current_disk_extra,
+                    "disk_reserve_bytes": (disk_reserve if pooled else seed_threshold if core_seed
+                                           else disk_reserve + extra_disk + current_disk_extra),
                     "guest_disk_gib": CORE_SEED_DISK_GIB if core_seed else guest_disk_gib,
                     "slots_in_use": sorted(used_slots),
                     "slot_assigned": slot,
@@ -2226,6 +2266,9 @@ def run(args, *, serial=None):
                 verify_guest_lifetime(slot)
                 if serial is not None:
                     report["vm_start"] = serial.observe_vm("start", resource)
+                if pooled:
+                    state.update(resource, "starting", boot_admitted=True, vm_start=report["vm_start"])
+                    admission.close()
                 if batch or smoke:
                     parallel_memory_group(slot, memory_limit)
                 if batch:
@@ -2240,7 +2283,7 @@ def run(args, *, serial=None):
                         raise TimeoutError("disposable guest did not become ready")
                     time.sleep(2)
                 elapsed("boot_and_ready")
-                if mixed:
+                if mixed or pooled:
                     machine.isolation(resource, check_tooling=False, slots=(0, 1, 2, 3))
                 else:
                     machine.isolation(resource, check_tooling=False)
@@ -2387,7 +2430,9 @@ def run(args, *, serial=None):
                     start_listener(ssh, admit=admit)
                 else:
                     guard = nullcontext
-                    if mixed:
+                    if pooled:
+                        guard = lambda: serial.registration(runners_path)
+                    elif mixed:
                         guard = lambda: repository_registration(state, STATE_DIRECTORY, route, runners_path)
                     enroll_job(
                         api, api, ssh, route, args.run_id, args.job_id, name,
@@ -2424,7 +2469,7 @@ def run(args, *, serial=None):
                 elapsed("job_observation")
                 print(json.dumps(report["job"]), flush=True)
             except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
-                report["error"] = str(error)[:400]
+                report["error"] = type(error).__name__ if serial is not None else str(error)[:400]
                 print(report["error"], flush=True)
             finally:
                 checkpoint = time.monotonic()
@@ -2475,7 +2520,9 @@ def run(args, *, serial=None):
                         errors.append(f"payload disposal: {type(error).__name__}")
                     try:
                         remove_owned_runner(repo, name, job["labels"][0], runner_id)
-                        if serial is not None and inventory(api, runners_path, "runners"):
+                        if pooled:
+                            serial.verify_removed(runners_path, resource)
+                        elif serial is not None and inventory(api, runners_path, "runners"):
                             raise RuntimeError("registration readback is not empty")
                         cleanup_steps["runner_registration_removal"] = "verified"
                     except Exception as error:
@@ -2518,7 +2565,7 @@ def run(args, *, serial=None):
             return 0 if report["job"]["conclusion"] == wanted else 1
     finally:
         state.db.close()
-        backend.helper = installed_helper
+        backend.helper = original_helper
 
 
 def drain_host(args):

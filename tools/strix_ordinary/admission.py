@@ -228,18 +228,27 @@ class SerialAdmission:
             and Path(sys.modules[base.__module__].__file__) == rel.SUPPORT / "runner_fleet/state.py",
             "wrong native state implementation",
         )
-        self.state = state_for(base, self)(directory)
+        self.state = self.state_type(base)(directory)
         return self.state
+
+    def state_type(self, base):
+        require("pool" not in self.package, "pool requires measured capacity")
+        return state_for(base, self)
 
     def check_idle(self, state):
         require(state is self.state and not state.active(), "unreconciled capacity claim")
+        self.check_prior(state)
+        self.check_slots(state, rel.observe("idle"), {})
+
+    def check_prior(self, state):
         prior = state.db.execute(
             "SELECT * FROM resources WHERE repository=? AND requested_job=? ORDER BY created",
             (self.repo, self.job["id"]),
         ).fetchall()
         self.keys = remaining_keys(state.db, self.identity, self.job["name"], self.repo, prior, self.package)
         require(all(state.get(k) is None for k in self.keys), "job already claimed")
-        current = rel.observe("idle")
+
+    def check_slots(self, state, current, live):
         recovery = rel.parse(rel.read(rel.RUNTIME / self.package["recovery"]["file"]))
         for slot, owner in enumerate(current["owners"]):
             latest = state.db.execute(
@@ -247,9 +256,12 @@ class SerialAdmission:
                 (slot,),
             ).fetchone()
             require(latest and owner[0] == latest[0], "slot owner and ledger disagree")
+            if slot in live:
+                self.check_peer(live[slot], current, slot)
+                continue
             if owner == recovery["owners"][slot]:
                 continue
-            require(slot == 0, "a held slot changed")
+            require(slot in self.package["slots"], "a held slot changed")
             from .witness import STORE, check_stop
             from .proof import cleanup_verified
 
@@ -296,7 +308,10 @@ class SerialAdmission:
                 "no sealed production receipt",
             )
             receipt.check_identity(image)
-            self.worker_proof = verify_worker_transition(
+            verify = verify_worker_transition
+            if "pool" in self.package:
+                from .pool_transition import verify_worker_transition as verify
+            self.worker_proof = verify(
                 *rel.transition_facts(state, self.package, image, digest, self.identity)
             )
         else:
@@ -311,7 +326,10 @@ class SerialAdmission:
         self.live()
         if self.ordinary:
             self.receipt.check_identity(self.image)
-            verify_reservation_transition(
+            verify = verify_reservation_transition
+            if "pool" in self.package:
+                from .pool_transition import verify_reservation_transition as verify
+            verify(
                 self.worker_proof,
                 *rel.transition_facts(state, self.package, self.image, self.digest, self.identity),
             )

@@ -111,10 +111,18 @@ def verify_signature(selector, raw, signature):
         and obj["host"] == "kali-strix1"
         and obj["owner"] == OWNER
         and obj["image"] == IMAGE
-        and obj["slots"] == [0]
         and obj["legacy_dispatcher"] == PREVIOUS,
         "incorrect release scope",
     )
+    if "pool" in obj:
+        require(
+            obj["slots"] == [0, 1, 2, 3]
+            and obj["transition"]["scope"] == "strix-ordinary-pool"
+            and obj["transition"]["version"] == 3,
+            "incorrect pool selection",
+        )
+    else:
+        require(obj["slots"] == [0], "incorrect serial selection")
     return obj
 
 
@@ -144,6 +152,12 @@ def verify(*, startup=False, staged=None):
         require(sha(read(BASE / name)) == expected, "release bytes changed " + name)
     for name, expected in obj["support"].items():
         require(sha(read(Path(name), sealed=False)) == expected, "installed support changed " + name)
+    if "pool" in obj:
+        from .pool_transition import authorized
+
+        authorized(obj)
+        for name, expected in obj["network"].items():
+            require(sha(read(Path(name), sealed=False)) == expected, "network dependency changed")
     require(
         sha(read(RUNTIME / obj["recovery"]["file"])) == obj["recovery"]["sha256"],
         "missing slot recovery decision",
@@ -210,10 +224,16 @@ def transition_facts(state, package, image, digest, identity):
     writers = json.loads(canonical(policy))
     writers["source_participants"]["dispatcher"] = current
     verifier = sha(canonical({p: sha(read(BASE / p)) for p in package["verifier_files"]}))
+    if "pool" in package:
+        from . import pool_transition as pool
+
+        require(pool.authorized(package), "wrong topology")
+        topology = dict(scope=pool.SCOPE, pool=package["pool"])
+    else:
+        topology = dict(scope=SCOPE, serial_slots=1)
     observed = dict(
         epoch=package["epoch"],
-        scope=SCOPE,
-        serial_slots=1,
+        **topology,
         image_path=str(exact),
         predecessor=dict(
             receipt_sha256=sha(raw), dispatcher_sha256=PREVIOUS, writer_policy_sha256=sha(canonical(policy))

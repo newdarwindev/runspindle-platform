@@ -12,10 +12,11 @@ HEAD = "a" * 40
 CORE = Route(cohort.CORE, 1456479093, 417698608, "1" * 40)
 HOST = Route("newdarwindev/runspindle-host", 1456479612, 417698603, "2" * 40)
 PACKAGE = {
+    "slots": [0],
     "pins": {},
     "repos": {
         r.repository: dict(repository_id=r.repository_id, workflow_id=r.workflow_id) for r in [CORE, HOST]
-    }
+    },
 }
 
 

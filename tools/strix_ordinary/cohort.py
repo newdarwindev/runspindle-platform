@@ -36,7 +36,7 @@ def names(jobs, run, attempt, head, graph):
     return by_name
 
 
-def candidates(graph, roster, *, finish_failed=False):
+def candidates(graph, roster, *, finish_failed=False, peers=None):
     """Only pick ready jobs after reconciling every predecessor with teardown."""
     required = set(graph)
     if AUTH.intersection(required):
@@ -68,6 +68,15 @@ def candidates(graph, roster, *, finish_failed=False):
                 require(finish_failed and (assigned or skipped), "predecessor did not pass " + name)
                 failed.add(name)
             done.add(name)
+        elif job["status"] == "in_progress" and peers and job["id"] in peers:
+            peer = peers[job["id"]]
+            require(
+                job["runner_id"] == peer["details"]["runner_id"] > 0
+                and job["runner_name"] == peer["runner_name"] == "runspindle-fleet-" + peer["id"]
+                and job["labels"] == [peer["details"]["serial_claim"]["label"]]
+                and not job["conclusion"],
+                "different active assignment",
+            )
         elif job["status"] == "queued":
             require(
                 job.get("runner_id") in (0, None)
@@ -219,7 +228,7 @@ def source(api, route, run, blob, package):
         pr.trusted(api, route, base)
 
 
-def validation(api, route, run_id, package, *, terminal=False):
+def validation(api, route, run_id, package, *, terminal=False, peers=None):
     pre = f"/repos/{route.repository}/actions/runs/{run_id}"
     statuses = FINAL if terminal else LIVE
     current = observe_push(api, route, run_id, statuses=statuses, actor_ids={OWNER})
@@ -245,7 +254,7 @@ def validation(api, route, run_id, package, *, terminal=False):
         source(api, route, run, current.workflow_blob, package)
     jobs = inventory(api, f"{pre}/attempts/{current.attempt}/jobs", "jobs")
     roster = names(jobs, run_id, current.attempt, current.sha, graph)
-    ready = candidates(graph, roster, finish_failed=not terminal)
+    ready = candidates(graph, roster, finish_failed=not terminal, peers=peers)
     if terminal:
         require(
             not ready and set(roster) == set(graph) and all(r["conclusion"] == "success" for r in jobs),
@@ -254,10 +263,13 @@ def validation(api, route, run_id, package, *, terminal=False):
     return current, ready, roster
 
 
-def live_job(api, route, job, workflow, package):
+def live_job(api, route, job, workflow, package, *, peers=None):
     config = package["repos"].get(route.repository)
     if config and route.workflow_id == config["workflow_id"]:
-        current, ready, _ = validation(api, route, job["run_id"], package)
+        current, ready, _ = validation(api, route, job["run_id"], package, peers=peers)
+        if peers is not None:
+            require("pool" in package, "pool worker has no selected release")
+            ready = [j for j in ready if j["id"] == job["id"]]
         require(
             current.workflow_blob == workflow
             and current.attempt == job["run_attempt"]
@@ -308,7 +320,8 @@ def reconcile(api, route, run_id, package, *, terminal=False):
         not inventory(api, f"/repos/{route.repository}/actions/runners", "runners"),
         "a repository runner remains",
     )
-    done = proof.serial_order(
+    order = proof.pool_order if "pool" in package else proof.serial_order
+    done = order(
         [
             proof.teardown(
                 route, j, current.workflow_blob, package["pins"], package=package, allow_failure=not terminal

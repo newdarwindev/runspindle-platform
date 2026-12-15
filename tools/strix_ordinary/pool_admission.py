@@ -1,0 +1,324 @@
+"""A separate, bounded Strix reservation under the native custody and SQLite locks."""
+
+from contextlib import contextmanager
+import json
+from pathlib import Path
+import subprocess
+from threading import BrokenBarrierError
+import time
+import uuid
+
+from tools import strix_pilot as pilot
+from . import admission, release as rel, pool_schedule as schedule, cohort
+from .witness import STORE
+from .release import require
+
+HOST = rel.BASE / "tools/strix_ordinary/pool_host.py"
+
+
+def host(command, *args):
+    require(command in ("start", "stop", "verify-network", "observe"), "invalid guest operation")
+    raw = subprocess.check_output(
+        ["/usr/bin/sudo", "-n", "/usr/bin/python3", "-IB", str(HOST), command, *map(str, args)], timeout=100
+    )
+    row = json.loads(raw)
+    require(type(row) is dict, "invalid helper reply")
+    return row
+
+
+def memory(slot, limit):
+    group = Path("/sys/fs/cgroup/system.slice") / f"runspindle-vm-{slot}.service"
+    require(int((group / "memory.max").read_text()) == limit, "cgroup budget differs")
+    data = dict(x.split() for x in (group / "memory.stat").read_text().splitlines())
+    return max(0, min(limit, int(data["anon"])))
+
+
+def reserve(state, guard, job, details):
+    # Use the native schema, transaction, durable reference and event API. A
+    # V3 reservation has an explicit, already planned slot and no Mac binding.
+    from runner_fleet.image_maintenance import ImageMaintenance
+    from runner_fleet.ordinary_generation import verify_admission, paths
+
+    require(
+        guard.locked
+        and state is guard.state
+        and guard.worker_proof is not None
+        and details["direct_batch"] is None
+        and details["workflow_id"] == guard.route.workflow_id
+        and details["image_path"] == str(guard.image)
+        and details["image_sha256"] == guard.digest
+        and details["run_id"] == guard.identity["run_id"]
+        and details["memory_limit_bytes"] == guard.limit
+        and job["repository"] == guard.repo
+        and all(
+            job[k] == guard.job[k]
+            for k in ("id", "run_id", "run_attempt", "head_sha", "labels", "name", "status")
+        )
+        and job["status"] == "queued"
+        and not job.get("runner_name")
+        and not job.get("runner_id"),
+        "changed pool reservation",
+    )
+    with state.transaction():
+        require(state.db.in_transaction, "missing native transaction")
+        guard.reservation(state)
+        maintenance = state.image_maintenance
+        image = guard.image
+        require(
+            type(maintenance) is ImageMaintenance
+            and not maintenance.test_only
+            and image.resolve(strict=True) == image,
+            "wrong custody context",
+        )
+        root = maintenance.trusted_root / "images"
+        if guard.ordinary:
+            require(
+                paths(root, guard.digest)[0] == image and guard.digest == rel.IMAGE, "changed ordinary image"
+            )
+            verify_admission(maintenance, state.all_resources(), image, guard.digest)
+        else:
+            require(
+                image.parent == root
+                and guard.digest == guard.package["aux_images"][str(guard.route.workflow_id)],
+                "unreviewed auxiliary image",
+            )
+        reference = ImageMaintenance.image_reference(image, guard.digest)
+        ident = uuid.uuid4().hex
+        name = "runspindle-fleet-" + ident
+        now = time.time()
+        scope = guard.scope()
+        payload = details | dict(
+            serial_claim=scope,
+            image_reference_v1=reference,
+            requested_source={k: job.get(k) for k in ("head_sha", "run_id", "event", "head_branch")},
+        )
+        state.db.execute(
+            "INSERT INTO resources VALUES(?,?,?,?,?,?,?,?,?)",
+            (
+                ident,
+                guard.slot,
+                job["repository"],
+                job["id"],
+                name,
+                "reserved",
+                now,
+                now,
+                json.dumps(payload),
+            ),
+        )
+        state._event(ident, "reserved", {"job": job, "slot": guard.slot, "binding": {}})
+        (event,) = state.db.execute(
+            "SELECT id FROM events WHERE resource=? AND kind='reserved'", (ident,)
+        ).fetchall()
+        guard.reservation_id = event[0]
+        admission.claim_once(state.db, guard.keys, scope | {"reservation": event[0], "resource": ident})
+        guard.verify_selected()
+        require(time.monotonic() - guard.checked < 30, "stale reservation")
+        (result,) = [r for r in state.active() if r["slot"] == guard.slot]
+        require(
+            result["id"] == ident and result["details"] == payload and result["phase"] == "reserved",
+            "reservation readback differs",
+        )
+    return result
+
+
+class PoolAdmission(admission.SerialAdmission):
+    def __init__(self, route, job, workflow, plan, slot, barrier):
+        super().__init__(route, job, workflow, self.exact, ordinary=pilot.is_shared_validation_route(route))
+        require(schedule.authorized(self.package), "pool not selected")
+        self.plan = plan
+        self.slot = slot
+        self.barrier = barrier
+        self.locked = False
+        self.limit = (
+            pilot.mixed_job_memory(route, job, workflow)
+            if self.ordinary
+            else pilot.STANDARD_GUEST_MEMORY_LIMIT
+        )
+        layout = plan["layout"]
+        require(
+            type(slot) is int
+            and 0 <= slot < len(layout)
+            and type(plan["maximum"]) is int
+            and 1 <= len(layout) <= plan["maximum"] <= 4
+            and [x["slot"] for x in layout] == list(range(len(layout)))
+            and len({x["job"] for x in layout}) == len({x["label"] for x in layout}) == len(layout)
+            and layout[slot]
+            == dict(slot=slot, job=job["id"], name=job["name"], limit=self.limit, label=job["labels"][0])
+            and (slot < 3 or self.limit <= pilot.MIXED_MEMORY_LIMIT)
+            and (self.ordinary or len(layout) == 1),
+            "changed capacity plan",
+        )
+        self.layout_hash = rel.sha(rel.canonical(plan))
+
+    def scope(self):
+        return super().scope() | dict(
+            slot=self.slot, wave=self.plan["wave"], limit=self.limit, layout=self.layout_hash
+        )
+
+    def state_type(self, base):
+        require(
+            schedule.authorized(self.package) and self.package["slots"][self.slot] == self.slot,
+            "unapproved capacity selection",
+        )
+        guard = self
+
+        class PoolState(base):
+            def reserve(self, job, *, details):
+                return reserve(self, guard, job, details)
+
+        return PoolState
+
+    def lifetime(self, state):
+        return state.image_maintenance.locked(exclusive=False, participant="state")
+
+    def acquire(self, stack):
+        deadline = time.monotonic() + 240
+        while True:
+            try:
+                stack.enter_context(self.state.lock())
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise pilot.CapacityUnavailable("admission lock busy") from None
+                time.sleep(0.25)
+        self.locked = True
+        stack.callback(setattr, self, "locked", False)
+
+    def peers(self):
+        result = {}
+        for r in self.state.active():
+            d = r["details"]
+            scope = d["serial_claim"]
+            s = r["slot"]
+            require(
+                type(s) is int
+                and 0 <= s < len(self.plan["layout"])
+                and s not in result
+                and r["phase"] in ("reserved", "starting", "isolated", "registered", "cleaning")
+                and r["repository"] == self.repo
+                and scope["release"] == self.release_sha
+                and scope["wave"] == self.plan["wave"]
+                and scope["layout"] == self.layout_hash
+                and scope["workflow"] == self.workflow
+                and scope["run_id"] == self.identity["run_id"]
+                and scope["attempt"] == self.identity["attempt"]
+                and scope["head_sha"] == self.identity["head_sha"]
+                and scope["slot"] == s
+                and scope["limit"] == d["memory_limit_bytes"]
+                and scope["id"] == r["requested_job"]
+                and self.plan["layout"][s]
+                == dict(
+                    slot=s, job=scope["id"], label=scope["label"], name=scope["name"], limit=scope["limit"]
+                ),
+                "unexpected active guest",
+            )
+            result[s] = r
+        return result
+
+    def exact(self, route, job, workflow):
+        peers = {r["requested_job"]: r for s, r in self.peers().items() if s != self.slot}
+        cohort.live_job(pilot.api, route, job, workflow, self.package, peers=peers)
+
+    def check_peer(self, row, current, slot):
+        start = rel.parse(rel.read(STORE / (row["id"] + ".start.json")))
+        scope = row["details"]["serial_claim"]
+        require(
+            start["owner"] == current["owners"][slot]
+            and start["slot"] == slot
+            and start["job"] == row["requested_job"]
+            and start["generation"] == scope["generation"]
+            and current["active"][str(slot)] == [start["pid"], start["invocation"]]
+            and current["boot"] == start["boot"]
+            and start["resource"] == row["id"],
+            "peer receipt differs",
+        )
+
+    def check_idle(self, state):
+        require(
+            state is self.state
+            and self.locked
+            and schedule.ceiling(state, self.package) == self.plan["maximum"],
+            "capacity authorization changed",
+        )
+        self.check_prior(state)
+        require(
+            rel.sha(rel.canonical(self.plan)) == self.layout_hash, "capacity plan changed before reservation"
+        )
+        live = self.peers()
+        require(self.slot not in live and len(live) < len(self.plan["layout"]), "slot occupied")
+        snap = rel.observe("peers", *(f"{s}={r['id']}" for s, r in live.items()))
+        self.check_slots(state, snap, live)
+        self.budget = self.assess(live)
+
+    def assess(self, live):
+        from tools.runner_fleet.storage_identity import storage_identity
+
+        schedule.pressure()
+        credit = sum(memory(s, r["details"]["memory_limit_bytes"]) for s, r in live.items())
+        budget = pilot.observe_capacity(rel.STATE, storage_identity)
+        disk = schedule.require_budget(
+            budget, [x["limit"] for x in self.plan["layout"]], pilot.guest_disk_plan(self.route)[1], credit
+        )
+        return budget, disk, set(live)
+
+    def observe_vm(self, phase, resource):
+        require(
+            resource["slot"] == self.slot
+            and resource["details"]["serial_claim"] == self.scope()
+            and self.reservation_id,
+            "missing bounded claim",
+        )
+        result = rel.observe(
+            phase,
+            resource["id"],
+            self.generation,
+            self.identity["id"],
+            self.identity["attempt"],
+            self.identity["run_id"],
+            self.reservation_id,
+            self.slot,
+        )
+        require(
+            result["slot"] == self.slot and result["resource"] == resource["id"], "observation slot drift"
+        )
+        if phase == "start":
+            memory(self.slot, self.limit)
+        return result
+
+    def helper(self, original):
+        def operate(command, *args):
+            if command == "seal-retained":
+                return original(command, *args)
+            return host(command, *args)
+
+        return operate
+
+    @contextmanager
+    def registration(self, path):
+        with pilot.repository_registration(self.state, rel.STATE, self.route, path):
+            yield
+        # Listeners remain offline until registration is durable. Revalidate the
+        # live source and exact assignment independently after this bounded wait.
+        try:
+            self.barrier.wait(timeout=180)
+        except BrokenBarrierError:
+            # Synchronization optimizes load only. No peer can authorize this job.
+            pass
+
+    def revalidate(self, resource):
+        require(self.peers()[self.slot]["id"] == resource["id"], "changed VM claim")
+        memory(self.slot, self.limit)
+        super().revalidate(resource)
+
+    def verify_removed(self, path, resource):
+        with pilot.repository_registration(self.state, rel.STATE, self.route, path):
+            current = pilot.inventory(pilot.api, path, "runners")
+            require(
+                all(
+                    r["name"] != resource["runner_name"] and r["id"] != resource["details"].get("runner_id")
+                    for r in current
+                ),
+                "registration remains",
+            )
+            pilot.verify_owned_runners(list(self.peers().values()), self.route.repository, path)

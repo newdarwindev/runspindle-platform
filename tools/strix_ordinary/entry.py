@@ -23,6 +23,11 @@ def inspect(package):
     ledger.image_maintenance = ImageMaintenance.production()
     image = pilot.ROOT_VALIDATION_IMAGE
     spec = package["core"]
+    if "pool" in package:
+        from tools.strix_ordinary.pool_transition import (
+            verify_worker_transition,
+            verify_reservation_transition,
+        )
     identity = dict(
         id=spec["previous"]["quality"]["id"],
         run_id=spec["run"],
@@ -49,7 +54,39 @@ def inspect(package):
             rel.require(not list((image.parent.parent.parent.parent / "slots/0").iterdir()), "slot changed")
     routes = pilot.load_routes(rel.ROUTES)
     (route,) = [r for r in routes if r.repository == cohort.CORE]
-    if package.get("interrupted"):
+    if "pool" in package:
+        from contextlib import closing
+        import sqlite3
+        from tools.strix_ordinary import pool_schedule
+
+        with closing(sqlite3.connect((rel.STATE / "fleet.sqlite").as_uri() + "?mode=ro", uri=True)) as db:
+            db.row_factory = sqlite3.Row
+
+            class ReadOnly:
+                def get(self, key):
+                    row = db.execute("SELECT value FROM control WHERE key=?", (key,)).fetchone()
+                    return json.loads(row[0]) if row else None
+
+            state = ReadOnly()
+            state.db = db
+            records = pool_schedule.bound_serial(state, package)
+            prior = dict(ceiling=pool_schedule.ceiling(state, package), checked=[])
+            for rec in records:
+                (exact,) = [
+                    r for r in routes if r.repository == rec["repo"] and pilot.is_shared_validation_route(r)
+                ]
+                current, ready, completed = cohort.reconcile(
+                    pilot.api, exact, rec["run"], package, terminal=True
+                )
+                rel.require(
+                    current.sha == rec["head"]
+                    and current.attempt == rec["attempt"]
+                    and not ready
+                    and completed == rec["jobs"],
+                    "serialized evidence changed",
+                )
+                prior["checked"].append((rec["run"], len(completed)))
+    elif package.get("interrupted"):
         current, ready, completed = cohort.reconcile(pilot.api, route, spec["run"], package)
         rel.require(
             current.attempt == spec["attempt"]
@@ -128,6 +165,13 @@ def main(args):
         pilot, lambda rid: ordinary_archive_wire.privileged_receipt(rid, proof.CHECKER_SHA)
     )
     if args == ["--check"]:
+        if "pool" in package:
+            from tools.strix_ordinary.pool_admission import host
+
+            rel.require(
+                host("verify-network") == dict(status="verified", network_changed="false"),
+                "worker topology not ready",
+            )
         print(json.dumps(dict(release=package["release"], startup=True)))
     elif args == ["watch"]:
         supervisor.watch(package)

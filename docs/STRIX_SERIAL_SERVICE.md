@@ -6,6 +6,9 @@ The existing direct service can run one selected release through
 [the custody transition contract](STRIX_CUSTODY_TRANSITION_DRAFT.md). A checkout
 alone grants no authority. The host owner must authorize the release and any
 recovery decision before protected installation.
+After serial Core success, a separately selected
+[pool release](STRIX_POOL_SERVICE.md) can qualify its first two slots on
+Tether's independent jobs. Other work still requires Tether qualification.
 
 ## Trust and release
 

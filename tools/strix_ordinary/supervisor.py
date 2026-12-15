@@ -53,6 +53,10 @@ def worker(route, job, workflow, package):
         cohort.live_job(api, route, job, workflow, package)
 
     admission = SerialAdmission(route, job, workflow, bind, ordinary=pilot.is_shared_validation_route(route))
+    launch(route, job, package, admission)
+
+
+def launch(route, job, package, admission):
     require(admission.package == package, "worker package changed")
     args = argparse.Namespace(
         lane="direct",
@@ -70,9 +74,17 @@ def worker(route, job, workflow, package):
 def recover_registration(state, routes, package):
     """Retry only a known offline registration after independent physical teardown."""
     with state.lock():
-        (row,) = state.active()
+        active = state.active()
+        row, *others = active
         require(
-            row["phase"] == "uncertain" and row["slot"] == 0 and proof.registration_pending(row),
+            len({r["slot"] for r in active}) == len(active)
+            and all(
+                r["phase"] == "uncertain"
+                and r["slot"] in package["slots"]
+                and r["repository"] == row["repository"]
+                and proof.registration_pending(r)
+                for r in active
+            ),
             "capacity is still in use or requires physical review",
         )
         details = row["details"]
@@ -87,7 +99,7 @@ def recover_registration(state, routes, package):
             "different registration scope",
         )
         result = details["pilot_result"]
-        require(rel.observe("idle")["owners"][0] == result["vm_stop"]["owner"], "VM owner changed")
+        require(rel.observe("idle")["owners"][row["slot"]] == result["vm_stop"]["owner"], "VM owner changed")
         job = api("GET", f"/repos/{repo}/actions/jobs/{row['requested_job']}")
         observed, claim = proof.ledger_row(route, job, package, pending=True)
         require(observed == row, "durable recovery identity changed")
@@ -97,10 +109,12 @@ def recover_registration(state, routes, package):
         # remove_owned_runner checks the name, ID, label and idle/offline state
         # immediately before any removal, including after a lost response.
         pilot.remove_owned_runner(repo, row["runner_name"], scope["label"], details["runner_id"])
-        require(not inventory(api, f"/repos/{repo}/actions/runners", "runners"), "registration remains")
+        remaining = inventory(api, f"/repos/{repo}/actions/runners", "runners")
+        known = {(r["runner_name"], r["details"]["runner_id"]) for r in others}
+        require(all((r.get("name"), r.get("id")) in known for r in remaining), "registration remains")
         require(
-            state.active() == [row]
-            and rel.observe("idle")["owners"][0] == result["vm_stop"]["owner"]
+            state.active() == active
+            and rel.observe("idle")["owners"][row["slot"]] == result["vm_stop"]["owner"]
             and rel.verify() == package,
             "changed state during reconciliation",
         )
@@ -229,6 +243,17 @@ class Coordinator:
                 result=job["conclusion"],
             )
 
+    def dispatch_ready(self, state, route, jobs, workflow):
+        if "pool" in self.package:
+            from .pool_dispatch import dispatch
+            from .pool_schedule import authorized_trial
+
+            require(authorized_trial(self, route, jobs), "unqualified capacity trial")
+
+            dispatch(self, state, route, jobs, workflow, log, capacity)
+        else:
+            self.dispatch(route, jobs[0], workflow)
+
     def progress(self, state, route, run, *, expected=None):
         if expected:
             require(
@@ -252,7 +277,7 @@ class Coordinator:
             return True
         if ready:
             self.no_job_since.pop((route.repository, run["id"]), None)
-            self.dispatch(route, ready[0], current.workflow_blob)
+            self.dispatch_ready(state, route, ready, current.workflow_blob)
         else:
             stamp = self.no_job_since.setdefault((route.repository, run["id"]), time.monotonic())
             if expected is None:
@@ -326,7 +351,21 @@ class Coordinator:
     def next_pr(self, state):
         now = time.monotonic()
         self.recheck = {key: value for key, value in self.recheck.items() if value > now}
-        for route, row in sorted(self.inbox.heads, key=lambda x: rank(*x)):
+        trial = None
+        if "pool" in self.package:
+            from . import pool_schedule
+
+            digest = rel.sha(rel.canonical(self.package))
+            if not state.get(pool_schedule.key(digest, 4)):
+                trial = pool_schedule.ceiling(state, self.package)
+
+        def priority(pair):
+            route, row = pair
+            tier, auto, repo, number = rank(route, row)
+            fit = trial is not None and pool_schedule.fits_trial(route, self.package["repos"][repo], trial)
+            return tier, auto, not fit, repo, number
+
+        for route, row in sorted(self.inbox.heads, key=priority):
             if self.stopping.is_set():
                 return False
             number, head = row["number"], row["headRefOid"]
@@ -337,6 +376,8 @@ class Coordinator:
                 # An uncertain write is read back by its recorded immutable ref.
                 # submit never creates a second ref if an intent already exists.
                 run = self.submit(state, route, number, head)
+                if run and self.held.get((self.routes.index(route), run["id"]), 0) > time.monotonic():
+                    continue
                 if run is not None and run["status"] == "completed":
                     self.recheck[key] = now + 300
                     continue
@@ -419,7 +460,9 @@ class Coordinator:
                         attempt.attempt == hint.attempt and attempt.sha == hint.head and jobs,
                         "stale or empty direct run",
                     )
-                    self.dispatch(route, min(jobs, key=lambda job: job["id"]), attempt.workflow_blob)
+                    self.dispatch_ready(
+                        state, route, sorted(jobs, key=lambda job: job["id"]), attempt.workflow_blob
+                    )
                 self.turn_for_pr = True
                 return
             except pilot.GitHubRateLimited:
@@ -451,7 +494,8 @@ class Coordinator:
         if self.stopping.is_set():
             return
         if state.active():
-            recover_registration(state, self.routes, self.package)
+            for _ in range(len(state.active())):
+                recover_registration(state, self.routes, self.package)
             require(not state.active(), "unresolved guest or reservation")
         if not self.tether_done:
             self.qualify(state)
@@ -471,7 +515,10 @@ class Coordinator:
                 if self.follow:
                     self.refuse(*self.follow, exc)
                 if isinstance(exc, pilot.GitHubRateLimited):
-                    wait = max(30, min(300, pilot.github_rate_limit_delay(60, reserve=500)))
+                    try:
+                        wait = max(30, min(300, pilot.github_rate_limit_delay(60, reserve=500)))
+                    except Exception:
+                        wait = 60
                 else:
                     wait = min(60, 2**consecutive)
                 log(

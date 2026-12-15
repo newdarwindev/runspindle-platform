@@ -106,7 +106,9 @@ def check_result(row, claim, job, workflow, pins, *, allow_failure=False, pendin
     result = details["pilot_result"]
     require(
         row["phase"] == ("uncertain" if pending else "destroyed")
-        and row["slot"] == 0
+        and type(row["slot"]) is int
+        and row["slot"] in range(4)
+        and row["slot"] == claim.get("slot", 0)
         and job["status"] == "completed"
         and (
             job["conclusion"] == "success"
@@ -143,7 +145,7 @@ def check_result(row, claim, job, workflow, pins, *, allow_failure=False, pendin
     start, stop = result["vm_start"], result["vm_stop"]
     require(
         start["resource"] == row["id"]
-        and start["slot"] == 0
+        and start["slot"] == row["slot"]
         and start["owner"][0] == row["id"]
         and start["job"] == job["id"]
         and start["run"] == job["run_id"]
@@ -173,7 +175,7 @@ def teardown(route, job, workflow, pins, *, package=None, allow_failure=False):
     check_result(row, claim, job, workflow, pins, allow_failure=allow_failure)
     result = row["details"]["pilot_result"]
     serial = sealed_payload(row)
-    return dict(
+    record = dict(
         job=job["id"],
         name=job["name"],
         run=job["run_id"],
@@ -192,6 +194,51 @@ def teardown(route, job, workflow, pins, *, package=None, allow_failure=False):
         released=row["updated"],
         url=job["html_url"],
     )
+    if "slot" in claim:
+        require(
+            package
+            and "pool" in package
+            and row["slot"] in package["slots"]
+            and claim["limit"] == row["details"]["memory_limit_bytes"]
+            and job["started_at"]
+            and job["completed_at"],
+            "pool receipt mismatch",
+        )
+        record.update(
+            slot=row["slot"],
+            wave=claim["wave"],
+            limit=claim["limit"],
+            release=claim["release"],
+            peak=result.get("guest_memory_peak_bytes"),
+            start_us=result["vm_start"]["monotonic_us"],
+            stop_us=result["vm_stop"]["monotonic_us"],
+            boot=result["vm_start"]["boot"],
+            assigned_at=job["started_at"],
+            finished_at=job["completed_at"],
+            conclusion=job["conclusion"],
+        )
+    else:
+        require(row["slot"] == 0, "unapproved serial slot")
+    return record
+
+
+def pool_order(completed):
+    ordered = sorted(completed, key=lambda r: r["started"])
+    for field in ("job", "name", "runner_id", "resource", "generation", "invocation", "reservation"):
+        require(len({r[field] for r in ordered}) == len(ordered), "duplicate pool identity")
+    for slot in range(4):
+        serial_order([item for item in ordered if item.get("slot", 0) == slot])
+    require(all(r.get("slot", 0) in range(4) for r in ordered), "unknown slot")
+    for i, row in enumerate(ordered):
+        for peer in ordered[:i]:
+            if peer["released"] >= row["started"]:
+                require(
+                    "wave" in row
+                    and row["wave"] == peer.get("wave")
+                    and row["release"] == peer.get("release"),
+                    "overlap outside same approved group",
+                )
+    return ordered
 
 
 def serial_order(completed):

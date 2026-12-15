@@ -1,4 +1,4 @@
-"""Independent root observation for the single serial VM. No unit control or log export."""
+"""Independent root observation for each isolated VM. No unit control or log export."""
 
 from pathlib import Path
 import grp
@@ -78,13 +78,32 @@ def absent(slot):
 
 
 def idle():
+    return snapshot({})
+
+
+def snapshot(peers):
+    """Account for every current QEMU PID and prove unused cells are empty."""
+    require(
+        all(type(s) is int and s in range(4) and HEX.fullmatch(x) for s, x in peers.items()),
+        "peer scope changed",
+    )
     before = [marker(slot) for slot in range(4)]
+    live = {}
     for slot in range(4):
+        if slot in peers:
+            require(before[slot][0] == peers[slot], "peer owner changed")
+            live[slot] = running(before[slot], slot=slot)
+            continue
         absent(slot)
         path = ROOT / "slots" / str(slot)
         require(path.resolve(strict=True) == path and not list(path.iterdir()), "guest payload remains")
+    accounted = {r["MainPID"] for r in live.values()}
+    require(len(accounted) == len(live), "duplicate peer PID")
     for child in Path("/proc").iterdir():
         if child.name.isdecimal():
+            if child.name in accounted:
+                accounted.remove(child.name)
+                continue
             try:
                 name = (child / "comm").read_text().strip()
             except (FileNotFoundError, ProcessLookupError):
@@ -94,18 +113,29 @@ def idle():
                 and name not in ("kvm", "qemu"),
                 "guest or runner remains",
             )
-    require(before == [marker(slot) for slot in range(4)], "owner changed")
-    return {"owners": before, "boot": BOOT.read_text().strip(), "checked_ns": time.time_ns()}
+    require(
+        not accounted
+        and before == [marker(slot) for slot in range(4)]
+        and all(running(before[s], slot=s) == row for s, row in live.items()),
+        "owner changed",
+    )
+    return {
+        "owners": before,
+        "boot": BOOT.read_text().strip(),
+        "checked_ns": time.time_ns(),
+        "active": {str(s): [int(row["MainPID"]), row["InvocationID"]] for s, row in live.items()},
+    }
 
 
-def journal(boot, invocation):
+def journal(boot, invocation, slot=0):
+    unit = f"runspindle-vm-{slot}.service"
     text = run(
         "/usr/bin/journalctl",
         "--no-pager",
         "-o",
         "json",
         "-u",
-        UNIT,
+        unit,
         "_PID=1",
         "_BOOT_ID=" + boot.replace("-", ""),
         "INVOCATION_ID=" + invocation,
@@ -143,13 +173,14 @@ def check_stop(start, now, events):
     )
 
 
-def running(owner, *, attempts=80):
+def running(owner, *, slot=0, attempts=80):
     """Type=simple can be active before exec. Never follow a PID or owner change."""
+    unit = f"runspindle-vm-{slot}.service"
     identity = None
     for tick in range(attempts):
-        row = unit_info(UNIT)
+        row = unit_info(unit)
         pid = int(row["MainPID"])
-        require(marker(0) == owner, "owner changed during VM startup")
+        require(marker(slot) == owner, "owner changed during VM startup")
         require(
             row["ActiveState"] == "active"
             and row["SubState"] == "running"
@@ -163,8 +194,8 @@ def running(owner, *, attempts=80):
             identity = pid, row["InvocationID"]
         require(identity == (pid, row["InvocationID"]), "replaced VM invocation")
         require(
-            row["ControlGroup"] == "/system.slice/" + UNIT
-            and str(pid) in (CG / UNIT / "cgroup.procs").read_text().split(),
+            row["ControlGroup"] == "/system.slice/" + unit
+            and str(pid) in (CG / unit / "cgroup.procs").read_text().split(),
             "VM PID absent from designated cgroup",
         )
         if Path(f"/proc/{pid}/comm").read_text().strip().startswith("qemu-system"):
@@ -172,29 +203,31 @@ def running(owner, *, attempts=80):
                 os.readlink(f"/proc/{pid}/exe") == "/usr/bin/qemu-system-x86_64",
                 "unexpected guest executable",
             )
-            require(unit_info(UNIT) == row and marker(0) == owner, "VM changed during observation")
+            require(unit_info(unit) == row and marker(slot) == owner, "VM changed during observation")
             return row
         if tick + 1 < attempts:
             time.sleep(0.1)
     raise ValueError("VM executable did not become ready")
 
 
-def observe(phase, resource, generation, job, attempt, run_id, reservation):
+def observe(phase, resource, generation, job, attempt, run_id, reservation, slot=0):
     require(
-        phase in ("start", "stop")
+        type(slot) is int
+        and 0 <= slot < 4
+        and phase in ("start", "stop")
         and HEX.fullmatch(resource)
         and HEX.fullmatch(generation)
         and all(re.fullmatch("[1-9][0-9]{0,18}", s) for s in (job, attempt, run_id, reservation)),
         "invalid observation",
     )
-    owner = marker(0)
+    owner = marker(slot)
     require(owner[0] == resource, "stale resource owner")
     result = dict(
         phase=phase,
         owner=owner,
         resource=resource,
         generation=generation,
-        slot=0,
+        slot=slot,
         boot=BOOT.read_text().strip(),
         job=int(job),
         attempt=int(attempt),
@@ -204,29 +237,29 @@ def observe(phase, resource, generation, job, attempt, run_id, reservation):
     )
     start_path = STORE / (resource + ".start.json")
     if phase == "start":
-        row = running(owner)
+        row = running(owner, slot=slot)
         result.update(
             invocation=row["InvocationID"], pid=int(row["MainPID"]), monotonic_us=time.monotonic_ns() // 1000
         )
     else:
         start = json.loads(start_path.read_bytes())
-        absent(0)
+        absent(slot)
         for tick in range(20):
-            events = journal(result["boot"], start["invocation"])
+            events = journal(result["boot"], start["invocation"], slot)
             if len(events) >= 2:
                 break
             if tick < 19:
                 time.sleep(0.1)
         result["monotonic_us"] = time.monotonic_ns() // 1000
         check_stop(start, result, events)
-        absent(0)
+        absent(slot)
         result.update(
             invocation=start["invocation"],
             pid=start["pid"],
             events=events,
             start_digest=hashlib.sha256(start_path.read_bytes()).hexdigest(),
         )
-    require(marker(0) == owner, "owner changed after observation")
+    require(marker(slot) == owner, "owner changed after observation")
     return result
 
 
@@ -258,6 +291,13 @@ def main(args):
     os.umask(0o077)
     if args == ["idle"]:
         row = idle()
+    elif args[:1] == ["peers"]:
+        require(
+            len(args) <= 5 and all(re.fullmatch(r"[0-3]=[0-9a-f]{32}", s) for s in args[1:]), "peer arguments"
+        )
+        peers = {int(s[0]): s[2:] for s in args[1:]}
+        require(len(peers) == len(args) - 1, "duplicate peer")
+        row = snapshot(peers)
     elif args == ["writers"]:
         sys.path.insert(0, "/opt/runspindle-fleet/tools")
         from runner_fleet.image_maintenance import ImageMaintenance
@@ -268,8 +308,10 @@ def main(args):
             verify_generation_writer_custody(m)
             row = {"writer_policy": hashlib.sha256(canonical(m.held_policy())).hexdigest()}
     else:
-        require(len(args) == 7, "one exact claim required")
-        row = observe(*args)
+        require(
+            len(args) == 7 or (len(args) == 8 and args[7] in ("0", "1", "2", "3")), "one exact claim required"
+        )
+        row = observe(*args[:7], slot=int(args[7]) if len(args) == 8 else 0)
         record(row)
     print(canonical(row).decode(), end="")
 

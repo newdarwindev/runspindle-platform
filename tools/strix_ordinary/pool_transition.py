@@ -1,0 +1,110 @@
+"""Version 3 admission. Physical slots are distinct from a proven concurrency limit."""
+
+from dataclasses import dataclass
+from tools.runner_fleet import custody_transition as v2
+from .release import require, canonical, sha
+
+SCOPE = "strix-ordinary-pool"
+SLOTS = (0, 1, 2, 3)
+HELPER = "29cdfc1a8f10372af78ceb77f34070aa405b0dcc5ffd2f106cf85752aebf3943"
+PRESERVED = "image_sha256 image_identity manifest_sha256 manifest_identity directory_identity custody_lock legacy_boundary".split()
+
+
+def policy(qualified):
+    require(v2.digest(qualified), "missing serialized qualification")
+    return dict(
+        scope=SCOPE,
+        slots=list(SLOTS),
+        trial=2,
+        increase=1,
+        maximum=4,
+        helper=HELPER,
+        fleet_limit_mib=21504,
+        host_reserve_mib=2048,
+        qualified=qualified,
+    )
+
+
+def authorized(package):
+    if "pool" not in package:
+        require(package["slots"] == [0], "serial slot selection changed")
+        return False
+    config = package["pool"]
+    require(
+        canonical(package["slots"]) == canonical(list(SLOTS))
+        and canonical(config) == canonical(policy(config["qualified"]))
+        and package["files"]["tools/runner_fleet/host_helper.py"] == HELPER
+        and package["transition"]["scope"] == SCOPE
+        and package["transition"]["version"] == 3
+        and package["transition"]["pool_sha256"] == sha(canonical(config)),
+        "unapproved worker topology",
+    )
+    return True
+
+
+@dataclass(frozen=True)
+class Admission:
+    epoch: int
+    record: str
+    job: tuple
+    capacity: bytes
+
+
+def verify_worker_transition(selection, raw, receipt, observed, job):
+    require(
+        type(selection) is v2.ReviewedSelection
+        and v2.integer(selection.epoch, 1)
+        and all(v2.digest(v) for k, v in vars(selection).items() if k != "epoch")
+        and sha(raw) == selection.record_sha256
+        and sha(receipt) == selection.legacy_receipt_sha256,
+        "unbound selection",
+    )
+    record = v2.parse(raw, "pool_record")
+    legacy = v2.parse(receipt, "legacy_record")
+    v2._legacy(legacy)
+    policy_bytes = canonical(observed["pool"])
+    require(policy_bytes == canonical(policy(observed["pool"]["qualified"])), "pool policy changed")
+    expected = {
+        "scope": SCOPE,
+        "version": 3,
+        "epoch": selection.epoch,
+        "pool_sha256": sha(policy_bytes),
+        "predecessor": dict(
+            receipt_sha256=selection.legacy_receipt_sha256,
+            dispatcher_sha256=selection.legacy_dispatcher_sha256,
+            writer_policy_sha256=legacy["writer_policy_sha256"],
+        ),
+        "candidate": dict(
+            dispatcher_sha256=selection.dispatcher_sha256,
+            verifier_sha256=selection.verifier_sha256,
+            writer_policy_sha256=selection.writer_policy_sha256,
+        ),
+        "preserved": {k: legacy[k] for k in PRESERVED},
+    }
+    require(
+        selection.dispatcher_sha256 != selection.legacy_dispatcher_sha256
+        and canonical(record) == canonical(expected),
+        "pool transition mismatch",
+    )
+    expected.pop("version")
+    expected.pop("pool_sha256")
+    image = legacy["image_sha256"]
+    expected.update(
+        image_path=f"/var/lib/runspindle-fleet/images/ordinary-generation-v1/sha256-{image}/sha256-{image}.qcow2",
+        pool=observed["pool"],
+    )
+    require(canonical(observed) == canonical(expected), "custody drift")
+    v2.keys(job, "id run_id attempt workflow_id head_sha", "pool_job")
+    require(
+        all(v2.integer(job[k], 1) for k in ("id", "run_id", "attempt", "workflow_id"))
+        and type(job["head_sha"]) is str
+        and v2.SHA.fullmatch(job["head_sha"]),
+        "invalid pool job",
+    )
+    return Admission(selection.epoch, selection.record_sha256, tuple(sorted(job.items())), policy_bytes)
+
+
+def verify_reservation_transition(proof, *args):
+    fresh = verify_worker_transition(*args)
+    require(type(proof) is Admission and proof == fresh, "pool reservation changed")
+    return fresh
