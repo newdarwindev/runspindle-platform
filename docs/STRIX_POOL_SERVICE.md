@@ -156,6 +156,27 @@ guests separately using the four VM service cgroups. Use distinct
 GitHub runner IDs and overlapping job intervals for actual Actions
 concurrency. These three counts differ during boot and teardown.
 
+### View the four slots
+
+Run `python3 -IB tools/strix_slots.py` for one local snapshot. Use
+`watch -n 2 python3 -IB tools/strix_slots.py` during a trial, or pass
+`--json --seconds 600` for a ten-minute observation window. The command
+reads only the selected service, filtered journal events, the read-only
+SQLite ledger and system cgroups. It sends no GitHub requests.
+
+The slot table includes the most recent GitHub observation and its age,
+plus guest cgroup usage, peak and limit in MiB. The running count requires
+a live VM, a registered slot and a matching job and runner observed within
+30 seconds. The history starts at the later of service startup and the
+window boundary. It uses host boot times for VM intervals and GitHub
+timestamps for Actions. An active job contributes only through the last
+matching observation. A job awaiting a final record can leave a temporary
+gap. Read the last column of each time distribution for seconds at four
+lanes. The displayed inventory is the last change announced by this
+invocation. Candidate PRs and live runs can overlap. Neither count implies
+an authorized job is ready. Keep actual qualification tied to the complete
+assignment, teardown and check evidence.
+
 ## Keeping the four slots supplied
 
 Verify the full ordinary image digest once at the start of each continuous
