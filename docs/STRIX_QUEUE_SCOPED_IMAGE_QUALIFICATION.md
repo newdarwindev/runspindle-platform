@@ -25,14 +25,20 @@ It compares each pinned SHA with the current remote ref, then reads the exact
 workflow source from GitHub. It requires a static isolated Strix lane, pinned
 credential-free checkout and implemented-validation step, plus the platform
 `ci/*` push workflow. This check does not run validation commands or qualify
-the image. The current plan passes ten of eleven source checks. Tether's
-candidate workflow is still on [PR #88](https://github.com/newdarwindev/runspindle-tether/pull/88):
-protected `main` requires the run-specific direct validation check, whose
-older pinned image was restored and independently verified on December 7.
-The required check has not run. The owner approved exact foreground Tether
-admission, subject to the separately reviewed absent-marker service guard.
-The other three supporting workflows reached reviewed
-`main` revisions on December 7.
+the image. The last recorded source-preflight result is stale. Tether's
+candidate workflow reached protected `main` when [PR #88](https://github.com/newdarwindev/runspindle-tether/pull/88)
+merged. The standalone `validation / strix-linux-x64` check succeeded for
+PR-head `c89193458c6882570510b21d5dbf2ecb5be5a7e8` in [run 49590634871](https://github.com/newdarwindev/runspindle-tether/actions/runs/49590634871)
+and merge commit `dd3e56fba287e70a604e1792182fc194b98794f9` in
+[run 49592740126](https://github.com/newdarwindev/runspindle-tether/actions/runs/49592740126).
+These runs verify the standalone source/image-binding check; they do not
+establish that the private plan pins the current source, fill the queue
+candidate workload cell, or prove candidate capacity and lifecycle. Re-run the
+read-only preflight against the exact private plan before any campaign. The
+owner-approved foreground Tether admission remains subject to the separately
+reviewed absent-marker service guard, whose current state is not established
+here. The other three supporting workflows reached reviewed `main` revisions
+on December 7.
 
 After reviewing the exact private plan and its repository-wide assignment
 warning, the bounded observation wrapper is invoked with both acknowledgments:
