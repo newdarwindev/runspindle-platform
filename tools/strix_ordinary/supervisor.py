@@ -6,14 +6,19 @@ import json
 import os
 import signal
 import time
+from collections.abc import Iterator
 from threading import Event
+from typing import Any
 
 from tools import strix_pilot as pilot
 from tools.runner_fleet.direct_routing import queued_jobs
-from tools.runner_fleet.github_jobs import inventory
-from . import cohort, submission as pr, release as rel, proof
-from .inbox import Inbox
+from tools.runner_fleet.github_jobs import Route, inventory
+
+from . import cohort, proof
+from . import release as rel
+from . import submission as pr
 from .admission import SerialAdmission
+from .inbox import Hint, Inbox
 from .release import OWNER, require
 
 api = pilot.api
@@ -194,7 +199,7 @@ def rank(route, row):
 
 
 class Coordinator:
-    def __init__(self, package, stopping):
+    def __init__(self, package: dict[str, Any], stopping: Event) -> None:
         self.package = package
         self.stopping = stopping
         self.routes = pilot.load_routes(rel.ROUTES)
@@ -209,15 +214,17 @@ class Coordinator:
             "incomplete ordinary route set",
         )
         self.core_done = self.tether_done = False
-        self.follow = None
-        self.pending = None
+        self.follow: tuple[Route, int] | None = None
+        self.pending: tuple[Route, int, str, float] | None = None
         self.cursor = 0
-        self.held = {}
-        self.recheck = {}
+        self.prefer_validation: bool | None = None
+        self.turn_cursors = {True: 0, False: 0}
+        self.held: dict[tuple[int, int], float] = {}
+        self.recheck: dict[tuple[str, int, str, str], float] = {}
         self.inbox = Inbox(self.routes, package, log)
         self.turn_for_pr = False
-        self.no_job_since = {}
-        self.last_idle = 0
+        self.no_job_since: dict[tuple[str, int], float] = {}
+        self.last_idle = 0.0
 
     def remember(self, state, current, completed, *, stream=None):
         key = "strix-qualified:" + current.key
@@ -295,7 +302,7 @@ class Coordinator:
                 result=job["conclusion"],
             )
 
-    def dispatch_ready(self, state, route, jobs, workflow):
+    def dispatch_ready(self, state: Any, route: Route, jobs: list[dict[str, Any]], workflow: str) -> None:
         if "pool" in self.package:
             from .pool_dispatch import dispatch
             from .pool_schedule import authorized_trial
@@ -303,6 +310,12 @@ class Coordinator:
             require(authorized_trial(self, route, jobs), "unqualified capacity trial")
 
             dispatch(self, state, route, jobs, workflow, log, lambda: capacity(self.package))
+            # Rotate only at a clean dispatch boundary. Do not turn an inventory
+            # hint, a failed preflight or an unfinished handoff into a new claim.
+            if self.tether_done and self.package["pool"].get("continuous") and not self.stopping.is_set():
+                validation = self.ordinary.get(route.repository) == route
+                self.turn_cursors[validation] = (self.routes.index(route) + 1) % len(self.routes)
+                self.prefer_validation = not validation
         else:
             self.dispatch(route, jobs[0], workflow)
 
@@ -462,7 +475,21 @@ class Coordinator:
             self.follow = None
         log("run_held", repo=route.repository, run=run_id, reason=type(exc).__name__)
 
-    def poll(self, state):
+    def queued_hints(self) -> Iterator[Hint]:
+        """Alternate validation streams and single-guest work when both are queued."""
+        if self.prefer_validation is None:
+            yield from self.inbox.available(self.cursor, self.held)
+            return
+        # Keep independent route positions. Otherwise every return from a
+        # validation stream can send us back to the first auxiliary route.
+        for validation in (self.prefer_validation, not self.prefer_validation):
+            for hint in self.inbox.available(self.turn_cursors[validation], self.held):
+                route = self.routes[hint.index]
+                is_validation = self.ordinary.get(route.repository) == route
+                if is_validation == validation:
+                    yield hint
+
+    def poll(self, state: Any) -> None:
         if self.pending:
             route, number, head, since = self.pending
             try:
@@ -500,7 +527,7 @@ class Coordinator:
         self.held = {key: stamp for key, stamp in self.held.items() if stamp > time.monotonic()}
         if self.turn_for_pr and self.next_pr(state):
             return
-        for hint in self.inbox.available(self.cursor, self.held):
+        for hint in self.queued_hints():
             if self.stopping.is_set():
                 return
             route = self.routes[hint.index]
