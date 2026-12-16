@@ -2,11 +2,14 @@
 
 from contextlib import nullcontext
 from threading import Event
+from typing import Any
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from tools.runner_fleet.github_jobs import Route
-from tools.strix_ordinary import inbox, supervisor as sw, cohort
+from tools.strix_ordinary import cohort, inbox
+from tools.strix_ordinary import supervisor as sw
+from tools.strix_ordinary.release import OWNER
 
 HEAD = "a" * 40
 CORE = Route(cohort.CORE, 1456479093, 417698608, "1" * 40)
@@ -20,7 +23,7 @@ PACKAGE = {
 }
 
 
-def run(route=CORE, run_id=11, head=HEAD, status="queued"):
+def run(route: Route = CORE, run_id: int = 11, head: str = HEAD, status: str = "queued") -> dict[str, Any]:
     return dict(
         id=run_id,
         event="push",
@@ -183,8 +186,9 @@ class ProgressTests(TestCase):
         self.addCleanup(patch.stopall)
         with patch.object(sw.pilot, "load_routes", return_value=[CORE, HOST]):
             self.dispatch = sw.Coordinator(PACKAGE, Event())
-        self.dispatch.stopping = Mock()
-        self.dispatch.stopping.is_set.return_value = False
+        self.stopping = Mock(spec=Event)
+        self.dispatch.stopping = self.stopping
+        self.stopping.is_set.return_value = False
         self.dispatch.inbox.queue = [
             inbox.Hint(0, 11, 1, HEAD, "queued"),
             inbox.Hint(1, 12, 1, HEAD, "queued"),
@@ -256,13 +260,13 @@ class ProgressTests(TestCase):
         self.dispatch.progress.assert_not_called()
 
     def test_loop_survives_multiple_failures_with_backoff(self):
-        self.dispatch.stopping.is_set.side_effect = [False] * 6 + [True]
+        self.stopping.is_set.side_effect = [False] * 6 + [True]
         self.dispatch.tick = Mock(
             side_effect=[ValueError(), TimeoutError(), RuntimeError(), None, TypeError(), None]
         )
         self.dispatch.loop(self.state)
         self.assertEqual(self.dispatch.tick.call_count, 6)
-        self.assertEqual([c.args[0] for c in self.dispatch.stopping.wait.call_args_list], [2, 4, 8, 2])
+        self.assertEqual([c.args[0] for c in self.stopping.wait.call_args_list], [2, 4, 8, 2])
 
     def test_pending_write_timeout_cannot_starve_another_repository(self):
         self.dispatch.pending = (CORE, 91, HEAD, 0)
@@ -328,12 +332,136 @@ class ProgressTests(TestCase):
         self.assertEqual(self.output.call_args.args[0], "failed_run")
 
     def test_retry_on_future_iteration_after_rate_limit(self):
-        self.dispatch.stopping.is_set.side_effect = [False, False, True]
+        self.stopping.is_set.side_effect = [False, False, True]
         self.dispatch.tick = Mock(side_effect=[sw.pilot.GitHubRateLimited(), None])
         with patch.object(sw.pilot, "github_rate_limit_delay", return_value=5000):
             self.dispatch.loop(self.state)
-        self.dispatch.stopping.wait.assert_called_once_with(300)
+        self.stopping.wait.assert_called_once_with(300)
         self.assertEqual(self.dispatch.tick.call_count, 2)
+
+
+class QueueTurnTests(TestCase):
+    """One coordinator, with only the dispatch boundary and GitHub replaced."""
+
+    def setUp(self) -> None:
+        from tools.runner_fleet.github_jobs import (
+            PLATFORM,
+            PLATFORM_CI_BLOB,
+            PLATFORM_CI_WORKFLOW,
+            STATUSLINE,
+            STATUSLINE_REPOSITORY_ID,
+            STATUSLINE_WORKFLOW_BLOB,
+            STATUSLINE_WORKFLOW_ID,
+        )
+
+        self.aux = Route(PLATFORM, 1456482803, PLATFORM_CI_WORKFLOW, PLATFORM_CI_BLOB)
+        self.other = Route(STATUSLINE, STATUSLINE_REPOSITORY_ID, STATUSLINE_WORKFLOW_ID, STATUSLINE_WORKFLOW_BLOB)
+        routes = [CORE, HOST, self.aux, self.other]
+        package = PACKAGE | {"slots": list(range(4)), "pool": {"continuous": {"slots": 4}}}
+        with patch("tools.strix_ordinary.supervisor.pilot.load_routes", return_value=routes):
+            self.c = sw.Coordinator(package, Event())
+        self.c.core_done = self.c.tether_done = True
+        self.state = Mock()
+        self.state.active.return_value = []
+        self.c.inbox.queue = [
+            inbox.Hint(i, n, 1, HEAD, "queued") for i, n in [(0, 11), (1, 12), (2, 13), (3, 14)]
+        ]
+        self.c.cursor = 2
+        self.sent = self.enterContext(patch("tools.strix_ordinary.pool_dispatch.dispatch"))
+        self.enterContext(patch.object(sw, "log"))
+
+    def finish(self, route: Route) -> None:
+        self.c.dispatch_ready(self.state, route, [{"id": 1}], route.workflow_blob)
+
+    def test_direct_completion_gives_waiting_pool_a_turn(self) -> None:
+        main = run(self.aux, 13) | dict(
+            event="workflow_run", head_branch="main", actor={"id": OWNER}, triggering_actor={"id": OWNER}
+        )
+        attempt = Mock(attempt=1, sha=HEAD, workflow_blob=self.aux.workflow_blob)
+        with (
+            patch.object(sw, "api", side_effect=[main, run(CORE)]) as read,
+            patch.object(sw, "queued_jobs", return_value=(attempt, [{"id": 1}])) as direct,
+            patch("tools.strix_ordinary.submission.get_ref", return_value=HEAD),
+            patch.object(self.c, "progress") as validate,
+        ):
+            self.c.poll(self.state)
+            self.sent.assert_called_once()
+            self.assertEqual(self.sent.call_args.args[2], self.aux)
+            self.c.poll(self.state)
+            validate.assert_called_once_with(self.state, CORE, run(CORE))
+            direct.assert_called_once()
+            self.assertEqual(read.call_count, 2)
+
+    def test_each_queue_rotates_and_retains_fifo_within_a_route(self) -> None:
+        self.c.inbox.queue.insert(0, inbox.Hint(0, 15, 1, HEAD, "pending"))
+        for route, expected in [
+            (self.aux, [11, 15, 12, 14, 13]),
+            (CORE, [14, 13, 12, 11, 15]),
+            (self.other, [12, 11, 15, 13, 14]),
+            (HOST, [13, 14, 11, 15, 12]),
+        ]:
+            self.finish(route)
+            self.assertEqual([h.run for h in self.c.queued_hints()], expected)
+
+    def test_holds_fall_through_without_waiting_or_replaying(self) -> None:
+        self.finish(self.aux)
+        self.c.held = {(0, 11): float("inf"), (1, 12): float("inf")}
+        self.assertEqual([h.run for h in self.c.queued_hints()], [14, 13])
+        self.c.held.clear()
+        self.c.inbox.queue = self.c.inbox.queue[:2]
+        self.finish(CORE)
+        self.assertEqual([h.run for h in self.c.queued_hints()], [12, 11])
+
+    def test_stale_run_is_checked_and_does_not_consume_the_turn(self) -> None:
+        self.finish(self.aux)
+        self.c.cursor = 3
+        with (
+            patch.object(sw, "api", side_effect=[run(head="f" * 40), run(HOST, 12)]),
+            patch.object(sw, "queued_jobs") as direct,
+            patch.object(self.c, "progress") as validate,
+        ):
+            self.c.poll(self.state)
+            validate.assert_called_once_with(self.state, HOST, run(HOST, 12))
+            direct.assert_not_called()
+            self.assertIn((0, 11), self.c.held)
+
+    def test_legacy_startup_and_unresolved_dispatch_keep_original_order(self) -> None:
+        self.assertEqual([h.run for h in self.c.queued_hints()], [13, 14, 11, 12])
+        self.sent.side_effect = ValueError("unverified teardown")
+        with self.assertRaises(ValueError):
+            self.finish(self.aux)
+        self.assertEqual([h.run for h in self.c.queued_hints()], [13, 14, 11, 12])
+        self.sent.side_effect = None
+        self.c.package["pool"] = {}
+        self.finish(self.aux)
+        self.assertEqual([h.run for h in self.c.queued_hints()], [13, 14, 11, 12])
+
+    def test_draining_dispatch_does_not_consume_a_turn(self) -> None:
+        self.c.stopping.set()
+        self.finish(self.aux)
+        self.assertIsNone(self.c.prefer_validation)
+        with patch.object(sw, "api") as read, patch.object(sw, "queued_jobs") as direct:
+            self.c.poll(self.state)
+            read.assert_not_called()
+            direct.assert_not_called()
+
+    def test_pr_and_follow_up_stay_ahead_of_queue_rotation(self) -> None:
+        self.finish(CORE)
+        self.c.turn_for_pr = True
+        with (
+            patch.object(self.c, "next_pr", return_value=True) as submit,
+            patch.object(sw, "api", return_value=run(HOST, 12)) as read,
+            patch.object(sw, "queued_jobs") as direct,
+            patch.object(self.c, "progress") as validate,
+        ):
+            self.c.poll(self.state)
+            submit.assert_called_once_with(self.state)
+            read.assert_not_called()
+            self.c.follow = (HOST, 12)
+            self.c.poll(self.state)
+            read.assert_called_once_with("GET", f"/repos/{HOST.repository}/actions/runs/12")
+            validate.assert_called_once_with(self.state, HOST, run(HOST, 12))
+            direct.assert_not_called()
 
 
 class FailureTests(TestCase):

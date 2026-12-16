@@ -242,6 +242,15 @@ If an auxiliary run is waiting, stop adding new ordinary runs after
 shutdown. Unknown custody blocks reuse. The next coordinator starts from
 the durable claims and fresh GitHub inventory.
 
+In a qualified continuous pool, alternate between queued shared validation
+and auxiliary work after each verified dispatch when both have eligible runs.
+Keep an independent round-robin position for each class and FIFO order
+within each workflow. A stale hint or hold does not consume a turn. If one
+class has no eligible run, continue with the other. This affects queue
+selection only. Existing PR publication and follow-up checks take priority.
+Auxiliary waves still run alone, and validation still respects tier,
+capacity and teardown checks. Restarting resets the in-memory rotation.
+
 The `occupancy` event counts workers including startup. Measure running
 guests separately using the four VM service cgroups. Use distinct
 GitHub runner IDs and overlapping job intervals for actual Actions

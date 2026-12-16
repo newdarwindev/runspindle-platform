@@ -1,14 +1,16 @@
 """Bounded queue discovery. Hints never grant a reservation or select a revision."""
 
-from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
 import json
 import subprocess
 import time
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+
+from tools.runner_fleet.github_jobs import positive
 
 from . import submission as pr
 from .release import require
-from tools.runner_fleet.github_jobs import positive
 
 ACTIVE = ("queued", "pending", "in_progress")
 INTERVAL = 50
@@ -246,7 +248,7 @@ class Inbox:
         self.heads = eligible
         return True
 
-    def available(self, cursor, held):
+    def available(self, cursor: int, held: dict[tuple[int, int], float]) -> Iterator[Hint]:
         """Round-robin across routes, FIFO within one workflow. Refresh before every action."""
         for hint in sorted(self.queue, key=lambda h: ((h.index - cursor) % len(self.routes), h.run)):
             if held.get((hint.index, hint.run), 0) <= self.clock():
