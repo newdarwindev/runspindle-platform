@@ -1,14 +1,19 @@
 """Fill independently released slots across ordinary runs in one dependency tier."""
 
-from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
 import time
 import uuid
+from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 
 from tools import strix_pilot as pilot
 from tools.runner_fleet.github_jobs import inventory
-from . import cohort, pool_refill as refill, pool_schedule as schedule, pool_slots as slots
-from . import release as rel, submission as pr
+
+from . import cohort
+from . import pool_refill as refill
+from . import pool_schedule as schedule
+from . import pool_slots as slots
+from . import release as rel
+from . import submission as pr
 from .release import require
 
 
@@ -74,9 +79,15 @@ def pick(waiting, workers, budget, credit, *, oldest=False):
     # small profiles. Prefer older runs and finish their dependency checks.
     free = set(range(4)) - set(workers)
     limits = [w.limit for w in workers.values()]
-    extra = max((pilot.guest_disk_plan(w.route)[1] for w in workers.values()), default=0)
+    extra = max(
+        (pilot.guest_disk_plan(w.route)[1] for w in workers.values()), default=0
+    )
     profiles = [
-        (schedule.continuous_limit(route, job, workflow), pilot.guest_disk_plan(route)[1], pos)
+        (
+            schedule.continuous_limit(route, job, workflow),
+            pilot.guest_disk_plan(route)[1],
+            pos,
+        )
         for pos, (route, job, workflow) in enumerate(waiting)
     ]
     smallest = sorted(profiles)
@@ -87,7 +98,9 @@ def pick(waiting, workers, budget, credit, *, oldest=False):
         value, overlay, _ = profiles[0]
         try:
             schedule.require_budget(
-                budget | {"available_memory": budget["available_memory"] + credit}, [value], overlay
+                budget | {"available_memory": budget["available_memory"] + credit},
+                [value],
+                overlay,
             )
         except pilot.CapacityUnavailable:
             oldest = False
@@ -115,7 +128,9 @@ def pick(waiting, workers, budget, credit, *, oldest=False):
             if not choices:
                 continue
             try:
-                schedule.require_budget(budget, proposed + [value], max(reserve, overlay), credit)
+                schedule.require_budget(
+                    budget, proposed + [value], max(reserve, overlay), credit
+                )
             except pilot.CapacityUnavailable:
                 continue
             proposed.append(value)
@@ -139,7 +154,10 @@ class Stream:
         self.waiting = []
         self.runs = {}
         self.seen = set()
-        self.sent = set()
+        # A GitHub workflow rerun keeps its run ID and advances run_attempt.
+        # Retain the run binding to reject a second run for the same head, but
+        # let the same run ID progress through a new attempt after old work drains.
+        self.sent = {}
         self.retried = set()
         self.published = {}
         self.admitted = set()
@@ -189,7 +207,8 @@ class Stream:
             and not self.owner.stopping.is_set()
             and self.owner.core_done
             and self.owner.tether_done
-            and self.package["pool"]["continuous"]["runs"] > len(self.runs) + len(self.published)
+            and self.package["pool"]["continuous"]["runs"]
+            > len(self.runs) + len(self.published)
             and (route.repository, head) not in self.sent
             and all(r.head != head or r.route != route for r in self.runs.values())
             and rel.verify() == self.package,
@@ -223,23 +242,29 @@ class Stream:
         else:
             require(
                 len(self.runs) < 6
-                and rid not in self.seen
-                and not any(r.route == route and r.head == first["head_sha"] for r in self.runs.values()),
+                and (rid, first["run_attempt"]) not in self.seen
+                and not any(
+                    r.route == route and r.head == first["head_sha"]
+                    for r in self.runs.values()
+                ),
                 "duplicate run",
             )
         refill.contract(route, workflow, jobs)
         require(
-            all(j["run_id"] == rid and j["id"] not in self.admitted for j in jobs), "already assigned job"
+            all(j["run_id"] == rid and j["id"] not in self.admitted for j in jobs),
+            "already assigned job",
         )
         self.runs[rid] = Run(route, first["head_sha"], first["run_attempt"], workflow)
-        self.seen.add(rid)
-        self.sent.add((route.repository, first["head_sha"]))
+        self.seen.add((rid, first["run_attempt"]))
+        self.sent[(route.repository, first["head_sha"])] = rid
         # Start the long partition first. Never insert an unverified downstream job.
         ordered = sorted(
             jobs,
             key=lambda j: (
-                j["name"] not in ("validation / component", "validation / strix-linux-x64"),
-                pilot.mixed_job_memory(route, j, workflow) != pilot.STANDARD_GUEST_MEMORY_LIMIT,
+                j["name"]
+                not in ("validation / component", "validation / strix-linux-x64"),
+                pilot.mixed_job_memory(route, j, workflow)
+                != pilot.STANDARD_GUEST_MEMORY_LIMIT,
             ),
         )
         items = [(route, j, workflow) for j in ordered]
@@ -247,13 +272,19 @@ class Stream:
             self.waiting[:0] = items
         else:
             self.waiting.extend(items)
-        self.log("ready", repo=route.repository, run=rid, size=len(items), wave=self.book.wave)
+        self.log(
+            "ready",
+            repo=route.repository,
+            run=rid,
+            size=len(items),
+            wave=self.book.wave,
+        )
 
-    def block(self, route, rid, exc):
+    def block(self, route, rid, attempt, exc):
         self.owner.refuse(route, rid, exc)
         self.waiting[:] = [item for item in self.waiting if item[1]["run_id"] != rid]
         self.runs.pop(rid, None)
-        self.seen.add(rid)
+        self.seen.add((rid, attempt))
 
     def check(self, route, rid, head, attempt):
         try:
@@ -265,27 +296,46 @@ class Stream:
                 and run["workflow_id"] == route.workflow_id,
                 "stale run",
             )
+            prior = self.runs.get(rid)
+            if prior and (
+                prior.attempt != attempt or prior.head != head or prior.route != route
+            ):
+                busy = any(
+                    w.job["run_id"] == rid for w in self.workers.values()
+                ) or any(job["run_id"] == rid for _, job, _ in self.waiting)
+                require(not busy, "prior attempt still owns work")
+                self.runs.pop(rid, None)
+                self.seen.discard((rid, prior.attempt))
             terminal = run["status"] == "completed"
             if terminal and run["conclusion"] != "success":
-                self.log("failed_run", repo=route.repository, run=rid, result=run["conclusion"])
+                self.log(
+                    "failed_run",
+                    repo=route.repository,
+                    run=rid,
+                    result=run["conclusion"],
+                )
                 self.runs.pop(rid, None)
-                self.seen.add(rid)
+                self.seen.add((rid, attempt))
                 return
             current, ready, done = cohort.reconcile(
                 pilot.api, route, rid, self.package, terminal=terminal, stream=self
             )
-            require(current.attempt == attempt and current.sha == head, "different attempt")
+            require(
+                current.attempt == attempt and current.sha == head, "different attempt"
+            )
             if terminal:
                 self.owner.remember(self.state, current, done, stream=self)
                 self.runs.pop(rid, None)
-                self.seen.add(rid)
+                self.seen.add((rid, attempt))
                 self.owner.inbox.next = 0
             elif ready:
                 require(shareable(route, ready[0]), "separate run required")
                 self.add(route, ready, current.workflow_blob)
             else:
                 now = time.monotonic()
-                item = self.runs.setdefault(rid, Run(route, head, attempt, current.workflow_blob))
+                item = self.runs.setdefault(
+                    rid, Run(route, head, attempt, current.workflow_blob)
+                )
                 item.empty = item.empty or now
                 require(now - item.empty < 90, "no jobs ready")
                 item.due = now + 8
@@ -297,10 +347,12 @@ class Stream:
         except pilot.GitHubRateLimited:
             raise
         except Exception as exc:
-            self.block(route, rid, exc)
+            self.block(route, rid, attempt, exc)
 
     def follow(self):
-        busy = {w.job["run_id"] for w in self.workers.values()} | {j["run_id"] for _, j, _ in self.waiting}
+        busy = {w.job["run_id"] for w in self.workers.values()} | {
+            j["run_id"] for _, j, _ in self.waiting
+        }
         now = time.monotonic()
         for rid, r in list(self.runs.items()):
             if rid not in busy and now >= r.due:
@@ -319,16 +371,26 @@ class Stream:
                     self.published[key] = (route, number, head, start, now + 6)
                     return False
                 del self.published[key]
-                if run and run["id"] not in self.seen:
+                if run and (run["id"], run["run_attempt"]) not in self.seen:
+                    self.sent[(route.repository, head)] = run["id"]
                     self.check(route, run["id"], head, 1)
                 elif not run:
-                    self.log("unconfirmed_submission", repo=route.repository, pr=number, head=head)
+                    self.log(
+                        "unconfirmed_submission",
+                        repo=route.repository,
+                        pr=number,
+                        head=head,
+                    )
             except pilot.GitHubRateLimited:
                 raise
             except Exception as exc:
                 self.published.pop(key, None)
                 self.log(
-                    "submission_held", repo=route.repository, pr=number, head=head, reason=type(exc).__name__
+                    "submission_held",
+                    repo=route.repository,
+                    pr=number,
+                    head=head,
+                    reason=type(exc).__name__,
                 )
             return True
         return False
@@ -346,10 +408,18 @@ class Stream:
             return False
         for hint in self.owner.inbox.available(self.owner.cursor, self.owner.held):
             route = self.owner.routes[hint.index]
-            if not self.compatible(route) or hint.run in self.seen or hint.run in self.runs:
+            if (
+                not self.compatible(route)
+                or (hint.run, hint.attempt) in self.seen
+                or hint.run in self.runs
+                or hint.run in {w.job["run_id"] for w in self.workers.values()}
+                or hint.run in {job["run_id"] for _, job, _ in self.waiting}
+            ):
                 continue
             key = (route.repository, hint.head)
-            if key in self.sent or key in self.published:
+            if (
+                key in self.sent and self.sent[key] != hint.run
+            ) or key in self.published:
                 continue
             intent = pr.intent_for(route, hint.head)
             if intent and intent["auto"] is not None:
@@ -365,12 +435,16 @@ class Stream:
             head, number = row["headRefOid"], row["number"]
             key = route.repository, head
             identity = route.repository, number, head, row["baseRefOid"]
-            if key in self.sent or key in self.published or self.owner.recheck.get(identity, 0) > now:
+            if (
+                key in self.sent
+                or key in self.published
+                or self.owner.recheck.get(identity, 0) > now
+            ):
                 continue
             try:
                 run = self.owner.submit(self.state, route, number, head, stream=self)
-                self.sent.add(key)
-                if run and run["id"] not in self.seen:
+                if run and (run["id"], run["run_attempt"]) not in self.seen:
+                    self.sent[key] = run["id"]
                     self.check(route, run["id"], head, 1)
                 elif not run:
                     stamp = time.monotonic()
@@ -383,7 +457,11 @@ class Stream:
             except Exception as exc:
                 self.owner.recheck[identity] = now + 180
                 self.log(
-                    "submission_held", repo=route.repository, pr=number, head=head, reason=type(exc).__name__
+                    "submission_held",
+                    repo=route.repository,
+                    pr=number,
+                    head=head,
+                    reason=type(exc).__name__,
                 )
             return True
         self.rescan = now + 20
@@ -396,8 +474,9 @@ class Stream:
         return None
 
     def choose(self):
-        from .pool_admission import memory
         from tools.runner_fleet.storage_identity import storage_identity
+
+        from .pool_admission import memory
 
         credit = 0
         try:
@@ -405,7 +484,8 @@ class Stream:
             for s, row in self.owned().items():
                 if (
                     row["phase"] == "cleaning"
-                    or (row["details"].get("job_observation") or {}).get("status") == "completed"
+                    or (row["details"].get("job_observation") or {}).get("status")
+                    == "completed"
                 ):
                     # Another already-free slot may begin preflight. Leave the
                     # full charge in place, with no credit for a departing VM.
@@ -416,7 +496,9 @@ class Stream:
                     except FileNotFoundError:
                         continue
             budget = pilot.observe_capacity(rel.STATE, storage_identity)
-            return pick(self.waiting, self.workers, budget, credit, oldest=self.skipped >= 6)
+            return pick(
+                self.waiting, self.workers, budget, credit, oldest=self.skipped >= 6
+            )
         except pilot.CapacityUnavailable:
             return None
 
@@ -425,13 +507,27 @@ class Stream:
 
         index, slot, limit = choice
         route, j, workflow = self.waiting[index]
-        require(slot not in self.workers and j["id"] not in self.admitted, "duplicate worker")
-        if pilot.github_rate_limit_delay(0, reserve=520 + 130 * (len(self.workers) + 1)):
+        require(
+            slot not in self.workers and j["id"] not in self.admitted,
+            "duplicate worker",
+        )
+        if pilot.github_rate_limit_delay(
+            0, reserve=520 + 130 * (len(self.workers) + 1)
+        ):
             raise pilot.GitHubRateLimited("worker reserve")
         spec = slots.plan(self.book.wave, slot, route, workflow, j)
         child = self.ctx.Process(
             target=execute,
-            args=(self.package, route, j, workflow, spec, slot, self.ctx.Barrier(1), self.book),
+            args=(
+                self.package,
+                route,
+                j,
+                workflow,
+                spec,
+                slot,
+                self.ctx.Barrier(1),
+                self.book,
+            ),
         )
         if self.owner.stopping.is_set():
             return
@@ -479,7 +575,12 @@ class Stream:
             self.book.clear(w.spec)
             del self.workers[slot]
             if held:
-                self.block(w.route, j["run_id"], pilot.CapacityUnavailable("preflight held"))
+                self.block(
+                    w.route,
+                    j["run_id"],
+                    j["run_attempt"],
+                    pilot.CapacityUnavailable("preflight held"),
+                )
             elif again and j["run_id"] in self.runs:
                 self.admitted.remove(j["id"])
                 self.waiting.append((w.route, j, w.workflow))
@@ -599,11 +700,14 @@ class Stream:
             for child in processes:
                 child.join()
         self.retire()
-        require(not self.workers and not self.state.active(), "outstanding rolling claims")
+        require(
+            not self.workers and not self.state.active(), "outstanding rolling claims"
+        )
         rel.live_snapshot(self.package, "idle")
         for repo in {repo for repo, head in self.sent}:
             require(
-                not inventory(pilot.api, f"/repos/{repo}/actions/runners", "runners"), "registration remains"
+                not inventory(pilot.api, f"/repos/{repo}/actions/runners", "runners"),
+                "registration remains",
             )
         self.owner.follow = None
         self.owner.inbox.next = 0

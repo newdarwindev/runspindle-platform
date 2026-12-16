@@ -1,6 +1,5 @@
 """Read-only verifier for the owner-approved serial service and its predecessor."""
 
-from pathlib import Path
 import hashlib
 import json
 import os
@@ -9,6 +8,7 @@ import stat
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 # The only mutable publication point is a root-only atomic selector.
 SELECTOR = Path("/etc/runspindle-fleet/serial-release.json")
@@ -16,7 +16,7 @@ RELEASES = Path("/opt/runspindle-fleet/serial-releases")
 RUNTIME = Path("/var/lib/runspindle-fleet/serial-service-v1")
 SUPPORT = Path("/opt/runspindle-fleet/tools")
 STATE = Path("/home/standard/.local/state/runspindle-fleet")
-ROUTES = STATE / "direct-routes-platform-node24-20261215.json"
+ROUTES = STATE / "direct-routes-platform-node24-20261216.json"
 BASE = Path(__file__).resolve().parents[2]
 WITNESS = BASE / "tools/strix_ordinary/witness.py"
 IMAGE = "a5db32338fd6721c53e5b5078d82220c4186181a25da28b6aee726787f632cd0"
@@ -31,7 +31,9 @@ def require(ok, reason):
 
 
 def canonical(obj):
-    return (json.dumps(obj, separators=(",", ":"), sort_keys=True, allow_nan=False) + "\n").encode()
+    return (
+        json.dumps(obj, separators=(",", ":"), sort_keys=True, allow_nan=False) + "\n"
+    ).encode()
 
 
 def sha(data):
@@ -45,18 +47,24 @@ def parse(data):
 
 
 def root_path(path):
-    require(path.is_absolute() and path.resolve(strict=True) == path, "release path alias")
+    require(
+        path.is_absolute() and path.resolve(strict=True) == path, "release path alias"
+    )
     for folder in path.parents:
         info = folder.lstat()
         require(
-            info.st_uid == 0 and stat.S_ISDIR(info.st_mode) and not info.st_mode & 0o022,
+            info.st_uid == 0
+            and stat.S_ISDIR(info.st_mode)
+            and not info.st_mode & 0o022,
             "untrusted release directory",
         )
 
 
 def read(path, *, sealed=True, maximum=4 << 20):
     root_path(path)
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+    with os.fdopen(
+        os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
+    ) as stream:
         before = os.fstat(stream.fileno())
         require(
             stat.S_ISREG(before.st_mode)
@@ -99,10 +107,13 @@ def verify_signature(selector, raw, signature):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
     require(
-        set(selector) == {"release", "public", "epoch", "digest"} and sha(raw) == selector["digest"],
+        set(selector) == {"release", "public", "epoch", "digest"}
+        and sha(raw) == selector["digest"],
         "unselected release",
     )
-    Ed25519PublicKey.from_public_bytes(bytes.fromhex(selector["public"])).verify(signature, PREFIX + raw)
+    Ed25519PublicKey.from_public_bytes(bytes.fromhex(selector["public"])).verify(
+        signature, PREFIX + raw
+    )
     obj = parse(raw)
     require(
         type(obj["epoch"]) is int
@@ -134,11 +145,20 @@ def verify(*, startup=False, staged=None):
         "unqualified interpreter or host",
     )
     selector = parse(read(SELECTOR if staged is None else staged))
-    require(BASE.parent == RELEASES and BASE.name == selector["release"], "wrong service generation")
+    require(
+        BASE.parent == RELEASES and BASE.name == selector["release"],
+        "wrong service generation",
+    )
     raw = read(BASE / "release.json")
     obj = verify_signature(selector, raw, read(BASE / "release.sig"))
-    require(read(RUNTIME / (selector["digest"] + ".json")) == canonical(selector), "release witness differs")
-    require(obj["issued"] <= time.time() and ledger_identity() == obj["ledger"], "time or ledger drift")
+    require(
+        read(RUNTIME / (selector["digest"] + ".json")) == canonical(selector),
+        "release witness differs",
+    )
+    require(
+        obj["issued"] <= time.time() and ledger_identity() == obj["ledger"],
+        "time or ledger drift",
+    )
     require(
         ROUTES.resolve(strict=True) == ROUTES
         and ROUTES.stat().st_uid == STATE.stat().st_uid
@@ -147,17 +167,26 @@ def verify(*, startup=False, staged=None):
         "route inventory changed",
     )
     actual = {str(p.relative_to(BASE)) for p in BASE.rglob("*") if not p.is_dir()}
-    require(actual == set(obj["files"]) | {"release.json", "release.sig"}, "release inventory changed")
+    require(
+        actual == set(obj["files"]) | {"release.json", "release.sig"},
+        "release inventory changed",
+    )
     for name, expected in obj["files"].items():
         require(sha(read(BASE / name)) == expected, "release bytes changed " + name)
     for name, expected in obj["support"].items():
-        require(sha(read(Path(name), sealed=False)) == expected, "installed support changed " + name)
+        require(
+            sha(read(Path(name), sealed=False)) == expected,
+            "installed support changed " + name,
+        )
     if "pool" in obj:
         from .pool_transition import authorized
 
         authorized(obj)
         for name, expected in obj["network"].items():
-            require(sha(read(Path(name), sealed=False)) == expected, "network dependency changed")
+            require(
+                sha(read(Path(name), sealed=False)) == expected,
+                "network dependency changed",
+            )
     require(
         sha(read(RUNTIME / obj["recovery"]["file"])) == obj["recovery"]["sha256"],
         "missing slot recovery decision",
@@ -168,7 +197,10 @@ def verify(*, startup=False, staged=None):
                 sha(read(Path(name), sealed=False, maximum=64 << 20)) == expected,
                 "dependency changed " + name,
             )
-        require(Path(sys.executable).resolve() == Path("/usr/bin/python3").resolve(), "wrong runtime")
+        require(
+            Path(sys.executable).resolve() == Path("/usr/bin/python3").resolve(),
+            "wrong runtime",
+        )
         subprocess.run(
             [
                 "/usr/bin/findmnt",
@@ -190,18 +222,30 @@ def verify(*, startup=False, staged=None):
 
 def observe(*args):
     raw = subprocess.check_output(
-        ["/usr/bin/sudo", "-n", "/usr/bin/python3", "-IB", str(WITNESS), *map(str, args)], timeout=60
+        [
+            "/usr/bin/sudo",
+            "-n",
+            "/usr/bin/python3",
+            "-IB",
+            str(WITNESS),
+            *map(str, args),
+        ],
+        timeout=60,
     )
     return parse(raw)
 
 
 def live_snapshot(package, mode, *peers):
     """Only the signed active pool can classify known local non-runner guests."""
-    require(mode in ("idle", "peers") and (mode == "peers" or not peers), "invalid runtime probe")
+    require(
+        mode in ("idle", "peers") and (mode == "peers" or not peers),
+        "invalid runtime probe",
+    )
     if package and "host_guests" in package:
         result = observe("runtime", mode, *peers)
         require(
-            type(result["host_guest_count"]) is int and 0 <= result["host_guest_count"] <= 4,
+            type(result["host_guest_count"]) is int
+            and 0 <= result["host_guest_count"] <= 4,
             "invalid runtime inventory",
         )
         return result
@@ -212,18 +256,25 @@ def transition_facts(state, package, image, digest, identity):
     """Keep the V1 qualification and state verifier intact. Authenticate the successor separately."""
     from runner_fleet.image_maintenance import ImageMaintenance
     from runner_fleet.ordinary_generation import _bundle_file, paths, verify_admission
-    from tools.runner_fleet.custody_transition import ReviewedSelection, SCOPE
+    from tools.runner_fleet.custody_transition import SCOPE, ReviewedSelection
 
     maintenance = state.image_maintenance
     require(
-        type(maintenance) is ImageMaintenance and not maintenance.test_only and digest == IMAGE,
+        type(maintenance) is ImageMaintenance
+        and not maintenance.test_only
+        and digest == IMAGE,
         "production image custody required",
     )
     policy = maintenance.held_policy()
-    require(observe("writers") == {"writer_policy": sha(canonical(policy))}, "writer verification changed")
+    require(
+        observe("writers") == {"writer_policy": sha(canonical(policy))},
+        "writer verification changed",
+    )
     verify_admission(maintenance, state.all_resources(), image, digest)
     exact, _, receipt = paths(maintenance.lock_path.parent, digest)
-    require(image == exact and exact.resolve(strict=True) == exact, "wrong generation path")
+    require(
+        image == exact and exact.resolve(strict=True) == exact, "wrong generation path"
+    )
     _, raw = _bundle_file(maintenance, receipt, read=True)
     legacy = parse(raw)
     require(
@@ -236,7 +287,9 @@ def transition_facts(state, package, image, digest, identity):
     # is measured along with both transition readers in the signed verifier closure.
     writers = json.loads(canonical(policy))
     writers["source_participants"]["dispatcher"] = current
-    verifier = sha(canonical({p: sha(read(BASE / p)) for p in package["verifier_files"]}))
+    verifier = sha(
+        canonical({p: sha(read(BASE / p)) for p in package["verifier_files"]})
+    )
     if "pool" in package:
         from . import pool_transition as pool
 
@@ -249,10 +302,14 @@ def transition_facts(state, package, image, digest, identity):
         **topology,
         image_path=str(exact),
         predecessor=dict(
-            receipt_sha256=sha(raw), dispatcher_sha256=PREVIOUS, writer_policy_sha256=sha(canonical(policy))
+            receipt_sha256=sha(raw),
+            dispatcher_sha256=PREVIOUS,
+            writer_policy_sha256=sha(canonical(policy)),
         ),
         candidate=dict(
-            dispatcher_sha256=current, verifier_sha256=verifier, writer_policy_sha256=sha(canonical(writers))
+            dispatcher_sha256=current,
+            verifier_sha256=verifier,
+            writer_policy_sha256=sha(canonical(writers)),
         ),
         preserved={
             k: legacy[k]

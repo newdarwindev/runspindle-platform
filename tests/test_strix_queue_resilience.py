@@ -1,5 +1,6 @@
 """Exercise the watcher across changing and unavailable inventories, without networking."""
 
+import time
 from contextlib import nullcontext
 from threading import Event
 from typing import Any
@@ -9,6 +10,7 @@ from unittest.mock import Mock, patch
 from tools.runner_fleet.github_jobs import Route
 from tools.strix_ordinary import cohort, inbox
 from tools.strix_ordinary import supervisor as sw
+from tools.strix_ordinary.pool_stream import Run, Stream
 from tools.strix_ordinary.release import OWNER
 
 HEAD = "a" * 40
@@ -18,12 +20,15 @@ PACKAGE = {
     "slots": [0],
     "pins": {},
     "repos": {
-        r.repository: dict(repository_id=r.repository_id, workflow_id=r.workflow_id) for r in [CORE, HOST]
+        r.repository: dict(repository_id=r.repository_id, workflow_id=r.workflow_id)
+        for r in [CORE, HOST]
     },
 }
 
 
-def run(route: Route = CORE, run_id: int = 11, head: str = HEAD, status: str = "queued") -> dict[str, Any]:
+def run(
+    route: Route = CORE, run_id: int = 11, head: str = HEAD, status: str = "queued"
+) -> dict[str, Any]:
     return dict(
         id=run_id,
         event="push",
@@ -57,7 +62,12 @@ class InboundTests(TestCase):
 
     def reader(self, read):
         return inbox.Inbox(
-            [CORE, HOST], PACKAGE, self.log, read=read, pulls=self.pulls, clock=lambda: self.clock
+            [CORE, HOST],
+            PACKAGE,
+            self.log,
+            read=read,
+            pulls=self.pulls,
+            clock=lambda: self.clock,
         )
 
     def test_recent_empty_but_deep_contains_work_and_rotates(self):
@@ -104,7 +114,9 @@ class InboundTests(TestCase):
                 if "per_page=50" in path:
                     return dict(
                         total_count=93,
-                        workflow_runs=[run(CORE, n + 100, status="completed") for n in range(50)],
+                        workflow_runs=[
+                            run(CORE, n + 100, status="completed") for n in range(50)
+                        ],
                     ), None
                 if "status=queued" in path and self.clock < 100:
                     return listing(run(CORE, 6)), None
@@ -113,15 +125,23 @@ class InboundTests(TestCase):
         box = self.reader(read)
         for self.clock in [0, 55, 110]:
             box.sample()
-            self.assertEqual([h.run for h in box.queue], [6] if self.clock < 100 else [])
+            self.assertEqual(
+                [h.run for h in box.queue], [6] if self.clock < 100 else []
+            )
 
     def test_conditionals_revalidate_and_supersede_old_queue(self):
         def read(path, tag):
             if self.clock == 0:
-                return (listing(run()) if CORE.repository in path else listing()), '"old"'
+                return (
+                    listing(run()) if CORE.repository in path else listing()
+                ), '"old"'
             if self.clock < 100:
                 return None, tag
-            return (listing(run(CORE, 15, "d" * 40)) if CORE.repository in path else listing()), '"changed"'
+            return (
+                listing(run(CORE, 15, "d" * 40))
+                if CORE.repository in path
+                else listing()
+            ), '"changed"'
 
         box = self.reader(read)
         box.sample()
@@ -133,10 +153,17 @@ class InboundTests(TestCase):
         self.clock = 120
         box.sample()
         self.assertEqual([(x.run, x.head) for x in box.queue], [(15, "d" * 40)])
-        self.assertEqual(len([x for x in self.log.call_args_list if x.args[0] == "queue_change"]), 2)
+        self.assertEqual(
+            len([x for x in self.log.call_args_list if x.args[0] == "queue_change"]), 2
+        )
 
     def test_invalidated_or_missing_response_never_supplies_a_job(self):
-        for payload in (None, {}, dict(workflow_runs=[run()], total_count=0), listing(run(head="bad"))):
+        for payload in (
+            None,
+            {},
+            dict(workflow_runs=[run()], total_count=0),
+            listing(run(head="bad")),
+        ):
             box = self.reader(lambda path, tag: (payload, tag))
             box.sample()
             self.assertTrue(box.failures)
@@ -146,7 +173,9 @@ class InboundTests(TestCase):
         def read(path, tag):
             if CORE.repository in path and not self.clock:
                 raise TimeoutError("payload must not be logged")
-            return (listing(run(HOST, 15)) if HOST.repository in path else listing()), None
+            return (
+                listing(run(HOST, 15)) if HOST.repository in path else listing()
+            ), None
 
         box = self.reader(read)
         box.sample()
@@ -162,11 +191,21 @@ class InboundTests(TestCase):
         box = self.reader(lambda *_: (listing(), None))
         self.pulls.side_effect = lambda route: (
             "b" * 40,
-            [dict(number=4, isDraft=self.clock == 0, headRefOid=HEAD if self.clock < 105 else "f" * 40)]
+            [
+                dict(
+                    number=4,
+                    isDraft=self.clock == 0,
+                    headRefOid=HEAD if self.clock < 105 else "f" * 40,
+                )
+            ]
             if route == CORE
             else [],
         )
-        with patch.object(inbox.pr, "eligible", side_effect=lambda _, row, *a, **kw: not row["isDraft"]):
+        with patch.object(
+            inbox.pr,
+            "eligible",
+            side_effect=lambda _, row, *a, **kw: not row["isDraft"],
+        ):
             box.sample()
             self.assertFalse(box.heads)
             self.clock = 51
@@ -176,7 +215,12 @@ class InboundTests(TestCase):
             box.sample()
             self.assertEqual(box.heads[0][1]["headRefOid"], "f" * 40)
         self.assertEqual(
-            [x.kwargs["draft"] for x in self.log.call_args_list if x.args[0] == "pr_changed"], [False, False]
+            [
+                x.kwargs["draft"]
+                for x in self.log.call_args_list
+                if x.args[0] == "pr_changed"
+            ],
+            [False, False],
         )
 
 
@@ -198,13 +242,19 @@ class ProgressTests(TestCase):
 
     def test_bad_run_leaves_independent_run_eligible(self):
         self.dispatch.progress = Mock()
-        with patch.object(sw, "api", side_effect=[sw.pilot.GitHubRejected("GET", 404), run(HOST, 12)]):
+        with patch.object(
+            sw, "api", side_effect=[sw.pilot.GitHubRejected("GET", 404), run(HOST, 12)]
+        ):
             self.dispatch.poll(self.state)
         self.dispatch.progress.assert_called_once_with(self.state, HOST, run(HOST, 12))
         self.assertIn((0, 11), self.dispatch.held)
 
     def test_superseded_auxiliary_uses_no_worker_and_does_not_block_next_repo(self):
-        from tools.runner_fleet.github_jobs import PLATFORM, PLATFORM_CI_WORKFLOW, PLATFORM_CI_BLOB
+        from tools.runner_fleet.github_jobs import (
+            PLATFORM,
+            PLATFORM_CI_BLOB,
+            PLATFORM_CI_WORKFLOW,
+        )
 
         aux = Route(PLATFORM, 1456482803, PLATFORM_CI_WORKFLOW, PLATFORM_CI_BLOB)
         self.dispatch.routes = [aux, HOST]
@@ -229,7 +279,11 @@ class ProgressTests(TestCase):
         self.assertIn((0, 11), self.dispatch.held)
 
     def test_current_auxiliary_is_checked_before_dispatch(self):
-        from tools.runner_fleet.github_jobs import PLATFORM, PLATFORM_CI_WORKFLOW, PLATFORM_CI_BLOB
+        from tools.runner_fleet.github_jobs import (
+            PLATFORM,
+            PLATFORM_CI_BLOB,
+            PLATFORM_CI_WORKFLOW,
+        )
 
         aux = Route(PLATFORM, 1456482803, PLATFORM_CI_WORKFLOW, PLATFORM_CI_BLOB)
         self.dispatch.routes = [aux, HOST]
@@ -248,12 +302,16 @@ class ProgressTests(TestCase):
         ):
             self.dispatch.poll(self.state)
         read.assert_called_once()
-        self.dispatch.dispatch_ready.assert_called_once_with(self.state, aux, [{"id": 1}], PLATFORM_CI_BLOB)
+        self.dispatch.dispatch_ready.assert_called_once_with(
+            self.state, aux, [{"id": 1}], PLATFORM_CI_BLOB
+        )
 
     def test_unsafe_capacity_still_blocks_after_failure(self):
         self.state.active.return_value = [{"phase": "uncertain"}]
         self.dispatch.progress = Mock()
-        with patch.object(sw, "api", side_effect=ValueError("invalid response")) as read:
+        with patch.object(
+            sw, "api", side_effect=ValueError("invalid response")
+        ) as read:
             with self.assertRaises(ValueError):
                 self.dispatch.poll(self.state)
             read.assert_called_once()
@@ -262,16 +320,33 @@ class ProgressTests(TestCase):
     def test_loop_survives_multiple_failures_with_backoff(self):
         self.stopping.is_set.side_effect = [False] * 6 + [True]
         self.dispatch.tick = Mock(
-            side_effect=[ValueError(), TimeoutError(), RuntimeError(), None, TypeError(), None]
+            side_effect=[
+                ValueError(),
+                TimeoutError(),
+                RuntimeError(),
+                None,
+                TypeError(),
+                None,
+            ]
         )
         self.dispatch.loop(self.state)
         self.assertEqual(self.dispatch.tick.call_count, 6)
-        self.assertEqual([c.args[0] for c in self.stopping.wait.call_args_list], [2, 4, 8, 2])
+        self.assertEqual(
+            [c.args[0] for c in self.stopping.wait.call_args_list], [2, 4, 8, 2]
+        )
 
     def test_pending_write_timeout_cannot_starve_another_repository(self):
         self.dispatch.pending = (CORE, 91, HEAD, 0)
         self.dispatch.inbox.heads = [
-            (CORE, dict(number=91, headRefOid=HEAD, baseRefOid="c" * 40, autoMergeRequest=None))
+            (
+                CORE,
+                dict(
+                    number=91,
+                    headRefOid=HEAD,
+                    baseRefOid="c" * 40,
+                    autoMergeRequest=None,
+                ),
+            )
         ]
         self.dispatch.inbox.queue = self.dispatch.inbox.queue[1:]
         self.dispatch.submit = Mock(side_effect=AssertionError("replayed a write"))
@@ -355,19 +430,32 @@ class QueueTurnTests(TestCase):
         )
 
         self.aux = Route(PLATFORM, 1456482803, PLATFORM_CI_WORKFLOW, PLATFORM_CI_BLOB)
-        self.other = Route(STATUSLINE, STATUSLINE_REPOSITORY_ID, STATUSLINE_WORKFLOW_ID, STATUSLINE_WORKFLOW_BLOB)
+        self.other = Route(
+            STATUSLINE,
+            STATUSLINE_REPOSITORY_ID,
+            STATUSLINE_WORKFLOW_ID,
+            STATUSLINE_WORKFLOW_BLOB,
+        )
         routes = [CORE, HOST, self.aux, self.other]
-        package = PACKAGE | {"slots": list(range(4)), "pool": {"continuous": {"slots": 4}}}
-        with patch("tools.strix_ordinary.supervisor.pilot.load_routes", return_value=routes):
+        package = PACKAGE | {
+            "slots": list(range(4)),
+            "pool": {"continuous": {"slots": 4}},
+        }
+        with patch(
+            "tools.strix_ordinary.supervisor.pilot.load_routes", return_value=routes
+        ):
             self.c = sw.Coordinator(package, Event())
         self.c.core_done = self.c.tether_done = True
         self.state = Mock()
         self.state.active.return_value = []
         self.c.inbox.queue = [
-            inbox.Hint(i, n, 1, HEAD, "queued") for i, n in [(0, 11), (1, 12), (2, 13), (3, 14)]
+            inbox.Hint(i, n, 1, HEAD, "queued")
+            for i, n in [(0, 11), (1, 12), (2, 13), (3, 14)]
         ]
         self.c.cursor = 2
-        self.sent = self.enterContext(patch("tools.strix_ordinary.pool_dispatch.dispatch"))
+        self.sent = self.enterContext(
+            patch("tools.strix_ordinary.pool_dispatch.dispatch")
+        )
         self.enterContext(patch.object(sw, "log"))
 
     def finish(self, route: Route) -> None:
@@ -375,12 +463,17 @@ class QueueTurnTests(TestCase):
 
     def test_direct_completion_gives_waiting_pool_a_turn(self) -> None:
         main = run(self.aux, 13) | dict(
-            event="workflow_run", head_branch="main", actor={"id": OWNER}, triggering_actor={"id": OWNER}
+            event="workflow_run",
+            head_branch="main",
+            actor={"id": OWNER},
+            triggering_actor={"id": OWNER},
         )
         attempt = Mock(attempt=1, sha=HEAD, workflow_blob=self.aux.workflow_blob)
         with (
             patch.object(sw, "api", side_effect=[main, run(CORE)]) as read,
-            patch.object(sw, "queued_jobs", return_value=(attempt, [{"id": 1}])) as direct,
+            patch.object(
+                sw, "queued_jobs", return_value=(attempt, [{"id": 1}])
+            ) as direct,
             patch("tools.strix_ordinary.submission.get_ref", return_value=HEAD),
             patch.object(self.c, "progress") as validate,
         ):
@@ -459,15 +552,114 @@ class QueueTurnTests(TestCase):
             read.assert_not_called()
             self.c.follow = (HOST, 12)
             self.c.poll(self.state)
-            read.assert_called_once_with("GET", f"/repos/{HOST.repository}/actions/runs/12")
+            read.assert_called_once_with(
+                "GET", f"/repos/{HOST.repository}/actions/runs/12"
+            )
             validate.assert_called_once_with(self.state, HOST, run(HOST, 12))
             direct.assert_not_called()
+
+
+class WorkflowAttemptTests(TestCase):
+    def test_rerun_attempt_is_distinct_but_bound_to_the_original_run(self):
+        route = CORE
+        stream = Stream.__new__(Stream)
+        stream.owner = Mock()
+        stream.owner.ordinary = {route.repository: route}
+        stream.package = {}
+        stream.runs = {}
+        stream.seen = {(71, 1)}
+        stream.sent = {(route.repository, HEAD): 71}
+        stream.published = {}
+        stream.admitted = set()
+        stream.waiting = []
+        stream.book = Mock(wave="wave")
+        stream.log = Mock()
+        stream.composition = False
+        retry = {
+            "id": 700,
+            "run_id": 71,
+            "run_attempt": 2,
+            "head_sha": HEAD,
+            "name": "validation / quality",
+        }
+        with (
+            patch("tools.strix_ordinary.pool_stream.refill.contract"),
+            patch(
+                "tools.strix_ordinary.pool_stream.pilot.mixed_job_memory",
+                return_value=sw.pilot.STANDARD_GUEST_MEMORY_LIMIT,
+            ),
+        ):
+            stream.add(route, [retry], "workflow")
+        self.assertEqual(stream.runs[71].attempt, 2)
+        self.assertIn((71, 1), stream.seen)
+        self.assertIn((71, 2), stream.seen)
+        self.assertEqual(stream.sent[(route.repository, HEAD)], 71)
+        self.assertEqual(stream.waiting[0][1]["id"], 700)
+
+    def test_queue_scan_retries_same_run_id_but_rejects_a_duplicate_run(self):
+        route = CORE
+        stream = Stream.__new__(Stream)
+        stream.owner = Mock()
+        stream.owner.routes = [route]
+        stream.owner.ordinary = {route.repository: route}
+        stream.owner.cursor = 0
+        stream.owner.held = {}
+        stream.owner.inbox.available.return_value = [
+            inbox.Hint(0, 71, 2, HEAD, "queued")
+        ]
+        stream.sent = {(route.repository, HEAD): 71}
+        stream.published = {}
+        stream.runs = {}
+        stream.seen = {(71, 1)}
+        stream.workers = {}
+        stream.waiting = []
+        stream.rescan = 0
+        stream.started = time.monotonic()
+        stream.composition = False
+        stream.auxiliary = Mock(return_value=None)
+        stream.check = Mock()
+        self.assertTrue(stream.supply(queued_only=True))
+        stream.check.assert_called_once_with(route, 71, HEAD, 2)
+        stream.check.reset_mock()
+        stream.owner.inbox.available.return_value = [
+            inbox.Hint(0, 72, 1, HEAD, "queued")
+        ]
+        self.assertFalse(stream.supply(queued_only=True))
+        stream.check.assert_not_called()
+
+    def test_new_attempt_waits_until_prior_attempt_resources_are_gone(self):
+        route = CORE
+        stream = Stream.__new__(Stream)
+        stream.owner = Mock()
+        stream.owner.refuse = Mock()
+        stream.runs = {71: Run(route, HEAD, 1, "workflow")}
+        stream.workers = {0: Mock(job={"run_id": 71})}
+        stream.waiting = []
+        stream.seen = set()
+        stream.log = Mock()
+        with patch(
+            "tools.strix_ordinary.pool_stream.pilot.api",
+            return_value={
+                "id": 71,
+                "head_sha": HEAD,
+                "run_attempt": 2,
+                "workflow_id": route.workflow_id,
+                "status": "queued",
+                "conclusion": None,
+            },
+        ):
+            stream.check(route, 71, HEAD, 2)
+        stream.owner.refuse.assert_called_once()
+        self.assertIn((71, 2), stream.seen)
+        self.assertIn(0, stream.workers)
 
 
 class FailureTests(TestCase):
     def test_recovery_only_after_verified_physical_cleanup(self):
         steps = dict(
-            guest_stop="verified", guest_payload_disposal="verified", runner_registration_removal="uncertain"
+            guest_stop="verified",
+            guest_payload_disposal="verified",
+            runner_registration_removal="uncertain",
         )
         result = dict(
             cleanup="uncertain",
@@ -476,8 +668,17 @@ class FailureTests(TestCase):
             job={"runner_id": 13},
             vm_stop={"invocation": "abc"},
         )
-        details = dict(pilot_result=result, runner_id=13, serial_claim={"generation": "g"})
-        row = dict(id="x", slot=0, phase="uncertain", details=details, requested_job=89, runner_name="runner")
+        details = dict(
+            pilot_result=result, runner_id=13, serial_claim={"generation": "g"}
+        )
+        row = dict(
+            id="x",
+            slot=0,
+            phase="uncertain",
+            details=details,
+            requested_job=89,
+            runner_name="runner",
+        )
         self.assertTrue(sw.proof.registration_pending(row))
         self.assertFalse(sw.proof.cleanup_verified(row))
         details["registration_recovery"] = dict(
@@ -530,7 +731,9 @@ class FailureTests(TestCase):
             runner_name="runner",
             requested_job=9,
             details=dict(
-                serial_claim=claim, runner_id=1, pilot_result={"vm_stop": {"owner": ["r"], "invocation": "i"}}
+                serial_claim=claim,
+                runner_id=1,
+                pilot_result={"vm_stop": {"owner": ["r"], "invocation": "i"}},
             ),
         )
         state.active.return_value = [row]
@@ -556,9 +759,14 @@ class FailureTests(TestCase):
             "component": part("component"),
             cohort.AGGREGATE: part(cohort.AGGREGATE),
         }
-        self.assertEqual(cohort.candidates(graph, roster, finish_failed=True), [roster["component"]])
+        self.assertEqual(
+            cohort.candidates(graph, roster, finish_failed=True), [roster["component"]]
+        )
         roster["component"] = part("component", "success")
-        self.assertEqual(cohort.candidates(graph, roster, finish_failed=True), [roster[cohort.AGGREGATE]])
+        self.assertEqual(
+            cohort.candidates(graph, roster, finish_failed=True),
+            [roster[cohort.AGGREGATE]],
+        )
         with self.assertRaises(ValueError):
             cohort.candidates(graph, roster)
 
@@ -572,7 +780,10 @@ class FailureTests(TestCase):
             with self.assertRaises(ValueError):
                 cohort.candidates(graph, roster, finish_failed=True)
         roster["mutation_2"] = part("mutation_2", "skipped")
-        self.assertEqual(cohort.candidates(graph, roster, finish_failed=True), [roster[cohort.AGGREGATE]])
+        self.assertEqual(
+            cohort.candidates(graph, roster, finish_failed=True),
+            [roster[cohort.AGGREGATE]],
+        )
         with self.assertRaises(ValueError):
             cohort.candidates(graph, roster)
 
