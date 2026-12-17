@@ -1,7 +1,9 @@
 """Bounded candidate queue observation; no exact-run isolation or rollout claim."""
 
 import argparse
+import hashlib
 import json
+import os
 import re
 import signal
 import sys
@@ -30,6 +32,52 @@ config: Any = _model.config
 gh: Any = _manager.gh
 pages: Any = _manager.pages
 trusted: Any = _manager.trusted
+
+
+def emit_campaign_marker(kind: str, payload: dict[str, Any]) -> None:
+    """Best-effort nonsecret identity marker for an operator-retained process log."""
+    try:
+        print("RUNSPINDLE_CANDIDATE_EVENT " + json.dumps(
+            {"kind": kind, "pid": os.getpid(), **payload},
+            sort_keys=True, separators=(",", ":")
+        ), file=sys.stderr, flush=True)
+    except OSError:
+        # A broken log stream must never strand admitted work before cleanup.
+        pass
+
+
+def process_start_ticks(pid: int) -> int:
+    """Linux process birth identity, so a reused PID cannot control a campaign."""
+    stat = Path(f"/proc/{pid}/stat").read_text()
+    return int(stat.rsplit(") ", 1)[1].split()[19])
+
+
+def settle_campaign_checkpoint(
+    state: Any, checkpoint: dict[str, Any], phase: str, receipt_path: Path,
+    *, recovery_started_unix: float | None = None,
+) -> dict[str, Any]:
+    """Atomically retain the final checkpoint and a per-campaign audit event."""
+    if phase not in ("closed", "needs_recovery"):
+        raise ValueError("Invalid candidate checkpoint phase")
+    settled = checkpoint | {"phase": phase, "receipt_sha256": digest(receipt_path)}
+    if recovery_started_unix is not None:
+        settled["recovery_started_unix"] = recovery_started_unix
+    with state.transaction():
+        row = state.db.execute(
+            "SELECT value FROM control WHERE key='candidate_campaign_checkpoint'"
+        ).fetchone()
+        current = json.loads(row[0]) if row else None
+        if (not isinstance(current, dict)
+                or current.get("campaign_id") != checkpoint.get("campaign_id")
+                or current.get("phase") != "cleaning"):
+            raise RuntimeError("Candidate checkpoint changed before settlement")
+        state.db.execute("INSERT OR REPLACE INTO control VALUES(?,?)", (
+            "candidate_campaign_checkpoint", json.dumps(settled),
+        ))
+        state._event(None, "candidate_checkpoint_settled", {
+            "campaign_id": checkpoint["campaign_id"], "checkpoint": settled,
+        })
+    return settled
 
 
 def validate_plan(p: dict[str, Any], cfg: dict[str, Any]) -> dict[str, Any]:
@@ -91,8 +139,11 @@ def verify_image(p: dict[str, Any], directory: str | Path) -> None:
     sha = digest(image)
     if sha != p["image_sha256"]:
         raise ValueError("Wrong image digest")
+    manifest = Path(directory) / ("candidate-" + p["image_source_sha"] + ".json")
+    if manifest.is_symlink() or not manifest.is_file():
+        raise ValueError("Exact candidate manifest unavailable")
     bound = image_binding(
-        image, Path(directory) / "candidate.json", sha, candidate=True
+        image, manifest, sha, candidate=True
     )
     if any(
         bound[k] != p[k]
@@ -198,11 +249,16 @@ def idle_host(manager: "QueueManager") -> dict[str, str]:
 
 
 class CandidateBackend(Backend):
-    def __init__(self, state: Any, plan: dict[str, Any], campaign_id: str) -> None:
+    def __init__(
+        self, state: Any, plan: dict[str, Any], campaign_id: str,
+        cleanup_hold_seconds: int = 0,
+    ) -> None:
         cast(Callable[..., None], super().__init__)(
             state, Path(plan["image_path"]), discard_ci_guest_disk=True
         )
         self.plan, self.campaign_id = plan, campaign_id
+        self.cleanup_hold_seconds = cleanup_hold_seconds
+        self.cleanup_hold_used = False
 
     def create(self, resource: dict[str, Any], prepare: bool = False) -> None:
         if prepare:
@@ -210,6 +266,64 @@ class CandidateBackend(Backend):
         verify_executor(self.plan)
         verify_image(self.plan, self.state.directory)
         cast(Callable[..., None], super().create)(resource)
+
+    def destroy(self, resource: dict[str, Any]) -> None:
+        """Retain a durable boundary after verified guest destruction."""
+        cast(Callable[..., None], super().destroy)(resource)
+        slot = resource["slot"]
+        observed = helper("observe", slot)
+        if (observed.get("slot") != slot or observed.get("resource_id") is not None
+                or observed.get("ActiveState") != "inactive"
+                or int(observed.get("MainPID", -1)) != 0
+                or any((ROOT / "slots" / str(slot)).iterdir())):
+            raise RuntimeError("Candidate guest destruction readback unavailable")
+        record_cleanup_effect(self.state, resource, "candidate_guest_destroyed", {
+            "slot": slot, "runner_id": resource["details"].get("runner_id"),
+            "runner_name": resource["runner_name"], "observed_guest": observed,
+            "slot_empty": True,
+        })
+        current = [row for row in self.state.active() if row["id"] == resource["id"]]
+        details = current[0]["details"] if len(current) == 1 else {}
+        claim = details.get("claimed_job", {})
+        if (self.cleanup_hold_seconds and not self.cleanup_hold_used
+                and details.get("cleanup_reason") == "job success"
+                and details.get("operational_status") == "passed"
+                and claim.get("status") == "completed"
+                and claim.get("conclusion") == "success"
+                and type(details.get("runner_id")) is int):
+            self.cleanup_hold_used = True
+            with self.state.transaction():
+                self.state._event(resource["id"], "candidate_cleanup_hold_started", {
+                    "campaign_id": self.campaign_id,
+                    "seconds": self.cleanup_hold_seconds,
+                    "stage": "candidate_guest_destroyed",
+                })
+            time.sleep(self.cleanup_hold_seconds)
+
+
+def record_cleanup_effect(
+    state: Any, resource: dict[str, Any], kind: str, evidence: dict[str, Any],
+) -> None:
+    """Atomically pin one ordered candidate teardown effect to its reservation."""
+    if kind not in ("candidate_guest_destroyed", "candidate_runner_removed"):
+        raise ValueError("Unsupported candidate cleanup effect")
+    with state.transaction():
+        row = state.db.execute(
+            "SELECT phase,details FROM resources WHERE id=?", (resource["id"],)
+        ).fetchone()
+        details = json.loads(row["details"]) if row else None
+        previous = details.get("candidate_cleanup_stage") if isinstance(details, dict) else None
+        expected = None if kind == "candidate_guest_destroyed" else "candidate_guest_destroyed"
+        if (row is None or row["phase"] != "cleaning"
+                or details.get("candidate_campaign") != resource["details"].get("candidate_campaign")
+                or previous != expected):
+            raise RuntimeError("Candidate cleanup phase changed")
+        details["candidate_cleanup_stage"] = kind
+        details.setdefault("candidate_cleanup_effects", {})[kind] = evidence
+        state.db.execute("UPDATE resources SET details=?,updated=? WHERE id=?", (
+            json.dumps(details), time.time(), resource["id"],
+        ))
+        state._event(resource["id"], kind, evidence)
 
 
 class QueueManager(Manager):
@@ -232,7 +346,69 @@ class QueueManager(Manager):
         self.assignment_watch: dict[str, set[tuple[int, int]]] = {
             repo: set() for repo in cfg["repositories"]
         }
+        self._last_selection_snapshot: str | None = None
+        self._last_paused_snapshot: str | None = None
+        self.cross_guest_attempts = 0
+        self.cross_guest_verified = False
+        self.cross_guest_error: str | None = None
         self.arm_deadline = lambda: None
+
+    def probe_peers(self) -> None:
+        """Optional live peer denial evidence; never changes campaign outcome."""
+        if self.cross_guest_verified or self.cross_guest_attempts >= 3:
+            return
+        resources = sorted(
+            (r for r in self.state.active()
+             if r["details"].get("candidate_campaign") == self.backend.campaign_id
+             and r["phase"] == "running"),
+            key=lambda r: r["slot"],
+        )
+        if len(resources) != 2 or [r["slot"] for r in resources] != [0, 1]:
+            return
+        self.cross_guest_attempts += 1
+        try:
+            observed = [helper("observe", r["slot"]) for r in resources]
+            if any(host.get("resource_id") != resource["id"]
+                   or host.get("ActiveState") != "active"
+                   or int(host.get("MainPID", 0)) <= 0
+                   for host, resource in zip(observed, resources)):
+                raise RuntimeError("Both owned guest processes not active")
+            for resource in resources:
+                self.backend.ssh(resource, "true\n", timeout=8)
+            proofs = []
+            for resource, peer in ((resources[0], resources[1]), (resources[1], resources[0])):
+                address = f"10.231.{peer['slot']}.2"
+                script = """python3 - <<'GUEST'
+import json, socket
+address = 'PEER'
+try:
+    with socket.create_connection((address, 22), timeout=2):
+        denied = False
+except OSError:
+    denied = True
+print(json.dumps({'peer_address': address, 'peer_port': 22, 'peer_denied': denied}))
+raise SystemExit(0 if denied else 2)
+GUEST
+""".replace("PEER", address)
+                result = self.backend.ssh(resource, script, timeout=8, check=False)
+                proof = json.loads(result.stdout)
+                if (result.returncode != 0 or proof != {
+                    "peer_address": address, "peer_port": 22, "peer_denied": True,
+                }):
+                    raise RuntimeError("Live peer denial probe failed")
+                proofs.append(proof)
+            at = time.time()
+            for resource, peer, host, proof in zip(resources, reversed(resources), observed, proofs):
+                self.state.update(resource, "running", cross_guest_probe={
+                    "at": at, "resource_id": resource["id"], "slot": resource["slot"],
+                    "peer_resource_id": peer["id"], "peer_slot": peer["slot"],
+                    "host_active": host["ActiveState"] == "active",
+                    "host_main_pid": int(host["MainPID"]),
+                    "host_peer_ssh_reachable": True, **proof,
+                })
+            self.cross_guest_verified = True
+        except Exception as error:
+            self.cross_guest_error = type(error).__name__
 
     def reserve_job(
         self, job: dict[str, Any], memory_profile: str | None = None
@@ -246,21 +422,123 @@ class QueueManager(Manager):
                     "candidate_sha256": self.backend.plan["image_sha256"],
                     "memory_profile": memory_profile or profile(job),
                 },
+                candidate_campaign_id=self.backend.campaign_id,
             ),
         )
+
+    def tick(self, poll: bool = True) -> None:
+        control_before = self.state.get("candidate_drain_control")
+        try:
+            super().tick(poll=poll)
+        except _state.CandidateAdmissionPaused:
+            # A concurrent pause won the SQLite writer transaction. Existing
+            # resources were advanced; the next tick observes the pause.
+            self.state.set("heartbeat", time.time())
+        control_after = self.state.get("candidate_drain_control")
+        if (not poll or control_before != control_after or not isinstance(control_after, dict)
+                or control_after.get("campaign_id") != self.backend.campaign_id
+                or control_after.get("paused") is not True
+                or type(control_after.get("transition_event_id")) is not int
+                or self.state.active()):
+            return
+        queue = self.state.get("queue", [])
+        if not isinstance(queue, list) or not 1 <= len(queue) <= 100:
+            return
+        fields = ("repository", "id", "run_id", "run_attempt", "head_sha",
+                  "head_repository", "head_branch", "event", "workflow_path",
+                  "name", "labels", "created_at", "status", "runner_id",
+                  "runner_name")
+        snapshot = {
+            "campaign_id": self.backend.campaign_id,
+            "image_sha256": self.backend.plan["image_sha256"],
+            "pause_event_id": control_after["transition_event_id"],
+            "queue": [{key: job.get(key) for key in fields} for job in queue],
+            "active_resource_ids": [],
+        }
+        encoded = json.dumps(snapshot, sort_keys=True, separators=(",", ":"))
+        if encoded == self._last_paused_snapshot:
+            return
+        with self.state.transaction():
+            current = self.state.get("candidate_drain_control")
+            if current == control_after and not self.state.active():
+                self.state._event(None, "candidate_paused_queue_observed", snapshot)
+                self._last_paused_snapshot = encoded
+
+    def remove_registration(self, resource: dict[str, Any]) -> None:
+        """Pin verified runner removal after the guest-destroyed boundary."""
+        cast(Callable[..., None], super().remove_registration)(resource)
+        runner_id = resource["details"].get("runner_id")
+        runner_name = resource["runner_name"]
+        inventory = self.registrations(resource["repository"])
+        if ((runner_id is not None and (type(runner_id) is not int or runner_id <= 0))
+                or not isinstance(inventory, list)
+                or any(type(row.get("id")) is not int or not isinstance(row.get("name"), str)
+                       for row in inventory)
+                or any((runner_id is not None and row["id"] == runner_id)
+                       or row["name"] == runner_name for row in inventory)):
+            raise RuntimeError("Candidate runner removal readback unavailable")
+        record_cleanup_effect(self.state, resource, "candidate_runner_removed", {
+            "repository": resource["repository"], "runner_id": runner_id,
+            "runner_name": runner_name, "registration_absent": True,
+        })
 
     def memory_available(self, candidate: str, active: list[dict[str, Any]]) -> bool:
         return super().memory_available(candidate, active)
 
     def can_admit(self) -> bool:
+        hold = getattr(self.backend, "cleanup_hold_seconds", 0)
+        hold_enabled = type(hold) is int and hold > 0
+        control = self.state.get("candidate_drain_control")
+        limit = control.get("max_reservations") if isinstance(control, dict) else None
+        made = control.get("reservations_made", 0) if isinstance(control, dict) else -1
         return (
             not self.stopping
+            and isinstance(control, dict)
+            and control.get("campaign_id") == self.backend.campaign_id
+            and control.get("paused") is False
+            and type(made) is int and made >= 0
+            and (limit is None or (type(limit) is int and limit == 1 and made < limit))
             and self.clock() < self.admission_end
             and not self.state.get("error")
+            and not (hold_enabled and (getattr(self.backend, "cleanup_hold_used", False) is True
+                                      or bool(self.state.active())))
             and not any(
                 r["phase"] in ("uncertain", "cleaning") for r in self.state.active()
             )
         )
+
+    def select_jobs(self, queue, active, cursor, drained):
+        """Admit the candidate-specific public workflow on trusted main only."""
+        selected, next_cursor = _model.choose_jobs(
+            self.cfg, "strix", queue, active, cursor, drained,
+            candidate_video_workflow=True,
+        )
+        if selected and len(queue) <= 100 and len({job["repository"] for job in queue}) >= 2:
+            # A policy proposal is not a reservation: the later memory gate may
+            # decline it. Keep the competing queue/cursor for a live fairness
+            # reviewer to compare with actual durable reservation events.
+            def identity(job: dict[str, Any]) -> dict[str, Any]:
+                return {key: job.get(key) for key in
+                        ("repository", "id", "run_id", "run_attempt", "head_sha",
+                         "head_repository", "head_branch", "event", "workflow_path",
+                         "name", "labels", "created_at")}
+
+            snapshot = {
+                "campaign_id": self.backend.campaign_id,
+                "image_sha256": self.backend.plan["image_sha256"],
+                "queue": [identity(job) for job in queue],
+                "active": [resource["id"] for resource in active],
+                "cursor_before": cursor,
+                "selected": [identity(job) for job in selected],
+                "cursor_after_policy": next_cursor,
+                "reservation": "not_claimed",
+            }
+            encoded = json.dumps(snapshot, sort_keys=True, separators=(",", ":"))
+            if encoded != self._last_selection_snapshot:
+                with self.state.transaction():
+                    self.state._event(None, "candidate_selection", snapshot)
+                self._last_selection_snapshot = encoded
+        return selected, next_cursor
 
     def inventory(self) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         # Inventory all eligible-server observations, including untrusted runs,
@@ -327,6 +605,7 @@ class QueueManager(Manager):
                         "head_sha": run["head_sha"],
                         "event": run["event"],
                         "head_branch": run["head_branch"],
+                        "head_repository": run.get("head_repository", {}).get("full_name"),
                         "workflow_path": run.get("path"),
                         "source_trusted": trusted(run, full),
                     }
@@ -429,6 +708,14 @@ def cleanup_campaign(manager: QueueManager, campaign_id: str) -> None:
 
 
 def receipts(state: Any, campaign_id: str) -> list[dict[str, Any]]:
+    def isolation_artifact(identity: str) -> dict[str, str] | None:
+        path = state.directory / "resources" / identity / "isolation.json"
+        try:
+            return ({"path": str(path), "sha256": digest(path)}
+                    if not path.is_symlink() and path.is_file() else None)
+        except OSError:
+            return None
+
     rows = []
     for raw in state.db.execute("SELECT * FROM resources ORDER BY created"):
         row = dict(raw)
@@ -436,6 +723,12 @@ def receipts(state: Any, campaign_id: str) -> list[dict[str, Any]]:
         if details.get("candidate_campaign") != campaign_id:
             continue
         claimed = details.get("claimed_job", {})
+        job_log = state.directory / "resources" / row["id"] / "github-job.log"
+        log_evidence = (
+            {"path": str(job_log), "sha256": digest(job_log), "size": job_log.stat().st_size}
+            if not job_log.is_symlink() and job_log.is_file()
+            else None
+        )
         rows.append(
             {
                 "resource_id": row["id"],
@@ -444,6 +737,18 @@ def receipts(state: Any, campaign_id: str) -> list[dict[str, Any]]:
                 "phase": row["phase"],
                 "candidate_sha256": details.get("candidate_sha256"),
                 "cleanup_verified": details.get("cleanup_verified", False),
+                "registered_runner_id": details.get("runner_id"),
+                "registered_runner_name": row["runner_name"],
+                "runner_binding_matches": (
+                    type(details.get("runner_id")) is int
+                    and details["runner_id"] > 0
+                    and claimed.get("runner_id") == details["runner_id"]
+                    and claimed.get("runner_name") == row["runner_name"]
+                ),
+                "isolation": details.get("isolation"),
+                "isolation_log": isolation_artifact(row["id"]),
+                "cross_guest_probe": details.get("cross_guest_probe"),
+                "observed_guest": details.get("observed_guest"),
                 "actual_claim": {
                     k: claimed.get(k)
                     for k in (
@@ -456,9 +761,29 @@ def receipts(state: Any, campaign_id: str) -> list[dict[str, Any]]:
                         "head_branch",
                         "source_trusted",
                         "conclusion",
+                        "runner_id",
+                        "runner_name",
+                        "labels",
+                        "name",
+                        "status",
+                        "started_at",
+                        "completed_at",
+                        "created_at",
+                        "html_url",
                     )
                 },
+                "job_steps": [
+                    {k: step.get(k) for k in ("name", "status", "conclusion")}
+                    for step in (claimed.get("steps") or [])
+                    if isinstance(step, dict)
+                ],
+                "github_job_log": log_evidence,
+                "github_job_log_error": details.get("log_error"),
                 "operational_status": details.get("operational_status", "blocked"),
+                "cleanup_reason": details.get("cleanup_reason"),
+                "cancellation_identity_verified": details.get(
+                    "cancellation_identity_verified"
+                ),
                 "remote_cancellation": details.get(
                     "remote_cancellation", "not_requested"
                 ),
@@ -474,6 +799,7 @@ def run_campaign(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     budget: Callable[[float], ContextManager[None]] = time_budget,
+    *, cleanup_hold_seconds: int = 0, max_reservations: int | None = None,
 ) -> dict[str, Any]:
     if acknowledge is not True:
         raise ValueError(
@@ -481,6 +807,12 @@ def run_campaign(
         )
     cfg = config()
     validate_plan(plan, cfg)
+    if type(cleanup_hold_seconds) is not int or not 0 <= cleanup_hold_seconds <= 90:
+        raise ValueError("Invalid bounded cleanup fault hold")
+    if max_reservations is not None and (type(max_reservations) is not int or max_reservations != 1):
+        raise ValueError("Only one-reservation trial cap is supported")
+    if cleanup_hold_seconds and max_reservations is not None:
+        raise ValueError("Cleanup interruption and single-reservation trial are distinct")
     verify_image(plan, directory)
     execution_identity = verify_executor(plan)
     campaign_id = uuid.uuid4().hex
@@ -488,7 +820,7 @@ def run_campaign(
     manager = QueueManager(
         cfg,
         directory,
-        CandidateBackend(state, plan, campaign_id),
+        CandidateBackend(state, plan, campaign_id, cleanup_hold_seconds),
         clock() + plan["admission_seconds"],
         clock,
     )
@@ -497,10 +829,53 @@ def run_campaign(
     old_handlers = {}
     try:
         with state.lock():
+            previous = state.get("candidate_campaign_checkpoint")
+            if previous is not None:
+                if (not isinstance(previous, dict)
+                        or previous.get("schema_version") != 1
+                        or previous.get("phase") != "closed"
+                        or not isinstance(previous.get("campaign_id"), str)
+                        or not re.fullmatch(r"[0-9a-f]{32}", previous["campaign_id"])
+                        or not isinstance(previous.get("receipt_sha256"), str)
+                        or not re.fullmatch(r"[0-9a-f]{64}", previous["receipt_sha256"])):
+                    raise RuntimeError("Prior candidate campaign requires recovery")
+                old_receipt = state.directory / ("candidate-queue-" + previous["campaign_id"] + ".json")
+                if (old_receipt.is_symlink() or not old_receipt.is_file()
+                        or digest(old_receipt) != previous["receipt_sha256"]):
+                    raise RuntimeError("Prior candidate receipt missing or changed")
             with budget(300):
                 before_service = idle_host(manager)
                 originals = protected_images()
                 verify_image(plan, directory)
+            checkpoint = {
+                "schema_version": 1,
+                "campaign_id": campaign_id,
+                "phase": "active",
+                "plan_sha256": hashlib.sha256(json.dumps(
+                    plan, sort_keys=True, separators=(",", ":")
+                ).encode()).hexdigest(),
+                "execution_controller": execution_identity,
+                "image_sha256": plan["image_sha256"],
+                "protected_images": originals,
+                "service_before": before_service,
+                "started_unix": time.time(),
+                "manager_pid": os.getpid(),
+                "manager_start_ticks": process_start_ticks(os.getpid()),
+                "admission_deadline_unix": time.time() + plan["admission_seconds"],
+                "max_reservations": max_reservations,
+            }
+            state.set("candidate_campaign_checkpoint", checkpoint)
+            state.set("candidate_drain_control", {
+                "campaign_id": campaign_id, "paused": False,
+                "max_reservations": max_reservations,
+                "reservations_made": 0,
+                "changed_unix": time.time(),
+            })
+            emit_campaign_marker("start", {
+                "campaign_id": campaign_id,
+                "plan_sha256": checkpoint["plan_sha256"],
+                "started_unix": checkpoint["started_unix"],
+            })
             # The durable drained flag is NEVER cleared by this foreground command.
             manager.admission_end = clock() + plan["admission_seconds"]
             for sig in (signal.SIGTERM, signal.SIGINT):
@@ -528,12 +903,19 @@ def run_campaign(
                     while not manager.stopping:
                         manager.arm_deadline()
                         cast(Callable[[], None], manager.tick)()
+                        manager.probe_peers()
                         if manager.state.get("error") or any(
                             r["phase"] == "uncertain" for r in state.active()
                         ):
                             reason = "uncertain_lifecycle"
                             break
                         if clock() >= manager.admission_end and not state.active():
+                            break
+                        if (max_reservations is not None
+                                and state.get("candidate_drain_control", {}).get("reservations_made") == max_reservations
+                                and not state.active()):
+                            break
+                        if cleanup_hold_seconds and manager.backend.cleanup_hold_used and not state.active():
                             break
                         sleep(min(cfg["poll_seconds"], 2))
                     if manager.stopping:
@@ -544,6 +926,10 @@ def run_campaign(
                 reason = "operational_error"
             finally:
                 manager.stopping = True
+                try:
+                    state.set("candidate_campaign_checkpoint", checkpoint | {"phase": "cleaning"})
+                except Exception:
+                    reason = "cleanup_uncertain"
                 try:
                     with budget(plan["cleanup_seconds"]):
                         cleanup_campaign(manager, campaign_id)
@@ -597,6 +983,8 @@ def run_campaign(
                 "reason": reason,
                 "evidence_class": "bounded_candidate_queue_observation",
                 "campaign_id": campaign_id,
+                "plan_sha256": checkpoint["plan_sha256"],
+                "checkpoint_started_unix": checkpoint["started_unix"],
                 "execution_controller": execution_identity,
                 "image_preparation": {
                     k: plan[k]
@@ -611,13 +999,28 @@ def run_campaign(
                 "qualified_and_rollback_unchanged": unchanged,
                 "service_unchanged": service_unchanged,
                 "drained": state.get("drained"),
+                "max_reservations": max_reservations,
                 "ready_for_operator_restore": clean,
                 "receipts": records,
+                "cross_guest_probe_attempts": manager.cross_guest_attempts,
+                "cross_guest_probe_verified": manager.cross_guest_verified,
+                "cross_guest_probe_error": manager.cross_guest_error,
                 "rollout_qualification": "not_claimed",
             }
             output = state.directory / ("candidate-queue-" + campaign_id + ".json")
-            output.write_text(json.dumps(report, indent=2))
-            output.chmod(0o600)
+            descriptor = os.open(output, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(descriptor, "w") as stream:
+                stream.write(json.dumps(report, indent=2))
+                stream.flush()
+                os.fsync(stream.fileno())
+            directory_descriptor = os.open(state.directory, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory_descriptor)
+            finally:
+                os.close(directory_descriptor)
+            settle_campaign_checkpoint(
+                state, checkpoint, "closed" if clean else "needs_recovery", output,
+            )
             return report
     finally:
         for sig, previous in old_handlers.items():
