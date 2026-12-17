@@ -28,14 +28,14 @@
     "linux-x64": {
       "platform": "linux/amd64",
       "pins": {
-        "sha256": "a5db32338fd6721c53e5b5078d82220c4186181a25da28b6aee726787f632cd0",
-        "controller_sha256": "0fef20a99b8a7c21c9f0cf6d3ebfcd87bfe76d481d167db83c23ef3322ac89d0",
-        "recipe_sha256": "0fa21327ff73e2aade11eceea18dfc5bd54d9a14f78a5d4a50c74316081555d4",
-        "tool_closure_sha256": "809d24f076692a9ae1309dcae2386689fdaa83b1bf495bf996c9077f438783ea",
+        "sha256": "233435fbd09b1ea3eb47a7caa373a623af984e7b12fa76504f5db6de5ccbfd67",
+        "controller_sha256": "71e64859b0e38992327194f5da43aabe573eee7cedcdde917a0a62d3ff7bbd79",
+        "recipe_sha256": "210d9a8f11b25e86bd15ccb4bf459e145bbe808011b68c84bda99b264dc6aae9",
+        "tool_closure_sha256": "7c7d4ed4bf8a888fedb2e4e24954a760bef8343a9485c16b10927868bec0b4ee",
         "quality_closure_sha256": "3b919750776dc130a3ae18d1026583c206a7166bc7c3877674e4ff3b69016a89",
-        "rust_closure_sha256": "d2ddeab3255cd69d082502259083d0a3fa9cf72b53601af90046e4d40cd90eff",
+        "rust_closure_sha256": "c7dab05d815875689c703035b132785d397916c00189854aadb11e7c68a51eb5",
         "builder_archive_sha256": "9e872bae015df2787ef50be0a1fcd5d96b0f3f2a2f5b11414ef388f1dd61527c",
-        "source_sha": "45811b5b28f5e2777d3caec22f3af2a423520dba"
+        "source_sha": "910aa7fd7bc1c62ce4334df46a1aae75481210c2"
       }
     }
   },

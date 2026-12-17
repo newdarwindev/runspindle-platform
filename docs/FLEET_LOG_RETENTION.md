@@ -52,8 +52,8 @@ tests and PR publication do not authorize deployment, manager resume or existing
 data movement. Qualified/previous images, rollback data and logs are retained.
 
 Before any reservation, the build requires the existing host reserve plus three
-24 GiB disks (overlay, converted candidate, independent retained guest copy) and
-8 GiB incremental evidence: currently110GiB available on the actual fleet
+48 GiB disks (overlay, converted candidate, independent retained guest copy) and
+8 GiB incremental evidence: currently 182 GiB available on the actual fleet
 filesystem. Repeated historical retention also consumes capacity; no expiry,
 pruning or automatic reclamation is included. The sealed pinned Ubuntu base must
 already exist and match; the builder refuses to replace it. Existing candidate

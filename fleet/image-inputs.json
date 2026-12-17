@@ -18,8 +18,8 @@
     "license": "MIT OR Apache-2.0; upstream COPYRIGHT and component licenses retained in image"
   },
   "offline_rust_dependencies": {
-    "core": "ceabd0a92a944722ca774723b996298599f5b30b",
-    "host": "a56e5d7c18611b07c1c28da425db7c14227b3e76",
+    "core": "8fd353625fb7724ae0aadd4b6ff16a36b4b3c898",
+    "host": "ae31618e7cddb6a72d933c2a3236b4b2d63cbe0b",
     "policy": "Verify exact core and host source archives and a complete locked Cargo registry/Git closure staged outside the guest; test offline in the preparation guest."
   },
   "policy": "Mutable URLs are accepted only when bytes match these fixed digests. Never refresh digests automatically. Derived image manifest records all installed package versions and copyright hashes. Binaries remain outside Git.",
@@ -44,7 +44,7 @@
   },
   "rust_closure": {
     "manifest": "fleet/rust-closure.json",
-    "sha256": "d2ddeab3255cd69d082502259083d0a3fa9cf72b53601af90046e4d40cd90eff"
+    "sha256": "c7dab05d815875689c703035b132785d397916c00189854aadb11e7c68a51eb5"
   },
   "runtime_builder": {
     "manifest": "fleet/builder-closure.json",

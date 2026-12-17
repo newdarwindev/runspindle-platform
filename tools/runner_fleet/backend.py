@@ -26,7 +26,7 @@ from .retention import (
 
 ROOT = Path("/var/lib/runspindle-fleet")
 HELPER = "/opt/runspindle-fleet/tools/runner_fleet/host_helper.py"
-GUEST_DISK_GIB = 24
+GUEST_DISK_GIB = 48
 OFFLINE_WHEELS = {
     "runspindle-browser": (
         "browser-profile-wheels.rHUFxUbY",
