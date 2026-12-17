@@ -98,6 +98,26 @@ class HygieneTests(unittest.TestCase):
             ],
         )
 
+    def test_unittest_failure_ids_exclude_tracebacks_and_unsafe_values(self) -> None:
+        output = (
+            "ERROR: test_missing (test_catalog.Tests.test_missing)\n"
+            "FileNotFoundError: /PRIVATE_CANARY/secret\n"
+            "FAIL: test_wrong (test_catalog.Tests.test_wrong)\n"
+        )
+        ids = hygiene.reported_unittest_failures(output)
+        self.assertEqual(
+            ids,
+            ["test_catalog.Tests.test_missing", "test_catalog.Tests.test_wrong"],
+        )
+        check = {"id": "python-tests", "status": "failed", "reported_failed_tests": ids}
+        summary = hygiene.failure_summary({"checks": [check]})[0]
+        self.assertIn("reported_failed_tests=test_catalog.Tests.test_missing", summary)
+        self.assertNotIn("PRIVATE_CANARY", summary)
+        check["reported_failed_tests"] = ["../PRIVATE_CANARY"]
+        self.assertNotIn(
+            "reported_failed_tests", hygiene.failure_summary({"checks": [check]})[0]
+        )
+
     def test_explicit_na_requires_reason(self) -> None:
         with self.assertRaises(ValueError):
             hygiene.validate_entry({"id": "test", "not_applicable": ""})
