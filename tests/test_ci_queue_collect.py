@@ -174,7 +174,16 @@ class CollectorTest(unittest.TestCase):
                 "requested_source": {"head_sha": HEAD, "run_id": RUN_ID},
                 "workflow_id": 5,
                 "runner_id": 25,
-                "serial_claim": {"generation": GENERATION},
+                "serial_claim": {
+                    "generation": GENERATION,
+                    "repository": "root",
+                    "id": 11,
+                    "run_id": RUN_ID,
+                    "attempt": 1,
+                    "workflow_id": 5,
+                    "head_sha": HEAD,
+                    "slot": 0,
+                },
                 "guest_payload_disposal_complete": True,
                 "retention_custody_verified": True,
                 "pilot_result": {"cleanup": "verified"},
@@ -185,7 +194,7 @@ class CollectorTest(unittest.TestCase):
                 )
                 db.execute(
                     "INSERT INTO resources VALUES (?,?,?,?,?,?)",
-                    (RESOURCE, "example/root", 0, 11, "destroyed", json.dumps(details)),
+                    (RESOURCE, "root", 0, 11, "destroyed", json.dumps(details)),
                 )
                 db.commit()
             path.chmod(0o600)
@@ -218,6 +227,21 @@ class CollectorTest(unittest.TestCase):
             ):
                 collector.add_local_facts(rows[11], resources[11], {0: "free"})
             self.assertEqual(rows[11]["teardown"], "verified")
+            foreign = cache(
+                [
+                    job(11, "validation / quality", "completed", "success"),
+                    job(12, collector.AGGREGATE, "queued", None),
+                ]
+            )
+            other = REPO | {"id": 19, "full_name": "other/root"}
+            foreign["runs"][0]["run"].update(repository=other, head_repository=other)
+            _, foreign_jobs = collector.cached_jobs(foreign, ROUTES)
+            collector.add_local_facts(foreign_jobs[11], resources[11], {0: "free"})
+            self.assertNotIn("teardown", foreign_jobs[11])
+            wrong_attempt = dict(rows[11], attempt=2)
+            wrong_attempt.pop("teardown")
+            collector.add_local_facts(wrong_attempt, resources[11], {0: "free"})
+            self.assertNotIn("teardown", wrong_attempt)
             drifted = witness("stop", monotonic_us=10, start_digest="0" * 64)
             with self.assertRaisesRegex(SnapshotError, "witness chain"):
                 collector.match_witness(

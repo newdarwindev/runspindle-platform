@@ -517,7 +517,7 @@ def match_witness(
 def add_local_facts(
     row: dict[str, Any], receipts: list[sqlite3.Row], units: dict[int, str]
 ) -> None:
-    if not row["identity_verified"] or len(receipts) != 1:
+    if row["route"] != "matched" or not row["identity_verified"] or len(receipts) != 1:
         return
     ledger = receipts[0]
     if not ledger["details"]:
@@ -529,8 +529,23 @@ def add_local_facts(
     )
     slot, resource = ledger["slot"], ledger["id"]
     generation = claim.get("generation")
+    # The protected ledger stores a short name. Canonicalize it only against
+    # the already matched full signed route and the exact durable claim.
+    _, short_name = row["repository"].split("/", 1)
     if (
-        ledger["repository"] != row["repository"]
+        ledger["repository"] not in (row["repository"], short_name)
+        or claim.get("repository") not in (row["repository"], short_name)
+        or any(
+            claim.get(key) != value
+            for key, value in (
+                ("id", row["job_id"]),
+                ("run_id", row["run_id"]),
+                ("attempt", row["attempt"]),
+                ("workflow_id", row["workflow_id"]),
+                ("head_sha", row["head_sha"]),
+                ("slot", slot),
+            )
+        )
         or request.get("head_sha") != row["head_sha"]
         or request.get("run_id") != row["run_id"]
         or details.get("workflow_id") != row["workflow_id"]
