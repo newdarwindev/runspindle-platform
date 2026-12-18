@@ -69,3 +69,70 @@ should be added to the consumer here.
 `python3 -B -m unittest tests.test_ci_queue_snapshot` qualifies these synthetic
 contracts only. If a later dashboard is wrong, disable or remove its reader;
 rollback does not stop guests, clear claims, alter checks or release slots.
+
+## Read-only Strix shadow collection
+
+**No service hook is enabled or included.** The incumbent inbox stores its
+complete GitHub observation cache only in process; the older status file is
+not a release-bound queue snapshot. The active coordinator's source is
+included in a signed immutable release. Even a disabled emission hook changes
+signed bytes and is a separate reviewed release. Do not change those files
+in place or scrape credentials or process memory.
+
+From a scratch checkout on the already authorized `kali-strix1`, a no-install
+shadow read can run as the unprivileged operator only if its existing Python
+can read the verified release and already provides `cryptography`
+(Ed25519); optional existing PyYAML enables literal workflow dependencies:
+
+```text
+python3 -B -m tools.runner_fleet.queue_collect /private/existing-github-cache.json
+```
+
+A caller may add `--output /private/scratch/queue-snapshot-v1.json` for a
+private atomic handoff. There is no default live path or schedule. The
+tool does not fetch GitHub data or read credentials. Its input file is a
+bounded envelope (1 MiB, 500 rows):
+
+- `schema_version: 1`, `observed_at` in UTC whole seconds and
+  `release_digest` from the selected release. Only use an existing
+  authorized read flow tied to this snapshot time.
+- `inventory_complete: true` only if the producer read all nonterminal
+  statuses without incomplete pages or crossed attempts.
+  `complete_repositories` is the sorted set of all covered repositories,
+  including those with no runs; it must exactly match the signed inventory
+  for a complete snapshot. Selected evidence remains a partial sample.
+- `runs` contains one object per exact run and attempt: `run` (the Actions
+  run response, including repository, head_repository, event, workflow ID,
+  head ref/SHA and attempt), `job_pages` (Jobs REST pages with consistent
+  total_count and exact job/run/attempt/checkout fields including runner_id),
+  and optional `workflow_blob` plus its exact UTF-8 bytes as
+  `workflow_source`. The latter must hash to the signed route's Git blob.
+  Do not supply headers, tokens, logs, credential values or private inputs.
+
+Acquisition reads the previously selected root-owned release, its detached
+Ed25519 signature and independent selector witness, the digest-bound routes,
+and the identity-matched read-only SQLite database. It samples four existing
+systemd guest units before and after ledger readback and validates scope-bound
+start/stop witness pairs where readable. Unavailable, changed or out-of-scope
+observations never imply readiness. The verified workflow bytes supply only
+literal dependency evidence. The collector does not assign a workload cause
+from a generic GitHub failure. It can explain unmatched routes, waits and
+obsolete tails, and independently observed execution/teardown where facts
+match. It **never reports a job runnable from GitHub status/labels or free
+physical slots alone**. Same-generation compatible-slot and admission facts
+would require an independently approved signed service emission at the
+existing decision seam. This change adds no installer, runtime entrypoint,
+service, dispatch, admission or altered signature.
+
+For independent replay, run with existing pinned PyYAML and cryptography to
+exercise the dependency and signature fixtures rather than skip them:
+
+```text
+python3 -B -m unittest tests.test_ci_queue_snapshot tests.test_ci_queue_collect
+python3 -O -B -m unittest tests.test_ci_queue_snapshot tests.test_ci_queue_collect
+```
+
+Replay covers main-push aggregate waits and canceled dependencies, a wrong
+workflow blob or fork identity, unchanged read-only ledger bytes, independent
+witness verification and no replaced snapshot on output error. This is not
+evidence of a real deployment or activation.
