@@ -258,6 +258,28 @@ class CollectorTest(unittest.TestCase):
         with self.assertRaisesRegex(SnapshotError, "signature"):
             collector.match_selector(selector, raw, b"0" * 64, selector)
 
+    def test_transient_absent_unit_requires_independent_cgroup_absence(self) -> None:
+        name = "runspindle-vm-2.service"
+        rows = {
+            "Id": name,
+            "LoadState": "not-found",
+            "ActiveState": "inactive",
+            "SubState": "dead",
+            "MainPID": "0",
+            "ControlPID": "0",
+            "ControlGroup": "",
+            "NRestarts": "0",
+            "InvocationID": "",
+        }
+        self.assertEqual(collector.unit_state(rows, name, False), "free")
+        self.assertEqual(collector.unit_state(rows, name, True), "quarantined")
+        self.assertEqual(
+            collector.unit_state(rows | {"MainPID": "100"}, name, False),
+            "quarantined",
+        )
+        with self.assertRaises(SnapshotError):
+            collector.unit_state(rows, "runspindle-vm-1.service", False)
+
     def test_no_mutation_on_export_failure_and_wrong_host(self) -> None:
         with TemporaryDirectory() as directory:
             root = Path(directory)

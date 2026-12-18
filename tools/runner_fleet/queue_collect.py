@@ -382,15 +382,63 @@ def ledger_snapshot(
     return active, job_rows
 
 
-def unit_slots() -> dict[int, str]:
+UNIT_PROPERTIES = (
+    "Id",
+    "LoadState",
+    "ActiveState",
+    "SubState",
+    "MainPID",
+    "ControlPID",
+    "ControlGroup",
+    "NRestarts",
+    "InvocationID",
+)
+CGROUPS = Path("/sys/fs/cgroup/system.slice")
+
+
+def unit_state(fields: dict[str, str], unit: str, cgroup_present: bool) -> str:
+    require(
+        set(fields) == set(UNIT_PROPERTIES) and fields["Id"] == unit,
+        "CI VM unit read incomplete",
+    )
+    kind = fields["LoadState"]
+    if (
+        kind in {"loaded", "not-found"}
+        and fields["ActiveState"] == "inactive"
+        and fields["SubState"] == "dead"
+        and fields["MainPID"] == fields["ControlPID"] == "0"
+        and not fields["ControlGroup"]
+        and fields["NRestarts"] == "0"
+        and not cgroup_present
+    ):
+        return "free"
+    if (
+        kind == "loaded"
+        and fields["ActiveState"] == "active"
+        and fields["SubState"] == "running"
+        and fields["ControlPID"] == fields["NRestarts"] == "0"
+        and int(fields["MainPID"]) > 1
+        and RESOURCE.fullmatch(fields["InvocationID"])
+        and fields["ControlGroup"] == "/system.slice/" + unit
+        and cgroup_present
+    ):
+        return "active"
+    return "quarantined"
+
+
+def unit_slots() -> tuple[dict[int, str], dict[int, dict[str, str]]]:
     result: dict[int, str] = {}
+    fingerprints: dict[int, dict[str, str]] = {}
+    require(CGROUPS.is_dir(), "CI VM cgroup visibility unavailable")
     for slot in range(MAX_SLOTS):
+        unit = f"runspindle-vm-{slot}.service"
         ret = subprocess.run(
             [
                 "/usr/bin/systemctl",
+                "--no-pager",
                 "show",
-                f"runspindle-vm-{slot}.service",
-                "--property=LoadState,ActiveState,SubState,MainPID",
+                unit,
+                "--property=" + ",".join(UNIT_PROPERTIES),
             ],
             capture_output=True,
             text=True,
@@ -398,18 +446,14 @@ def unit_slots() -> dict[int, str]:
             check=True,
         )
         fields = dict(line.split("=", 1) for line in ret.stdout.splitlines())
-        require(fields.get("LoadState") == "loaded", "CI VM unit unavailable")
-        if fields.get("ActiveState") == "inactive" and fields.get("MainPID") == "0":
-            result[slot] = "free"
-        elif (
-            fields.get("ActiveState") == "active"
-            and fields.get("SubState") == "running"
-            and int(fields["MainPID"]) > 0
-        ):
-            result[slot] = "active"
-        else:
-            result[slot] = "quarantined"
-    return result
+        try:
+            (CGROUPS / unit).lstat()
+            present = True
+        except FileNotFoundError:
+            present = False
+        result[slot] = unit_state(fields, unit, present)
+        fingerprints[slot] = fields | {"cgroup_present": str(present)}
+    return result, fingerprints
 
 
 def reconcile_slots(
@@ -536,8 +580,8 @@ def collect(value: Any) -> dict[str, Any]:
         complete = False
     units_before = unit_slots()
     active, reads = ledger_snapshot(STATE / "fleet.sqlite", package, jobs)
-    units_after = unit_slots()
-    if units_before != units_after:
+    units_after, units_evidence = unit_slots()
+    if units_before != (units_after, units_evidence):
         complete = False
     slots = reconcile_slots(active, units_after)
     for number, row in jobs.items():
