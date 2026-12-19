@@ -527,7 +527,7 @@ class DirectRoutingTest(unittest.TestCase):
             999, github_jobs.MONITOR_WORKFLOW_BLOB,
         )
         with TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve(strict=True)
             with (
                 patch.object(strix_pilot, "FLEET_STATE", root),
                 patch.object(strix_pilot, "mixed_slots_enabled", return_value=False),
