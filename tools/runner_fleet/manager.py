@@ -419,6 +419,10 @@ class Manager:
     def can_admit(self) -> bool:
         return not self.state.get("drained", True) and not self.state.get("error")
 
+    def select_jobs(self, queue, active, cursor, drained):
+        """Normal fleet scheduling policy; candidate overrides only its scope."""
+        return choose_jobs(self.cfg, "strix", queue, active, cursor, drained)
+
     def tick(self, poll=True):
         if poll:
             queue, self.jobs = self.inventory()
@@ -437,13 +441,8 @@ class Manager:
             for j in queue
             if (j["repository"], j["id"]) not in reserved_jobs | self.consumed
         ]
-        selected, cursor = cast(Callable[..., Any], choose_jobs)(
-            self.cfg,
-            "strix",
-            queue,
-            active,
-            self.state.get("cursor", 0),
-            not self.can_admit(),
+        selected, cursor = self.select_jobs(
+            queue, active, self.state.get("cursor", 0), not self.can_admit()
         )
         for job in selected:
             if not self.can_admit():

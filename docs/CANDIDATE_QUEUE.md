@@ -66,8 +66,10 @@ Required plan fields:
   Dirty or changed execution source is rejected; no candidate manifest relabeling
   is performed. Receipts keep both identities explicitly separate.
 
-The existing candidate manifest in the shared state directory must match all
-bindings and the candidate bytes. The image must be root-owned, non-symlinked and
+The source-named `candidate-<image_source_sha>.json` manifest in the shared state
+directory must match all bindings and the candidate bytes. The mutable
+`candidate.json` pointer may name a later candidate and is not used for this
+check. The image must be root-owned, non-symlinked and
 read-only. The qualified and previous image/manifest pairs are hashed before and
 after; a mismatch blocks restoration readiness.
 
@@ -114,6 +116,20 @@ Receipts are private candidate-queue-[campaign id].json files in the state
 directory. Empty campaigns, missing attribution and incomplete cleanup cannot
 pass. A successful bounded observation still does not qualify all repositories,
 all fault scenarios, or rollout.
+A durable `candidate_campaign_checkpoint` now records the exact campaign,
+plan and executor identity before the first scheduling tick, marks cleanup,
+and closes only after a unique receipt is synced. A fresh campaign refuses an
+active or recovery-needed checkpoint and a changed or missing prior receipt.
+This checkpoint prevents silent replacement after process loss. A separate
+`runner_fleet.queue_campaign_resume` command now has a guarded existing-work
+path, but it has only synthetic coverage; no live restart trial or cleanup
+phase recovery is claimed.
+New receipts include the registered runner identity, actual claimed runner
+identity and a comparison flag, job timing/labels/steps, isolation result,
+observed guest status, and the retained GitHub job log path/digest when available.
+These fields support later independent review but do not
+change an observation into an image acceptance verdict. Older receipts without
+these fields cannot fill acceptance cells that require them.
 
 ## Verification
 
