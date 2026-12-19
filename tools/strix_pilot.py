@@ -33,7 +33,7 @@ from tools.runner_fleet.exact_smoke import (Smoke, IMAGE_PATH as SMOKE_IMAGE_PAT
 from tools.runner_fleet.direct_routing import enroll_job, queued_jobs
 from tools.runner_fleet.ephemeral_registration import LABEL, configure, start_listener
 from tools.runner_fleet.preparation_hold import PreparationDeferral, PreparationHold
-from tools.runner_fleet.github_jobs import DEMO, DIRECT_REPOSITORIES, LAB, NEXT, Route, RoutingError, inventory
+from tools.runner_fleet.github_jobs import DEMO, DIRECT_REPOSITORIES, LAB, MONITOR, MONITOR_WORKFLOW_BLOB, NEXT, Route, RoutingError, inventory
 from tools.runner_fleet.job_image_pin import verify_platform_job_image
 
 SUPPORT = Path("/home/standard/Projects/runspindle-platform-candidate-da937-20261205")
@@ -271,6 +271,10 @@ VALIDATION_WORKFLOWS = {
 
 
 def pinned_job_image(route):
+    if route is not None and route.repository == MONITOR:
+        if route.workflow_blob != MONITOR_WORKFLOW_BLOB:
+            raise RoutingError("unreviewed Monitor image route")
+        return STATUSLINE_IMAGE, STATUSLINE_IMAGE_SHA, STATUSLINE_MANIFEST
     if route is not None and route.workflow_id == VALIDATION_WORKFLOWS.get(route.repository):
         if route.repository == STATUSLINE_REPOSITORY:
             return STATUSLINE_IMAGE, STATUSLINE_IMAGE_SHA, STATUSLINE_MANIFEST
@@ -701,10 +705,12 @@ def reconcile_stopped_direct(state, backend, helper, *, allow_pending=False):
     return pending
 
 
-def stopped_image_shas(repo, workflow_id, *, exact_smoke=False):
+def stopped_image_shas(repo, workflow_id, *, exact_smoke=False, workflow_blob=None):
     """Retain historical image identities needed for owned uncertain cleanup."""
     if repo == DEMO:
         return (IMAGE_SHA, DEMO_LAYER_SHA)
+    if repo == MONITOR:
+        return (STATUSLINE_IMAGE_SHA,) if workflow_blob == MONITOR_WORKFLOW_BLOB else ()
     if workflow_id != VALIDATION_WORKFLOWS.get(repo):
         return (IMAGE_SHA,)
     if repo == PLATFORM_REPOSITORY:
@@ -738,7 +744,7 @@ def verified_stopped_resource(state, backend, helper, resource):
         or details.get("isolated_direct_pilot") is not True
         or details.get("image_sha256") not in (
             (SMOKE_IMAGE_SHA,) if smoke_claim else stopped_image_shas(
-                repo, details.get("workflow_id"),
+                repo, details.get("workflow_id"), workflow_blob=details.get("workflow_blob"),
             )
         )
         or not (disposition_started or previously_retained)
@@ -1487,6 +1493,8 @@ def run(args):
     if args.lane == "host":
         route = Route(HOST, REPOS[HOST], HOST_WORKFLOW, args.workflow_blob)
     repo = route.repository if route else CANARY
+    if repo == MONITOR and expanded:
+        raise RoutingError("Monitor qualification requires the ordinary single-guest profile")
 
     def lookup():
         if repo == CANARY:
@@ -1542,6 +1550,8 @@ def run(args):
                         ):
                             continue
                         active.append(peer)
+                if repo == MONITOR and occupied:
+                    raise CapacityUnavailable("Monitor qualification requires an empty fleet")
                 unready = [
                     peer for peer in active
                     if not peer_ready_for_admission(
@@ -1676,6 +1686,7 @@ def run(args):
                 "direct_batch": batch, "memory_limit_bytes": memory_limit,
                 **({"exact_smoke": vars(smoke)} if smoke else {}),
                 "workflow_id": route.workflow_id if route else None,
+                **({"workflow_blob": workflow_blob} if route is not None else {}),
                 **({"guest_disk_gib": guest_disk_gib} if current_disk_extra else {}),
                 **({"guest_disk_gib": CORE_SEED_DISK_GIB} if core_seed else {}),
             }, **reservation)
@@ -2134,6 +2145,7 @@ def queue_listing_api(method, path, *, field="workflow_runs"):
 
 def next_queued_job(
     routes, cursor, exclude=(), *, light_only=False, active_single_runs=(), compact_only=False,
+    exclude_repositories=(),
 ):
     """Poll one rotation, preserving FIFO order within each workflow."""
     # Leave capacity for terminal observations and runner removal.
@@ -2147,6 +2159,8 @@ def next_queued_job(
         return None
     def candidate_for_route(index):
         route = routes[index]
+        if route.repository in exclude_repositories:
+            return None
         path = f"/repos/{route.repository}/actions/workflows/{route.workflow_id}/runs"
         run_ids = set()
         def runs_with_status(query):
@@ -2346,7 +2360,9 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None, s
         raise RoutingError("parallel dispatch requires the canonical fleet state directory")
     light_enabled = light_slot_enabled()
     mixed = mixed_slots_enabled()
-    capacity = 4 if mixed else 3 if third_ordinary_slot_enabled() or light_enabled else 2
+    # Monitor's qualification is one guest even when other routes are queued.
+    capacity = (1 if routes[first[0]].repository == MONITOR else
+                4 if mixed else 3 if third_ordinary_slot_enabled() or light_enabled else 2)
     slim_fill_until = time.monotonic() + SLIM_FILL_SECONDS if mixed and slim_fill else 0
     batch = uuid4().hex
     process_context = get_context("fork")
@@ -2454,6 +2470,8 @@ def run_parallel(routes_path, routes, first, stopping, *, verified_image=None, s
                     light_fallback = False
                     cursor = light_index if light_only else general_index
                     queue_options = {"light_only": True} if light_only else {}
+                    if any(route.repository == MONITOR for route in routes):
+                        queue_options["exclude_repositories"] = (MONITOR,)
                     if light_workers:
                         # Lab and Next have only one job per run attempt. A
                         # rerun can be discovered after this worker releases it.
