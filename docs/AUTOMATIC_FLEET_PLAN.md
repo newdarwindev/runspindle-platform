@@ -198,3 +198,29 @@ The GC guard additionally refuses ALL image deletion/replacement decisions while
 legacy/probe resource records lack a separately reviewed backing-reference inventory.
 Automatic-reference enumeration alone does not prove old retained overlays safe to
 orphan. No garbage collector or image writer has been activated or changed.
+
+## PR #57 validation and shared capacity
+
+At `81b2fc153629d847d7f88e9eee59c78238c52ec0`, the
+[component job](https://github.com/newdarwindev/runspindle-platform/actions/runs/49698483467/job/153089602489)
+reported a missing file and eight cleanup test IDs. Its pinned preparation
+source `45811b5b28f5e2777d3caec22f3af2a423520dba` omitted `qemu-utils`.
+Removing `qemu-img` from the synthetic test PATH reproduced the same bounded
+list and all 18 cleanup and original-retention setup errors. All 18 passed
+with real tiny qcow2 files and local SQLite on Python 3.12.12 with qemu-img 11.1.2.
+
+The x64 validation manifest now selects the image prepared from
+`910aa7fd7bc1c62ce4334df46a1aae75481210c2`, whose recipe installs
+`qemu-utils`. The controller, recipe and closure digests were recomputed
+from that revision. The full pin set matches the contract in
+[historical validation run 47832455443](https://github.com/newdarwindev/runspindle-platform/actions/runs/47832455443)
+for `157c095cce694da106db2fa9efe6487dc7a05766`. This comparison covers
+source and receipts only. The dispatcher must supply the exact sealed image
+and verify installed bytes for a fresh run on the reviewed head. No fleet
+catalog entry, guest disk budget or admission setting changes here.
+
+The SQLite reservation transaction now rejects a second allocation even
+when a caller uses the ordinary two-slot default. The regression test reopens
+the store and checks reserved, cleaning and uncertain automatic owners.
+Ordinary capacity returns only after release. This synthetic test leaves the
+independent review, exact-head aggregate and target lifecycle gates open.

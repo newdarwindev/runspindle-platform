@@ -155,6 +155,27 @@ class CatalogTests(unittest.TestCase):
                     {"repository": "runspindle-host", "id": 2}, single_strix=True
                 )
 
+    def test_automatic_owner_excludes_default_reservations_after_reopen(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            owner = State(temporary)
+            self.addCleanup(owner.db.close)
+            job = {"repository": "runspindle-core", "id": 1}
+            other = {"repository": "runspindle-host", "id": 2}
+            details = {"automatic_fleet_v1": True}
+            first = owner.reserve(job, single_strix=True, details=details)
+            reopened = State(temporary)
+            self.addCleanup(reopened.db.close)
+            for phase in ("reserved", "cleaning", "uncertain"):
+                owner.update(first, phase)
+                with self.subTest(phase=phase), self.assertRaises(RuntimeError):
+                    reopened.reserve(other)
+                self.assertEqual([r["id"] for r in reopened.active()], [first["id"]])
+            owner.update(first, "destroyed", cleanup_verified=True)
+            self.assertEqual(reopened.reserve(other)["slot"], 0)
+            with self.assertRaises(ValueError):
+                owner.reserve(job, details=details)
+            self.assertEqual(owner.reserve(job)["slot"], 1)
+
     def test_single_strix_cannot_relax_mac_binding(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             state = State(temporary)

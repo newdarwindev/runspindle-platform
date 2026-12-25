@@ -167,10 +167,15 @@ class State:
             single_strix and (capacity != 2 or binding is not None)
         ):
             raise ValueError("Single Strix reservation cannot change Mac binding")
+        if (details or {}).get("automatic_fleet_v1") is True and not single_strix:
+            raise ValueError("Automatic reservations require exclusive Strix capacity")
         effective_capacity = 1 if single_strix else capacity
         with self.transaction():
             occupied = self.active()
-            if len(occupied) >= effective_capacity:
+            # The existing owner's limit also binds callers using legacy defaults.
+            if len(occupied) >= effective_capacity or any(
+                r["details"].get("automatic_fleet_v1") is True for r in occupied
+            ):
                 raise RuntimeError("Capacity exhausted, including uncertain resources")
             if capacity == 1:
                 if binding is None:
